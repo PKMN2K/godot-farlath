@@ -106,3 +106,51 @@ side_slots:
  ldr r0,[r0,r1]
  bx lr
 .ltorg
+
+@ The move, item and ability registries are independent. For each new
+@ four-ID range, pass the real ID and a shared descriptor to the original
+@ registration routine. Leave ordinary searches unchanged.
+.macro registry id,base,descriptor,site
+ mov r4,#0
+ ldr ip,=\id
+ sub ip,r5,ip
+ cmp ip,#3
+ bhi \site+4
+ ldr ip,=\descriptor-\base
+ add r8,r8,ip
+ b \site+16
+ .ltorg
+.endm
+.org 0x160
+.global surge_registry
+surge_registry:
+ registry 226,0xdf308,0xe66a0,0x6d2b8
+.org 0x190
+ registry 881,0xdd9e8,0xe66a8,0xae6f0
+.org 0x1c0
+ registry 881,0xdd9e8,0xe66a8,0xb4aa8
+.org 0x1f0
+ registry 881,0xdd9e8,0xe66a8,0xb4b98
+
+@ A normal descriptor returns the event count and a pointer to its rows.
+.org 0x220
+.global surge_descriptor
+surge_descriptor:
+ mov r1,#2
+ str r1,[r0]
+ add r0,r8,#16
+ bx lr
+.org 0x230
+.global seed_descriptor
+seed_descriptor:
+ mov r1,#4
+ str r1,[r0]
+ add r0,r8,#24
+ bx lr
+.org 0x240
+ b surge
+ b seed_check
+ b seed_boost
+.global field_changed
+field_changed:
+ b apply_terrain

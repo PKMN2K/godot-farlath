@@ -16,6 +16,21 @@ By default the overlay adds moves without changing any learnsets. Append `--lear
 
 Close Azahar. Use an isolated English profile with its own save. Put the generated `000400000011C400` folder in `load/mods/`, with `code.ips` and `romfs/` directly under the title folder. Remove that folder to uninstall. Keep expanded saves separate from unmodified games. Do not mix overlays that replace the same files. Keep generated output, source images, extracted files and test saves private.
 
+### Optional terrain assignments
+
+The builder adds English battle text, four switch-in abilities, four consumable held items and Terrain Extender (879). By default it leaves the species and form tables untouched. To assign a Surge to an ability slot or a terrain item to a wild held-item slot, append the relevant options to the build command. For example, `--surge 255:1:227 --wild-item 261:1:882` sets the first ability slot of species 255 to Psychic Surge and puts Psychic Seed in the first wild item slot of species 261.
+
+Each option accepts a species or form record (1–825), a slot (1–3) and an ID. Slot 3 is the hidden ability for `--surge`. Wild item probabilities and scripted encounters still follow Omega Ruby. Changing a species table does not rewrite existing party members. The optional assignments write a complete private `a/1/9/5` archive. Merge with other species edits before installation.
+
+| Terrain | Ability ID | Seed ID | Stat raised |
+|---|---|---|---|
+| Electric | 226 | 881 | Defense |
+| Psychic | 227 | 882 | Special Defense |
+| Misty | 228 | 883 | Special Defense |
+| Grassy | 229 | 884 | Defense |
+
+The default package adds battle behavior and the listed held item records. It does not add shop stock, bespoke Bag icons or a complete Generation 7 item and ability database.
+
 ### Runtime and playback
 
 The 621 existing records stay available. The new IDs are 659–694, 704–718 and 720–722. No Z-Move IDs are enabled. The loader checks the source layout, compiled event module, text extensions and expanded archives before installation. The overlay includes English battle callouts, type labels, models, textures, skeletal banks and particles. It maps primary timelines separately from system events, including both Solar Blade turns.
@@ -31,13 +46,13 @@ python misc/ctr/mapwork/regular_move_native/check_callbacks.py
 
 ### Scope of the battle checks
 
-Read `Audit/Gen7-interactions.md` in the protected pack for the revision 5 tests and `Audit/Native-integration.csv` for earlier results on all 54 moves. The Azahar checks use English Omega Ruby Rev 2, both displays and private battle fixtures. No starter overrides, changes to base stats or test saves are installed by the builder.
+Read `Audit/Revision-6.md` for the current scenarios, `Audit/Gen7-interactions.md` for revision 5 and `Audit/Native-integration.csv` for earlier results on all 54 moves. The Azahar checks use English Omega Ruby Rev 2, both displays and private battle fixtures. No starter overrides, changes to base stats or test saves are installed by the builder.
 
 - Psychic Terrain occupies the game's terrain slot. Its priority check distinguishes opposing and friendly targets and considers Prankster and full-HP Gale Wings. The damage and priority callbacks use the same airborne and hidden-turn queries as the original terrains. Nature Power selects Psychic, Camouflage selects Psychic typing and Secret Power can lower Speed. The new terrain uses existing visuals. Secret Power retains an Omega Ruby animation.
-- The timers support Terrain Extender when an item expansion provides ID 879. Multi-Attack recognizes Memory IDs 904–920. The overlay does not supply the missing item or ability databases, terrain seeds or automatic surge abilities.
+- The four Surge abilities share the native terrain slot and check for replacement. Terrain Extender sets an eight-turn duration. The four Seeds use the native item consumption and stat events. Grounding does not gate a Seed. Multi-Attack recognizes Memory IDs 904–920 when supplied separately.
 - In hail, Aurora Veil shares the two native damage handlers with Reflect and Light Screen. Each handler tracks separate expiration times for its own screen and Veil. This avoids doubling the reduction and preserves the game's doubles multiplier. The game displays the two original screen messages.
 - Pollen Puff separates ally healing from attacks, with checks for Bulletproof, Telepathy and Heal Block. The native move picker can still show a blocked ally. Sparkling Aria distinguishes a single Shield Dust target from a spread hit. Core Enforcer checks each target's action and excludes abilities protected from suppression. Strength Sap handles Big Root, Liquid Ooze and Magic Guard.
-- Beak Blast still checks contact history at execution. Early interruption can change burn timing. Instruct uses the native resolver with the previous move and target. Target replacement, complex chains, switching, redirection conflicts and all other cross-products of moves, abilities and items have not been exhaustively battle-tested.
+- Beak Blast registers before attacks and burns during the contact window, including when the user flinches. Instruct checks the recipient, PP, previous move, turn restrictions and selected position before asking the battle engine for another action. The tests do not cover every switch, redirection, simultaneous entry or item transfer combination.
 
 These checks cover the listed native scenarios. They do not certify full Generation 7 behavior, hardware results or other revisions.
 

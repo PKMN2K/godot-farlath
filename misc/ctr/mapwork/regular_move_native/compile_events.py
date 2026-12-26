@@ -29,6 +29,7 @@ def compile_events():
             "-Wall",
             "-Werror",
             "-fno-jump-tables",
+            "-fno-tree-switch-conversion",
             "-fno-unwind-tables",
             "-c",
             SOURCE / "native.c",
@@ -52,6 +53,10 @@ def compile_events():
         "secret_power": 0xE0,
         "terrain_timer": 0x100,
         "screen_hook": 0x120,
+        "surge_registry": 0x160,
+        "surge_descriptor": 0x220,
+        "seed_descriptor": 0x230,
+        "field_changed": 0x24C,
     }
     if any(syms[name] != BASE + offset for name, offset in entries.items()):
         raise ValueError("Unexpected entry address")

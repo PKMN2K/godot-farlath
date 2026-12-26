@@ -202,19 +202,6 @@ HANDLER(bunker) {
 		ail(b, user, var(3), 5);
 	}
 }
-HANDLER(beak) {
-	if (var(2) != user) {
-		return;
-	}
-	u8 h[8] __attribute__((aligned(4)));
-	Mon p = pokemon(b, user);
-	for (uint n = 0; n < 6 && hit(p, 0, n, h); n++) {
-		uint attacker = h[5];
-		if (attacker < 24 && contact(H(h, 0), 0) && !same_side(user, attacker)) {
-			ail(b, user, attacker, 4);
-		}
-	}
-}
 HANDLER(require_fire) {
 	if (var(2) == user && !has(pokemon(b, user), 9)) {
 		set(35, 31);
@@ -341,6 +328,87 @@ static void announce(Battle b, uint user, uint label, uint subject) {
 	u8 *e = effect(b, 3, user);
 	message_init(e + 4, 2, label);
 	message_arg(e + 4, subject);
+	queue(b, e);
+}
+// The turn picker registers event 21 before the first attack. Retain the
+// record until this user's action starts, or turn cleanup if interrupted.
+EXT(beak_ready) {
+	if (var(2) == user && var(18) == 690) {
+		ctx[2] = 1;
+		ctx[6] = 1;
+		announce(b, user, 1262, user);
+	}
+}
+EXT(beak_contact) {
+	uint source = var(3);
+	if (ctx[6] && var(4) == user && source < 24 && source != user && !var(71) && contact(var(18), 0)) {
+		ail(b, user, source, 4);
+	}
+}
+EXT(beak_end) {
+	if (var(3) == user) {
+		ctx[6] = 0;
+		ctx[2] = 0;
+	}
+}
+// Select the Gen 7 terrain using the native Grassy, Misty, Electric and
+// Psychic field IDs. Ability IDs 226..229 and seed IDs 881..884 share order.
+static uint terrain_id(uint index) {
+	return index == 0 ? 3 : index == 1 ? 4
+			: index == 2			   ? 2
+									   : 1;
+}
+HANDLER(surge) {
+	uint id = H((u8 *)record, 0x38);
+	if (id < 226 || id > 229 || user >= 24 || var(2) != user) {
+		return;
+	}
+	uint field = terrain_id(id - 226);
+	Mon p = pokemon(b, user);
+	if (terrain(b) == field || !p || dead(p) || stat(p, 17) != id) {
+		return;
+	}
+	u8 *e = effect(b, 28, user);
+	e[4] = 10;
+	e[5] = field;
+	*(uint *)(e + 8) = duration(held(b, user) == 879 ? 8 : 5);
+	if (field == 4) {
+		message_init(e + 12, 2, 1253);
+		message_arg(e + 12, user);
+	} else {
+		message_init(e + 12, 1, 203 + field * 2);
+	}
+	queue(b, e);
+}
+extern void mark_item(void *), use_item(Battle, uint, uint);
+extern uint can_change(Mon, uint, int);
+static uint seed_stat(uint id) {
+	return id == 881 || id == 884 ? 2 : 4;
+}
+// Ask the item engine to consume the seed. It owns item loss, Unburden
+// and the subsequent activation event (123), including during a switch.
+HANDLER(seed_check) {
+	uint id = H((u8 *)record, 0x38);
+	if (user >= 24 || var(2) != user || id < 881 || id > 884 || terrain(b) != terrain_id(id - 881) || held(b, user) != id) {
+		return;
+	}
+	Mon p = pokemon(b, user);
+	if (!p || dead(p) || !can_change(p, seed_stat(id), stat(p, 17) == 126 ? -1 : 1)) {
+		return;
+	}
+	mark_item(record);
+	use_item(b, 0, user);
+}
+HANDLER(seed_boost) {
+	uint id = H((u8 *)record, 0x38);
+	if (var(2) != user || id < 881 || id > 884) {
+		return;
+	}
+	u8 *e = effect(b, 13, user);
+	e[4] = seed_stat(id);
+	e[12] = user;
+	e[22] = 1;
+	e[23] = 1;
 	queue(b, e);
 }
 EXT(spotlight) {
@@ -513,9 +581,33 @@ extern void post_action(Battle, uint), perform_action(Battle, Mon, uint *, uint,
 // The eight recharge moves belong to WD routine 80. Check their IDs explicitly
 // because the field accessor used for priority does not return the WD row.
 // The action must still be equipped with PP when it executes.
-static uint repeat_move(Mon t) {
+static int preselected(Battle b, Mon t) {
+	// Reuse the turn picker list (pointer, packed command, 8 bytes
+	// of ordering data). The list still includes completed actions.
+	if (moved(t, 1)) {
+		return 0;
+	}
+	u8 *order = (u8 *)b + 0x10bc;
+	uint count = *((u8 *)b + 0x108c);
+	if (count > 6) {
+		return 1;
+	}
+	for (uint i = 0; i < count; i++, order += 16) {
+		if (*(Mon *)order == t && (order[4] & 15) == 1) {
+			uint move = order[5] | (order[6] << 8);
+			return move == 117 || move == 264 || move == 690 || move == 704;
+		}
+	}
+	return 0;
+}
+static uint repeat_move(Battle b, Mon t) {
+	// Native forced-action slots 25 and 26 cover multi-turn attacks.
+	// The airborne and recharge flags also prohibit a second command.
+	if (!t || dead(t) || (t[0x80] & 7) || (t[0x84] & 7) || (t[0x16a] & 0x10) || (t[0x169] & 0x78) || preselected(b, t)) {
+		return 0;
+	}
 	uint m = H(t, 0x162);
-	if (!m || m > 722 || dead(t) || !remaining_pp(t, m)) {
+	if (!m || m > 722 || (m >= 622 && m <= 658) || (m >= 695 && m <= 703) || m == 719 || !remaining_pp(t, m)) {
 		return 0;
 	}
 	switch (m) {
@@ -553,6 +645,8 @@ static uint repeat_move(Mon t) {
 		case 553:
 		case 554:
 		case 566:
+		case 588:
+		case 601:
 		case 669:
 		case 689:
 		case 690:
@@ -567,11 +661,16 @@ EXT(instruct) {
 		return;
 	}
 	uint t = var(6);
-	if (!repeat_move(pokemon(b, t))) {
+	Mon target = pokemon(b, t);
+	uint repeat = repeat_move(b, target);
+	if (!repeat) {
 		return;
 	}
 	ctx[6] = 1;
 	ctx[1] = 1 + t;
+	ctx[2] = repeat;
+	ctx[3] = target[0x15e] & 15;
+	ctx[4] = (uint)target;
 	announce(b, user, 1259, t);
 	set(83, 0);
 }
@@ -583,21 +682,65 @@ void finish_instruct(Battle b, uint move, Mon actor) {
 		if (H(r, 0x38) != 689) {
 			continue;
 		}
-		uint id = *(uint *)(r + 0x20) - 1;
+		uint *state = (uint *)(r + 0x1c);
+		uint id = state[1] - 1;
+		uint original = state[2], position = state[3];
+		Mon recipient = (Mon)state[4];
 		remove_event(r);
 		if (id >= 24 || id == actor[25]) {
 			return;
 		}
 		Mon target = pokemon(b, id);
-		if (!target) {
+		if (!target || target != recipient) {
 			return;
 		}
-		uint m = repeat_move(target);
-		if (!m) {
+		uint m = repeat_move(b, target);
+		if (!m || m != original) {
 			return;
 		}
-		uint command = 1 | ((target[0x15e] & 15) << 4) | (m << 8);
+		// The command addresses a position. Let the engine resolve
+		// replacements, absent foes and redirection at execution time.
+		uint command = 1 | (position << 4) | (m << 8);
 		perform_action(b, target, &command, stat(target, 10), (signed char)read_field(m, 6));
 		return;
 	}
+}
+extern uint apply_field(Battle, u8 *);
+// The stock per-action item check only visits the acting battler. Ask
+// every matching active holder to recheck its item on a field change,
+// in native event order. Effect 34 schedules a normal event 156 check.
+uint apply_terrain(Battle b, u8 *packet) {
+	uint field = packet[5];
+	uint is_terrain = packet[4] == 10;
+	uint result = apply_field(b, packet);
+	if (!result || !is_terrain || field < 1 || field > 4) {
+		return result;
+	}
+	uint slots[6], order[6], count = 0;
+	for (uint slot = 0; slot < 24 && count < 6; slot++) {
+		u8 *entry = first(5, slot);
+		if (!entry) {
+			continue;
+		}
+		uint id = H(entry, 0x38);
+		if (id < 881 || id > 884 || terrain_id(id - 881) != field) {
+			continue;
+		}
+		uint speed = *(uint *)(entry + 0x14);
+		uint pos = count++;
+		while (pos > 0 && order[pos - 1] < speed) {
+			order[pos] = order[pos - 1];
+			slots[pos] = slots[pos - 1];
+			pos--;
+		}
+		order[pos] = speed;
+		slots[pos] = slot;
+	}
+	for (uint i = 0; i < count; i++) {
+		u8 *e = effect(b, 34, slots[i]);
+		e[4] = slots[i];
+		e[5] = 7;
+		queue(b, e);
+	}
+	return result;
 }

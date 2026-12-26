@@ -66,6 +66,33 @@ class RegularMovesTest(unittest.TestCase):
         self.assertEqual(len(offsets), 5)
         self.assertTrue(all(x % 4 == 0 and 0 <= x < 0x479604 for x in offsets))
 
+    def test_terrain_assignments(self):
+        rows = [bytes([i % 256]) * 80 for i in range(826)]
+        raw = moves.rebuild(b"CRAG" + bytes(24), rows + [b"".join(rows)])
+        result = moves.members(moves.terrain_slots(raw, ["255:1:226", "255:3:229"], ["255:1:882", "825:3:879"]))
+        self.assertEqual(result[-1], b"".join(result[:-1]))
+        self.assertEqual(result[255][24:27], bytes([226, 255, 229]))
+        self.assertEqual(struct.unpack_from("<H", result[255], 12)[0], 882)
+        self.assertEqual(struct.unpack_from("<H", result[825], 16)[0], 879)
+        self.assertEqual(result[:255], rows[:255])
+        self.assertEqual(result[256:825], rows[256:825])
+        for bad in ("826:1:226", "1:0:228", "0:2:229", "1:3:230"):
+            with self.assertRaises(ValueError):
+                moves.terrain_slots(raw, [bad], [])
+        for bad_items in (["255:1:880"], ["2:2:881", "2:2:882"]):
+            with self.assertRaises(ValueError):
+                moves.terrain_slots(raw, [], bad_items)
+
+    def test_terrain_items(self):
+        original = [bytes([i % 256]) * 36 for i in range(776)]
+        data = moves.rebuild(b"CRAG" + bytes(24), original)
+        expanded = moves.members(moves.terrain_items(data))
+        self.assertEqual(expanded[:776], original)
+        self.assertEqual(len(expanded), 885)
+        self.assertEqual([i for i in range(776, 885) if any(expanded[i])], [879, 881, 882, 883, 884])
+        with self.assertRaises(ValueError):
+            moves.terrain_items(moves.rebuild(data, original[:-1]))
+
     def test_extension_descriptor_boundaries(self):
         code = bytes(32)
         descriptor = struct.pack("<HHI", 659, 153, moves.NATIVE_START + 4)

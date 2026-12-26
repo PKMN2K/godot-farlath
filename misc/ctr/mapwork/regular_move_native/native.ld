@@ -40,3 +40,7 @@ airborne = 0x5086c;
 hidden_turn = 0x4f94c;
 duration = 0x50784;
 held = 0x4f834;
+mark_item = 0x512b4;
+use_item = 0x51290;
+can_change = 0x78478;
+apply_field = 0x258a0;

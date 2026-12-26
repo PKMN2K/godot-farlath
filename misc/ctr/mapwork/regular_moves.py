@@ -45,6 +45,8 @@ FILES = {
         "2ca48b2e40d2962555dc75b1cb07bc6570f01b77d4669d804aa783444f08da81",
     ),
 }
+PERSONAL = "a/1/9/5"
+ITEMS = "a/1/9/7"
 MODULE = "DllBattle.cro"
 CODE_DIGEST = "7046fdd23c28858856cea14b359b69caca68742fb21acaa49f737ca610fa9bd5"
 BATTLE_DIGEST = "330170f6b71d9df5cad1245a30b95f9c0a9804811057960aab3ea62bfb638375"
@@ -64,9 +66,12 @@ def word(d, off):
     return struct.unpack_from("<I", d, off)[0]
 
 
-def read_image(filename, assignments):
+def read_image(filename, assignments, personal=False):
     entries = {key: (offset, old) for key, (offset, old, _) in FILES.items()}
     entries[MODULE] = (0x1010, BATTLE_DIGEST)
+    entries[ITEMS] = (0x5314, "07cab3d36afbc0498e7290c2c5cad3d3ef20bd9ea0e806fbe951760b01340f37")
+    if personal:
+        entries[PERSONAL] = (0x52CC, "24160782e12e3da8f9f4572a2d3c1ddf9af5821deba9d834b43846ade8f9313a")
     if assignments:
         entries[LEARN] = (0x523C, None)
     with filename.open("rb") as f:
@@ -262,13 +267,34 @@ def fit_models(data, index):
     return bytes(out)
 
 
-# The pack contains only the new rows and strings for these three additions.
-# Keep every original string byte and its flags, shifting its section offset.
+# Only the new message records and their strings travel with the pack.
 EXTRA_MESSAGES = {
     18: "1f7152f99e6aaca97b0670eb95e5645de6466866e6369b9c79ed80de5ff4e33d",
-    148: "7a57ce332d65433bf9f79561021c37da061741fe01407ec454f00f39167626c8",
+    36: "8fd1e29af5a71648c018f48d22ae59aa4203997282a3e90f8a103531cfd3b25f",
+    37: "a91841a4df27de8efaf92914d5f803e37a87418b4b1b103c6952b10575d4b4d0",
+    113: "4d7e4f4a36774ad70a26f67e0ead0a4c9c3b2f46e0cde77a25dcc55e52002a98",
+    114: "4d7e4f4a36774ad70a26f67e0ead0a4c9c3b2f46e0cde77a25dcc55e52002a98",
+    115: "9e514d17a8584204374a121927a59485caea4f13836e3571890c43c4b008391d",
+    116: "4d7e4f4a36774ad70a26f67e0ead0a4c9c3b2f46e0cde77a25dcc55e52002a98",
+    117: "4eec794f7471073e123b96adcb6e3d0cb02994b0857622a389c9fb8188f3f0e6",
+    148: "10919d67444db354b7fbc840b9fa872697dcc2dee4ec5f1e15a1bf72caa8f31b",
     149: "cfb4122afd91e62c80c545780c425c6618a29a3a93df769f250a087f97ca5ba4",
 }
+
+
+def terrain_items(raw):
+    blocks = members(raw)
+    require(len(blocks) == 776 and all(len(row) == 36 for row in blocks), "Unexpected held item layout")
+    # Keep the gap reserved. Reuse the regular held-item flags, with no
+    # passive hold effect. Activation is registered by the exact item ID.
+    blocks.extend([bytes(36)] * (885 - len(blocks)))
+    for index in (879, 881, 882, 883, 884):
+        item = bytearray(blocks[545])
+        item[2:4] = bytes(2)
+        item[6] = 60 if index == 879 else 10
+        item[14] = int(index != 879)
+        blocks[index] = bytes(item)
+    return rebuild(raw, blocks)
 
 
 def extend_messages(data, extra):
@@ -307,6 +333,7 @@ def resources(source, folder):
     models = {v["slot"]: folder / v["file"] for group in load("models").values() for v in group.values()}
     sequences = {v["slot"]: stage / "SESD" / ("{}.sesd".format(v["slot"])) for v in load("sequences").values()}
     additions = {"a/0/3/1": particles, "a/0/3/2": models, "a/0/3/4": sequences}
+    yield ITEMS, terrain_items(source[ITEMS])
     for key, (_, _, digest) in FILES.items():
         blocks = members(source[key])
         if key == MOVES:
@@ -368,7 +395,7 @@ EVENTS = {660: 252, 662: 335, 663: 498, 669: 76, 674: 602, 677: 335, 681: 500, 7
 # KCE1 only contains this project's ARMv6K callbacks and the per-move event
 # descriptors. Build it with regular_move_native/compile_events.py. Never load
 # an unverified callback table from the selected pack.
-EVENT_SHA256 = "9c622ff4a86f0152d5e1a6164f0de4f124388f490a2a77deb552d16d6865fffe"
+EVENT_SHA256 = "fb85b3587d51b0e0eb24f5771163f33d488ef73ec720bf1e486a69aefdc5cf8d"
 NATIVE_START = 0xD78C8
 TEXT_GROWTH = 0x3000
 
@@ -430,6 +457,30 @@ def link_events(d, blob, slot):
         put(offset, kind)
         relocations.extend(
             struct.pack("<IBBBBi", ((offset + 4 - 0xD8000) << 4) | 1, 2, 0, 0, 0, field.pop(kind) - 0x180)
+        )
+        offset += 8
+    require(word(d, 0x1AF1C) == 0xEB002A5F, "Unknown field application")
+    put(0x1AF1C, 0xEB000000 | ((NATIVE_START + 0x24C - 0x1AF1C - 8) // 4))
+    # Keep the two registries separate from move IDs. See init.S for
+    # their original table bases and the item entry and transfer paths.
+    for site, delta in ((0x6D2B8, 0x160), (0xAE6F0, 0x190), (0xB4AA8, 0x1C0), (0xB4B98, 0x1F0)):
+        require(word(d, site) == 0xE3A04000 and word(d, site + 44) == 0xE0880184, "Unknown registry layout")
+        put(site, 0xEA000000 | ((NATIVE_START + delta - site - 8) // 4))
+    require(offset == 0xE66A0 and len(code) >= 0x250, "Missing terrain registry")
+    for key, delta in (
+        (226, 0x220),
+        (881, 0x230),
+        (94, 0x240),
+        (148, 0x240),
+        (94, 0x244),
+        (156, 0x244),
+        (97, 0x244),
+        (123, 0x248),
+    ):
+        require(not any(d[offset : offset + 8]), "Occupied terrain descriptor")
+        put(offset, key)
+        relocations.extend(
+            struct.pack("<IBBBBi", ((offset + 4 - 0xD8000) << 4) | 1, 2, 0, 0, 0, NATIVE_START + delta - 0x180)
         )
         offset += 8
     for move, events in callbacks.items():
@@ -571,9 +622,33 @@ def learnset(raw, assignments):
     return rebuild(raw, blocks)
 
 
-def build(image, folder, destination, assignments):
+def terrain_slots(raw, abilities, items):
+    rows = members(raw)
+    require(
+        len(rows) == 827 and all(len(row) == 80 for row in rows[:-1]) and rows[-1] == b"".join(rows[:-1]),
+        "Unexpected species or form table",
+    )
+    for options, allowed, start, width in (
+        (abilities, (226, 227, 228, 229), 24, 1),
+        (items, (879, 881, 882, 883, 884), 12, 2),
+    ):
+        used = set()
+        for option in options:
+            species, slot, value = map(int, option.split(":"))
+            require(1 <= species <= 825 and 1 <= slot <= 3 and value in allowed, "Invalid terrain assignment")
+            require((species, slot) not in used, "Duplicate terrain slot")
+            used.add((species, slot))
+            row = bytearray(rows[species])
+            at = start + width * (slot - 1)
+            row[at : at + width] = value.to_bytes(width, "little")
+            rows[species] = bytes(row)
+    rows[-1] = b"".join(rows[:-1])
+    return rebuild(raw, rows)
+
+
+def build(image, folder, destination, assignments, surges=(), wild_items=()):
     require(not destination.exists(), "Choose a new output folder")
-    source = read_image(image, assignments)
+    source = read_image(image, assignments, bool(surges or wild_items))
     timelines = timeline_map(folder)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         out = Path(tmp) / TITLE
@@ -593,6 +668,10 @@ def build(image, folder, destination, assignments):
             path = rom / LEARN
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(learnset(source[LEARN], assignments))
+        if surges or wild_items:
+            path = rom / PERSONAL
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(terrain_slots(source[PERSONAL], surges, wild_items))
         destination.mkdir()
         out.rename(destination / TITLE)
 
@@ -609,9 +688,23 @@ def main():
         metavar="SPECIES:LEVEL:MOVE",
         help="Append an optional level-up entry. Repeat for additional moves.",
     )
+    parser.add_argument(
+        "--surge",
+        action="append",
+        default=[],
+        metavar="SPECIES:SLOT:ABILITY",
+        help="Assign ability 226–229 to slot 1, 2 or 3 (hidden). Repeat for additional slots.",
+    )
+    parser.add_argument(
+        "--wild-item",
+        action="append",
+        default=[],
+        metavar="SPECIES:SLOT:ITEM",
+        help="Assign item 879 or 881–884 to wild held-item slot 1–3. Original encounter odds apply.",
+    )
     args = parser.parse_args()
     try:
-        build(args.image, args.pack, args.output, args.learn)
+        build(args.image, args.pack, args.output, args.learn, args.surge, args.wild_item)
     except (ValueError, KeyError, OSError, TypeError, struct.error) as err:
         parser.error(str(err))
     print(f"Built {args.output / TITLE} with 54 new move IDs and {len(args.learn)} level-up assignments.")

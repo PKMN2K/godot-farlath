@@ -8,7 +8,7 @@
 668 172:sap
 682 31:require_fire 140:burn
 685 172:purify
-690 31:beak
+690 21:beak_ready 83:beak_contact 3:beak_end 127:expire
 694 173:veil
 704 31:4fbfc
 712 60:steal
