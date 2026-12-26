@@ -31,13 +31,15 @@ python misc/ctr/mapwork/regular_move_native/check_callbacks.py
 
 ### Scope of the battle checks
 
-See `Audit/Native-integration.csv` in the protected pack. The checks used a private English Rev 2 image in the Azahar libretro core with both displays active. Temporary starter learnsets, high HP and controlled opponent moves made the tests repeatable. These edits are excluded from the distributed overlay. A completed turn establishes that the move ran in the recorded situation. Secondary effects, switching, held items, doubles and edge cases need separate checks.
+Read `Audit/Gen7-interactions.md` in the protected pack for the revision 5 tests and `Audit/Native-integration.csv` for earlier results on all 54 moves. The Azahar checks use English Omega Ruby Rev 2, both displays and private battle fixtures. No starter overrides, changes to base stats or test saves are installed by the builder.
 
-- Psychic Terrain uses a timed event with simplified grounding checks for Flying and Levitate. It lacks a dedicated field backdrop and full interactions with other terrain, items and abilities.
-- Aurora Veil uses the existing Reflect and Light Screen effects under hail. Their stacking and removal can differ from a single Gen 7 screen.
-- Multi-Attack recognizes Memory IDs 904–920. The pack does not add those items to Omega Ruby. Without one the attack stays Normal.
-- Beak Blast checks contact history at execution. Earlier interruption or fainting can change burn timing. Instruct repeats eligible equipped actions through the native resolver. Complex targeting, recharge, copied actions and chained orders are experimental.
-- The tests do not establish complete Generation 7 parity, hardware behavior or compatibility with other game revisions.
+- Psychic Terrain occupies the game's terrain slot. Its priority check distinguishes opposing and friendly targets and considers Prankster and full-HP Gale Wings. The damage and priority callbacks use the same airborne and hidden-turn queries as the original terrains. Nature Power selects Psychic, Camouflage selects Psychic typing and Secret Power can lower Speed. The new terrain uses existing visuals. Secret Power retains an Omega Ruby animation.
+- The timers support Terrain Extender when an item expansion provides ID 879. Multi-Attack recognizes Memory IDs 904–920. The overlay does not supply the missing item or ability databases, terrain seeds or automatic surge abilities.
+- In hail, Aurora Veil shares the two native damage handlers with Reflect and Light Screen. Each handler tracks separate expiration times for its own screen and Veil. This avoids doubling the reduction and preserves the game's doubles multiplier. The game displays the two original screen messages.
+- Pollen Puff separates ally healing from attacks, with checks for Bulletproof, Telepathy and Heal Block. The native move picker can still show a blocked ally. Sparkling Aria distinguishes a single Shield Dust target from a spread hit. Core Enforcer checks each target's action and excludes abilities protected from suppression. Strength Sap handles Big Root, Liquid Ooze and Magic Guard.
+- Beak Blast still checks contact history at execution. Early interruption can change burn timing. Instruct uses the native resolver with the previous move and target. Target replacement, complex chains, switching, redirection conflicts and all other cross-products of moves, abilities and items have not been exhaustively battle-tested.
+
+These checks cover the listed native scenarios. They do not certify full Generation 7 behavior, hardware results or other revisions.
 
 ## Global Scripts and Lua
 

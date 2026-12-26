@@ -42,6 +42,7 @@ extern uint var(uint);
 extern void set(uint, uint), mul(uint, uint);
 extern Mon pokemon(Battle, uint);
 extern uint weather(Battle), stat(Mon, uint), status(Mon), has(Mon, uint), flag(Mon, uint), ratio(Mon, uint);
+extern uint terrain(Battle), airborne(Battle, uint), hidden_turn(Battle, uint), duration(uint), held(Battle, uint);
 extern u8 *effect(Battle, uint, uint);
 extern void queue(Battle, u8 *);
 #define HANDLER(name) void name(void *record, Battle b, uint user)
@@ -108,7 +109,7 @@ HANDLER(blown) {
 	queue(b, e);
 }
 extern uint contact(uint, uint), hit(Mon, uint, uint, u8 *), same_side(uint, uint), dead(Mon), moved(Mon, uint), category(uint);
-extern void reflect(void *, Battle, uint, void *), light(void *, Battle, uint, void *);
+
 static void clear(Battle b, uint source, uint target, uint condition) {
 	u8 *e = effect(b, 10, source);
 	e[4] = condition;
@@ -140,7 +141,7 @@ HANDLER(aria) {
 	}
 	for (uint n = 0; n < var(5) && n < 6; n++) {
 		uint target = var(6 + n);
-		if (target < 24 && status(pokemon(b, target)) == 4) {
+		if (target < 24 && status(pokemon(b, target)) == 4 && (var(5) > 1 || stat(pokemon(b, target), 17) != 19)) {
 			clear(b, user, target, 4);
 		}
 	}
@@ -179,7 +180,22 @@ HANDLER(sap) {
 	e[22] = 1;
 	e[23] = 255;
 	queue(b, e);
-	heal(b, user, user, attack);
+	// The engine processes the stage change (including Contrary and
+	// Hyper Cutter). Drain uses Attack sampled before that change.
+	if (held(b, user) == 296) {
+		attack = attack * 13 / 10;
+	}
+	if (stat(p, 17) == 64) {
+		if (stat(pokemon(b, user), 17) != 98) {
+			e = effect(b, 6, user);
+			H(e, 4) = attack;
+			e[6] = user;
+			e[7] &= ~1;
+			queue(b, e);
+		}
+	} else {
+		heal(b, user, user, attack);
+	}
 }
 HANDLER(bunker) {
 	if (var(4) == user && contact(var(18), 0) && var(3) < 24) {
@@ -249,18 +265,78 @@ HANDLER(steal) {
 	}
 	queue(b, e);
 }
-void veil(void *r, Battle b, uint user, void *ctx) {
-	if (weather(b) == 3) {
-		reflect(r, b, user, ctx);
-		light(r, b, user, ctx);
+// Store independent end times for Veil and each ordinary screen. Let the
+// original screen handler apply the stronger of the two only once. The
+// side slot owns the event, so switching cannot reset a timer. Removing a
+// screen (e.g. Psychic Fangs) discards both end times with the event.
+typedef struct {
+	uint *record;
+	uint timer, elapsed, count;
+} SideSlot;
+extern SideSlot *side_slots(void);
+extern uint *add_side(uint, uint, uint);
+#define VEIL_TAG 0x4b4356
+uint *register_screen(uint side, uint kind, uint timer, u8 *packet) {
+	if (kind > 1 || side > 1 || (timer & 7) != 2) {
+		return add_side(side, kind, timer);
+	}
+	SideSlot *slot = side_slots() + 17 * side + kind;
+	uint is_veil = (*(uint *)(packet + 12) >> 8) == VEIL_TAG;
+	uint turns = (timer >> 3) & 63;
+	if (!slot->record) {
+		uint *event = add_side(side, kind, timer);
+		if (is_veil && event) {
+			event[7] = VEIL_TAG;
+			event[8] = 0;
+			event[9] = turns;
+		}
+		return event;
+	}
+	// Scratch words 0..2 are free on the two stock damage callbacks.
+	// Word 6 stores the original side duration.
+	uint *event = slot->record;
+	if (event[7] != VEIL_TAG) {
+		if (!is_veil) {
+			return add_side(side, kind, timer);
+		}
+		event[7] = VEIL_TAG;
+		event[8] = (slot->timer >> 3) & 63;
+		event[9] = 0;
+	}
+	if (event[8 + is_veil] > slot->elapsed) {
+		return 0;
+	}
+	for (uint i = 8; i <= 9; i++) {
+		event[i] = event[i] > slot->elapsed ? event[i] - slot->elapsed : 0;
+	}
+	event[8 + is_veil] = turns;
+	slot->elapsed = 0;
+	slot->timer = duration(event[8] > event[9] ? event[8] : event[9]);
+	event[13] = slot->timer;
+	return event;
+}
+extern void message_init(u8 *, uint, uint), message_arg(u8 *, uint);
+HANDLER(veil) {
+	if (var(3) != user || weather(b) != 3) {
+		return;
+	}
+	uint side = user >= 12;
+	for (uint kind = 0; kind < 2; kind++) {
+		u8 *e = effect(b, 25, user);
+		e[4] = kind;
+		*(uint *)(e + 8) = duration(5);
+		// Effect 25 reads only the low byte at offset 12 for the side.
+		*(uint *)(e + 12) = side | (VEIL_TAG << 8);
+		message_init(e + 16, 1, kind ? 134 : 130);
+		message_arg(e + 16, side);
+		queue(b, e);
 	}
 }
 #define EXT(name) void name(void *record, Battle b, uint user, uint *ctx)
 extern void remove_event(void *), redirect(void *, Battle, uint, uint *);
-extern uint terrain(Battle);
+
 // A retained event also needs a queued battle action. Otherwise the
 // engine can skip its animation even when the callback takes effect.
-extern void message_init(u8 *, uint, uint), message_arg(u8 *, uint);
 static void announce(Battle b, uint user, uint label, uint subject) {
 	u8 *e = effect(b, 3, user);
 	message_init(e + 4, 2, label);
@@ -301,22 +377,30 @@ EXT(critical) {
 		set(45, 3);
 	}
 }
+// Use the actual terrain slot. Native effect 28 with field 10 replaces the
+// previous terrain, owns the timer and registers the field callbacks once.
+uint field_duration(Battle b) {
+	return duration(held(b, var(3)) == 879 ? 8 : 5);
+}
 EXT(psychic) {
-	if (var(3) == user) {
-		ctx[6] = 1;
-		ctx[2] = 5;
-		announce(b, user, 1253, user);
-		set(83, 0);
-	}
-}
-static int grounded(Mon p) {
-	return !has(p, 2) && stat(p, 17) != 26;
-}
-EXT(psychic_power) {
-	if (!ctx[6] || var(3) >= 24 || var(22) != 13) {
+	if (var(3) != user || terrain(b) == 4) {
 		return;
 	}
-	if (grounded(pokemon(b, var(3)))) {
+	u8 *e = effect(b, 28, user);
+	e[4] = 10;
+	e[5] = 4;
+	*(uint *)(e + 8) = field_duration(b);
+	message_init(e + 12, 2, 1253);
+	message_arg(e + 12, user);
+	queue(b, e);
+}
+// The same two queries used by Grassy, Misty and Electric Terrain include
+// Gravity, Ingrain, Smack Down, suppressed abilities and airborne turns.
+static int affected(Battle b, uint slot) {
+	return slot < 24 && !airborne(b, slot) && !hidden_turn(b, slot);
+}
+EXT(psychic_power) {
+	if (var(22) == 13 && affected(b, var(3))) {
 		mul(50, 6144);
 	}
 }
@@ -325,16 +409,36 @@ HANDLER(flower) {
 		set(54, 2730);
 	}
 }
+static int fixed_ability(uint ability) {
+	switch (ability) {
+		case 121:
+		case 176:
+		case 197:
+		case 208:
+		case 209:
+		case 210:
+		case 211:
+		case 213:
+		case 225:
+			return 1;
+		default:
+			return 0;
+	}
+}
 HANDLER(core) {
 	if (var(3) != user) {
 		return;
 	}
 	for (uint k = 0; k < var(5) && k < 6; k++) {
 		uint t = var(6 + k);
-		if (t < 24 && moved(pokemon(b, t), 1) && !dead(pokemon(b, t))) {
+		if (t < 24 && moved(pokemon(b, t), 1) && !dead(pokemon(b, t)) && !fixed_ability(stat(pokemon(b, t), 17))) {
 			ail(b, user, t, 16);
 		}
 	}
+}
+// Volatile 15 is Heal Block. The low three bits hold its active state.
+static int heal_blocked(Mon p) {
+	return (*(uint *)(p + 0x1c + 4 * 15) & 7) != 0;
 }
 HANDLER(puff) {
 	if (var(3) != user || var(4) >= 24) {
@@ -342,8 +446,16 @@ HANDLER(puff) {
 	}
 	uint t = var(4);
 	if (same_side(t, user)) {
+		Mon recipient = pokemon(b, t);
+		uint ability = stat(recipient, 17);
+		if (ability == 140 || ability == 171) {
+			return;
+		}
+		// Cancel damage even when the ally is at full HP or blocked.
 		set(65, 1);
-		heal(b, user, t, ratio(pokemon(b, t), 2));
+		if (!heal_blocked(pokemon(b, user)) && !heal_blocked(recipient)) {
+			heal(b, user, t, ratio(recipient, 2));
+		}
 	}
 }
 extern uint read_field(uint, uint);
@@ -378,10 +490,19 @@ EXT(silence) {
 	}
 }
 EXT(psychic_guard) {
-	if (!ctx[6] || var(3) >= 24 || var(4) >= 24 || same_side(var(3), var(4))) {
+	if (var(3) >= 24 || var(4) >= 24 || same_side(var(3), var(4))) {
 		return;
 	}
-	if ((signed char)read_field(var(18), 6) > 0 && grounded(pokemon(b, var(4)))) {
+	uint m = var(18);
+	int priority = (signed char)read_field(m, 6);
+	uint ability = stat(pokemon(b, var(3)), 17);
+	if (ability == 158 && category(m) == 0) {
+		priority++;
+	}
+	if (ability == 177 && var(22) == 2 && stat(pokemon(b, var(3)), 13) == stat(pokemon(b, var(3)), 14)) {
+		priority++;
+	}
+	if (priority > 0 && affected(b, var(4))) {
 		set(65, 1);
 	}
 }

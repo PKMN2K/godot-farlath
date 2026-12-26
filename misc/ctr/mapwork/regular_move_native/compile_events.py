@@ -43,7 +43,17 @@ def compile_events():
             if len(row := line.split()) == 3 and row[1] == "T"
         }
         code = (root / "native.bin").read_bytes()
-    if syms["dispatch"] != BASE:
+    entries = {
+        "dispatch": 0,
+        "field_table": 0x40,
+        "projectile": 0x80,
+        "camouflage": 0xA0,
+        "nature_power": 0xC0,
+        "secret_power": 0xE0,
+        "terrain_timer": 0x100,
+        "screen_hook": 0x120,
+    }
+    if any(syms[name] != BASE + offset for name, offset in entries.items()):
         raise ValueError("Unexpected entry address")
     table = bytearray()
     for line in (SOURCE / "events.lst").read_text(encoding="ascii").splitlines():

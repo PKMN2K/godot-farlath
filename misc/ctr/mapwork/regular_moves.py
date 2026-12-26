@@ -368,7 +368,7 @@ EVENTS = {660: 252, 662: 335, 663: 498, 669: 76, 674: 602, 677: 335, 681: 500, 7
 # KCE1 only contains this project's ARMv6K callbacks and the per-move event
 # descriptors. Build it with regular_move_native/compile_events.py. Never load
 # an unverified callback table from the selected pack.
-EVENT_SHA256 = "e50c6d15e74acb711eefec005d30cd9ca7eded7ba32f61209a2e1b067fb96a11"
+EVENT_SHA256 = "9c622ff4a86f0152d5e1a6164f0de4f124388f490a2a77deb552d16d6865fffe"
 NATIVE_START = 0xD78C8
 TEXT_GROWTH = 0x3000
 
@@ -406,6 +406,32 @@ def link_events(d, blob, slot):
     # read-only segment and receive absolute pointers at load time.
     offset = 0xE6690
     relocations = bytearray()
+    # Field ID 4 is owned by slot 10 of the battle field, not by the caster.
+    # Its lifetime, replacement, switch-out and expiration follow native terrain.
+    field = callbacks[678]
+    require(set(field) == {170, 61, 46}, "Invalid Psychic Terrain hooks")
+    require(
+        word(d, 0xC4DD8) == 0xE3510001 and word(d, 0xAD1A0) == 0xE59F1004, "Unknown native field or projectile selector"
+    )
+    require(word(d, 0x1AE54) == 0xEB026AC1 and word(d, 0xB5A98) == 0, "Unknown side registration")
+    put(0x1AE54, 0xEB000000 | ((NATIVE_START + 0x120 - 0x1AE54 - 8) // 4))
+    # Preserve stock comparisons and branch destinations outside Psychic Terrain.
+    require(
+        word(d, 0xBAB6C) == word(d, 0xBFE68) == 0xE3500006 and word(d, 0xC47A8) == 0xE3500001,
+        "Unexpected terrain move selector",
+    )
+    for site in (0xBC37C, 0xBB5B4, 0xBA28C):
+        require(word(d, site) == (0xEB000000 | (((0x50784 - site - 8) // 4) & 0xFFFFFF)), "Unexpected terrain timer")
+        put(site, 0xEB000000 | ((NATIVE_START + 0x100 - site - 8) // 4))
+    for site, delta in ((0xC4DD8, 0x40), (0xAD1A0, 0x80), (0xBAB6C, 0xA0), (0xBFE68, 0xC0), (0xC47A8, 0xE0)):
+        put(site, 0xEA000000 | ((NATIVE_START + delta - site - 8) // 4))
+    for kind in (61, 46):
+        require(not any(d[offset : offset + 8]), "Occupied field descriptor")
+        put(offset, kind)
+        relocations.extend(
+            struct.pack("<IBBBBi", ((offset + 4 - 0xD8000) << 4) | 1, 2, 0, 0, 0, field.pop(kind) - 0x180)
+        )
+        offset += 8
     for move, events in callbacks.items():
         put(slot + 4 * (move - 659), (len(events) << 16) | (offset - 0xDDFA8))
         for kind, target in events.items():

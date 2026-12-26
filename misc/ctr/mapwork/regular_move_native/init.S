@@ -22,3 +22,87 @@ after_move:
  bne 0x20518
  mov r2,r6
  b finish_instruct
+
+@ Branch here from the field descriptor selector. Preserve the original
+@ comparison for stock terrains. The existing literal is relocated by CRO.
+.org 0x40
+.global field_table
+field_table:
+ cmp r1,#4
+ beq 1f
+ cmp r1,#1
+ b 0xc4ddc
+1:
+ mov r2,#2
+ str r2,[r0]
+ adr r2,dispatch
+ ldr ip,=0xc4e24-0xd78c8
+ ldr r0,[r2,ip]
+ add r0,r0,#0x8c00
+ add r0,r0,#0xc8
+ bx lr
+.ltorg
+
+@ Extend Bulletproof's projectile list without replacing its other entries.
+.org 0x80
+.global projectile
+projectile:
+ cmp r0,#676
+ moveq r0,#1
+ bxeq lr
+ adr r1,dispatch
+ ldr ip,=0xad1ac-0xd78c8
+ ldr r1,[r1,ip]
+ b 0xad1a4
+.ltorg
+
+@ Each stock lookup has two additional values for local environments.
+@ Override only the fourth terrain. Otherwise replay the displaced compare.
+.org 0xa0
+.global camouflage
+camouflage:
+ cmp r0,#4
+ moveq r4,#13
+ beq 0xbabb4
+ cmp r0,#6
+ b 0xbab70
+
+.org 0xc0
+.global nature_power
+nature_power:
+ cmp r0,#4
+ moveq r4,#94
+ beq 0xbff50
+ cmp r0,#6
+ b 0xbfe6c
+
+.org 0xe0
+.global secret_power
+secret_power:
+ cmp r0,#4
+ moveq r4,#1
+ moveq r5,#5
+ beq 0xc47f4
+ cmp r0,#1
+ b 0xc47ac
+
+@ Grassy, Misty and Electric Terrain hold the battle in r6.
+.org 0x100
+.global terrain_timer
+terrain_timer:
+ mov r0,r6
+ b field_duration
+
+@ Effect 25 still has its original packet in r5 at the side registration call.
+.org 0x120
+.global screen_hook
+screen_hook:
+ mov r3,r5
+ b register_screen
+.global side_slots
+side_slots:
+ adr r0,dispatch
+ ldr r1,=0xb5a98-0xd78c8
+ ldr r0,[r0,r1]
+ bx lr
+.ltorg

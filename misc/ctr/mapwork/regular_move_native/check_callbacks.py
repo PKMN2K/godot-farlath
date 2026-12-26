@@ -15,6 +15,8 @@ from unicorn.arm_const import (
     UC_ARM_REG_R1,
     UC_ARM_REG_R2,
     UC_ARM_REG_R3,
+    UC_ARM_REG_R4,
+    UC_ARM_REG_R5,
     UC_ARM_REG_R6,
     UC_ARM_REG_SP,
 )
@@ -27,6 +29,7 @@ BASE = 0x100000
 END = 0x300000
 RECORD = 0x210000
 CTX = RECORD + 28
+SIDES = 0x250000
 
 
 def mon(slot):
@@ -46,7 +49,9 @@ class Callbacks(unittest.TestCase):
         self.cpu.hook_add(UC_HOOK_CODE, self.stub)
         self.variables = {2: 0, 3: 0, 4: 12, 5: 1, 6: 12, 18: 33, 22: 13, 49: 75}
         self.stats = {13: 40, 14: 101, 1: 6, 8: 90, 10: 35, 11: 80, 17: 1}
+        self.abilities = {}
         self.responses = {0x507A0: 4, 0x501F8: 1, 0x735FC: 4, 0x4A8: 1, 0x51160: 1, 0x6F85C: 3, 0x4A0: 0}
+        self.responses.update({0x5086C: 0, 0x4F94C: 0, 0x4F834: 0, 0x840: 1})
         self.actions = []
         self.called = []
         self.parameters = []
@@ -73,11 +78,13 @@ class Callbacks(unittest.TestCase):
             self.assertLess(b, 24)
             result = mon(b)
         elif addr == 0x7A594:
-            result = self.stats[b]
+            result = self.abilities.get(a, self.stats[b]) if b == 17 else self.stats[b]
         elif addr == 0x7A51C:
             result = 40 if a == mon(0) else 100
         elif addr == 0x75A14:
             result = int(b in uc.mem_read(a + 256, 2))
+        elif addr == 0x50784:
+            result = a * 8 + 2
         elif addr == 0x51C3C:
             result = self.stats[14] // b
         elif addr == 0x50EF0:
@@ -87,6 +94,13 @@ class Callbacks(unittest.TestCase):
             self.parameters.append((b, c))
         elif addr == 0x6D4EC:
             self.actions.append(bytes(uc.mem_read(b, 48)))
+        elif addr == 0xB5960:
+            index = 17 * a + b
+            slot = SIDES + index * 16
+            if int.from_bytes(uc.mem_read(slot, 4), "little") == 0:
+                result = 0x260000 + index * 128
+                uc.mem_write(result, bytes(128))
+                uc.mem_write(slot, struct.pack("<4I", result, c, 0, 1))
         elif addr == 0x51D08:
             result = RECORD
         elif addr == 0x1B9D8:
@@ -96,7 +110,7 @@ class Callbacks(unittest.TestCase):
             result = 1
         elif addr in self.responses:
             result = self.responses[addr]
-        elif addr not in (0x51C1C, 0x51BE4, 0x647D8, 0x51B14, 0x51CB8, 0x20518, 0x5040C, 0xBBA0C, 0xBE708, 0xC411C):
+        elif addr not in (0x51C1C, 0x51BE4, 0x647D8, 0x51B14, 0x51CB8, 0x20518, 0x5040C, 0xC411C):
             raise AssertionError(hex(addr))
         uc.reg_write(REGS[0], result)
         uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
@@ -117,14 +131,53 @@ class Callbacks(unittest.TestCase):
         self.event(659, 153)
         self.assertEqual(self.variables[54], 2730)
         self.event(694, 173)
-        self.assertNotIn(0xBBA0C, self.called)
+        self.assertEqual(self.actions, [])
         self.responses[0x507A0] = 3
         self.event(659, 153)
         self.assertEqual(self.variables[54], 2048)
         self.event(694, 173)
-        self.assertEqual(self.called[-2:], [0xBBA0C, 0xBE708])
+        self.assertEqual(self.parameters, [(25, 0), (25, 0)])
+        self.assertEqual([(a[4], a[8], a[12]) for a in self.actions], [(0, 42, 0), (1, 42, 0)])
         self.event(666, 153)
         self.assertEqual(self.variables[54], 2730)
+
+    def test_screen_overlap(self):
+        self.cpu.mem_write(BASE + 0xB5A98, struct.pack("<I", SIDES))
+        self.responses[0x507A0] = 3
+        self.event(694, 173)
+
+        def cast(kind, veil, turns=5, side=0):
+            self.cpu.mem_write(0x270000, self.actions[kind] if veil else bytes(48))
+            self.cpu.reg_write(UC_ARM_REG_R5, 0x270000)
+            self.execute(builder.NATIVE_START + 0x120, side, kind, turns * 8 + 2)
+            return self.cpu.reg_read(UC_ARM_REG_R0)
+
+        def tick(turns):
+            self.cpu.mem_write(SIDES + 8, struct.pack("<I", turns))
+
+        def read_record(event):
+            return struct.unpack("<II", self.cpu.mem_read(event + 32, 8))
+
+        normal = cast(0, False, 8)
+        self.assertTrue(normal)
+        tick(1)
+        self.assertEqual(cast(0, True), normal)
+        self.assertEqual(read_record(normal), (7, 5))
+        self.assertEqual(self.cpu.mem_read(SIDES + 4, 1)[0], 58)
+        self.assertEqual(cast(0, True), 0)
+        self.assertEqual(cast(0, False), 0)
+        second = cast(1, True)
+        self.assertEqual(read_record(second), (0, 5))
+        self.assertEqual(cast(1, False, 8), second)
+        self.assertEqual(read_record(second), (8, 5))
+        tick(5)
+        self.assertEqual(cast(0, True), normal)
+        self.assertEqual(read_record(normal), (2, 5))
+        self.assertEqual(self.cpu.mem_read(SIDES + 4, 1)[0], 42)
+        self.assertNotEqual(cast(0, True, 5, 1), normal)
+        self.cpu.mem_write(SIDES, bytes(16))
+        self.assertTrue(cast(0, True))
+        self.assertEqual(read_record(normal), (0, 5))
 
     def test_health(self):
         self.event(720, 140)
@@ -144,6 +197,42 @@ class Callbacks(unittest.TestCase):
         self.event(676, 46)
         self.assertEqual(self.actions[-1][6], 1)
         self.assertEqual(self.variables[65], 1)
+
+    def test_strength_sap_drain(self):
+        self.stats[8] = 30
+        self.responses[0x4F834] = 296
+        self.event(668, 172)
+        self.assertEqual(self.parameters[-1], (4, 0))
+        self.assertEqual(self.actions[-1][4], 39)
+        self.abilities[mon(12)] = 64
+        self.event(668, 172)
+        self.assertEqual(self.parameters[-1], (6, 0))
+        self.assertEqual(self.actions[-1][4:7], bytes([39, 0, 0]))
+        self.abilities[mon(0)] = 98
+        self.event(668, 172)
+        self.assertEqual(self.parameters[-1], (13, 0))
+        self.assertEqual(len(self.actions), 5)
+
+    def test_terrain_branches(self):
+        for offset, old, new, value in (
+            (0xA0, 0xBAB70, 0xBABB4, 13),
+            (0xC0, 0xBFE6C, 0xBFF50, 94),
+            (0xE0, 0xC47AC, 0xC47F4, 1),
+        ):
+            for field in range(6):
+                self.cpu.reg_write(UC_ARM_REG_R0, field)
+                self.cpu.reg_write(UC_ARM_REG_R4, 99)
+                end = BASE + (new if field == 4 else old)
+                self.cpu.emu_start(BASE + builder.NATIVE_START + offset, end, count=8)
+                self.assertEqual(self.cpu.reg_read(UC_ARM_REG_PC), end)
+                self.assertEqual(self.cpu.reg_read(UC_ARM_REG_R4), value if field == 4 else 99)
+                if field == 4 and offset == 0xE0:
+                    self.assertEqual(self.cpu.reg_read(UC_ARM_REG_R5), 5)
+        for item, turns in ((0, 5), (879, 8)):
+            self.responses[0x4F834] = item
+            self.cpu.reg_write(UC_ARM_REG_R6, 0x200000)
+            self.execute(builder.NATIVE_START + 0x100)
+            self.assertEqual(self.cpu.reg_read(UC_ARM_REG_R0), turns * 8 + 2)
 
     def test_conditions(self):
         self.variables[4] = 0
@@ -217,6 +306,90 @@ class Callbacks(unittest.TestCase):
         self.responses[0x4A0] = 1
         self.event(678, 46)
         self.assertEqual(self.variables[65], 1)
+
+    def test_terrain_and_replacement(self):
+        self.event(678, 170)
+        self.assertEqual(self.parameters, [(28, 0)])
+        self.assertEqual(self.actions[0][4:6], bytes([10, 4]))
+        self.assertEqual(self.actions[0][8], 42)
+        self.responses[0x501F8] = 4
+        self.event(678, 170)
+        self.assertEqual(len(self.actions), 1)
+        self.responses[0x501F8] = 3
+        self.responses[0x4F834] = 879
+        self.event(678, 170)
+        self.assertEqual(self.actions[-1][8], 66)
+        self.assertEqual(len(self.actions), 2)
+
+    def test_terrain_grounding_and_priority(self):
+        self.responses[0x4A0] = 1
+        for query in (0x5086C, 0x4F94C):
+            self.responses[query] = 1
+            self.event(678, 46)
+            self.event(678, 61)
+            self.assertNotIn(65, self.variables)
+            self.assertEqual(self.modifiers, [])
+            self.responses[query] = 0
+        self.variables[4] = 1
+        self.event(678, 46)
+        self.assertNotIn(65, self.variables)
+        self.variables[4] = 12
+        self.responses[0x4A0] = 0
+        self.event(678, 46)
+        self.assertNotIn(65, self.variables)
+        self.stats[17] = 158
+        self.responses[0x840] = 0
+        self.event(678, 46)
+        self.assertEqual(self.variables.pop(65), 1)
+        self.stats[17] = 177
+        self.variables[22] = 2
+        self.event(678, 46)
+        self.assertNotIn(65, self.variables)
+        self.stats[13] = 101
+        self.event(678, 46)
+        self.assertEqual(self.variables[65], 1)
+
+    def test_multiple_targets(self):
+        self.stats[17] = 19
+        self.event(664, 140)
+        self.assertEqual(self.actions, [])
+        self.variables.update({5: 3, 6: 1, 7: 12, 8: 13})
+        self.event(664, 140)
+        self.assertEqual([a[5] for a in self.actions], [1, 12, 13])
+        self.event(687, 140)
+        self.assertEqual([a[15] for a in self.actions[3:]], [1, 12, 13])
+        for ability in (121, 176, 197, 208, 209, 210, 211, 213, 225):
+            self.stats[17] = ability
+            self.event(687, 140)
+        self.assertEqual(len(self.actions), 6)
+
+    def test_pollen_puff(self):
+        self.variables[4] = 1
+        for ability in (140, 171):
+            self.stats[17] = ability
+            self.event(676, 46)
+            self.assertEqual(self.actions, [])
+        self.stats[17] = 1
+        self.event(676, 46)
+        self.assertEqual(self.actions[0][6], 1)
+        self.assertEqual(self.actions[0][4], 50)
+
+    def test_pollen_puff_heal_block(self):
+        for slot in (0, 1):
+            self.variables[4] = 1
+            self.cpu.mem_write(mon(slot) + 0x58, bytes([42]))
+            self.event(676, 46)
+            self.assertEqual(self.variables.pop(65), 1)
+            self.assertEqual(self.actions, [])
+            self.variables[4] = 12
+            self.event(676, 46)
+            self.assertNotIn(65, self.variables)
+            self.cpu.mem_write(mon(slot) + 0x58, bytes([0]))
+        self.variables[4] = 1
+        self.stats[13] = 101
+        self.event(676, 46)
+        self.assertEqual(self.variables.pop(65), 1)
+        self.assertEqual(self.actions, [])
 
     def test_instruct(self):
         self.cpu.mem_write(RECORD + 56, struct.pack("<H", 689))

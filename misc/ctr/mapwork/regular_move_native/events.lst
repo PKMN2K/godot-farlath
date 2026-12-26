@@ -16,7 +16,7 @@
 671 172:spotlight 43:spot_redirect 127:expire
 673 172:laser 59:critical 127:expire
 676 46:puff
-678 170:psychic 61:psychic_power 127:expire 46:psychic_guard
+678 170:psychic 61:psychic_power 46:psychic_guard
 687 140:core
 713 3:cc370 4:cb140 115:cbb88
 714 3:cc370 4:cb140 115:cbb88
