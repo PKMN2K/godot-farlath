@@ -257,11 +257,229 @@ static void exercise_new() {
 	cast_move(0, 722, FOES);
 	REQUIRE(last_category == 1);
 }
+// Use project-local slots. The fixture can run on any private 675-move
+// project without changing the user's stored item or ability definitions.
+static int local_item(Text name) {
+	for (int i = 0; i < num_items; ++i) {
+		if (items[i].effect == HOLD && !strcmp(items[i].name, name)) {
+			return i + 1;
+		}
+	}
+	REQUIRE(num_items < MAX_ITEMS);
+	if (num_items == MAX_ITEMS) {
+		return 0;
+	}
+	items[num_items] = Item{ .name = name, .effect = HOLD };
+	return ++num_items;
+}
+static int local_ability(Text name) {
+	int a = by_ability_name(name);
+	if (a > 0) {
+		return a;
+	}
+	REQUIRE(num_abilities < MAX_ABILITIES);
+	if (num_abilities == MAX_ABILITIES) {
+		return 0;
+	}
+	abilities[num_abilities] = Ability{ .name = name };
+	return ++num_abilities;
+}
+static void exercise_interactions() {
+	const int prior_items = num_items, prior_abilities = num_abilities;
+	int electric = local_item("Electric Seed"), grassy = local_item("Grassy Seed"), misty = local_item("Misty Seed"), psychic = local_item("Psychic Seed"), extender = local_item("Terrain Extender");
+	int klutz = local_ability("Klutz"), sticky_hold = local_ability("Sticky Hold"), contrary = local_ability("Contrary");
+	Unit *a = unit_at(0), *ally = unit_at(1), *b = unit_at(FOES), *c = unit_at(FOES + 1);
+	const Move *tackle = moves + serial_index(33);
+	fixture(1);
+	cast_move(0, 671, 1);
+	REQUIRE(ally->redirect && !a->redirect);
+	cast_move(FOES, 33, 0);
+	REQUIRE(a->p.hp == ceiling_hp(&a->p) && ally->p.hp < ceiling_hp(&ally->p));
+	cast_move(FOES + 1, 57, 0);
+	REQUIRE(a->p.hp < ceiling_hp(&a->p) && ally->p.hp < ally->before);
+	// Earlier centers prevail. If one leaves the next center is still eligible.
+	fixture(1);
+	cast_move(1, 266, 1);
+	cast_move(0, 266, 0);
+	REQUIRE(target_mask(FOES, 0, tackle, 0) == 2);
+	switch_to(1, 2, false);
+	REQUIRE(!ally->redirect && target_mask(FOES, 1, tackle, 0) == 1);
+	fixture(1);
+	cast_move(0, 671, 1);
+	switch_to(1, 2, false);
+	REQUIRE(ally->index == 2 && target_mask(FOES, 0, tackle, 0) == 1);
+	cast_move(FOES, 33, 1);
+	REQUIRE(ally->p.hp < ally->before);
+	fixture(1);
+	cast_move(0, 671, 1);
+	ally->p.hp = 0;
+	REQUIRE(target_mask(FOES, 0, tackle, 0) == 1);
+	fixture(1);
+	cast_move(1, 476, 1);
+	b->p.changed_ability = local_ability("Overcoat");
+	REQUIRE(target_mask(FOES, 0, tackle, 0) == 1);
+	REQUIRE(target_mask(FOES + 1, 0, tackle, 0) == 2);
+	set_type(c, 4);
+	REQUIRE(target_mask(FOES + 1, 0, tackle, 0) == 1);
+	fixture(1);
+	c->p.changed_ability = local_ability("Lightning Rod");
+	cast_move(0, 85, FOES);
+	REQUIRE(c->stage[3] == 1 && b->p.hp == b->before && c->p.hp == c->before);
+	cast_move(FOES, 266, FOES);
+	cast_move(0, 85, FOES + 1);
+	REQUIRE(c->stage[3] == 1 && b->p.hp < b->before);
+	fixture(1);
+	c->p.changed_ability = local_ability("Storm Drain");
+	cast_move(0, 55, FOES);
+	REQUIRE(c->stage[3] == 1 && b->p.hp == b->before);
+	fixture(1);
+	cast_move(0, 662, FOES);
+	REQUIRE(b->trap == 1);
+	switch_to(0, 2, false);
+	REQUIRE(!b->trap);
+	fixture(1);
+	cast_move(0, 678, 0);
+	journey.partners[2].held = psychic;
+	cast_move(FOES, 46, 0);
+	REQUIRE(a->index == 2 && a->stage[4] == 1 && !a->held && a->spent == psychic);
+	switch_to(0, 0, false);
+	switch_to(0, 2, false);
+	REQUIRE(!a->held && a->stage[4] == 0);
+	fixture(1);
+	cast_move(0, 604, 0);
+	journey.partners[2].held = psychic;
+	switch_to(1, 2, false);
+	REQUIRE(ally->held == psychic && !ally->stage[4]);
+	cast_move(0, 678, 0);
+	REQUIRE(!ally->held && ally->stage[4] == 1);
+	fixture(1);
+	a->p.changed_ability = local_ability("Electric Surge");
+	a->held = extender;
+	b->held = electric;
+	b->p.changed_ability = contrary;
+	arena_event(0, AE_ENTER);
+	REQUIRE(battle_terrain == 7 && terrain_left == 8 && b->stage[2] == -1 && !b->held);
+	terrain_left = 3;
+	c->p.changed_ability = local_ability("Electric Surge");
+	arena_event(FOES + 1, AE_ENTER);
+	REQUIRE(terrain_left == 3);
+	fixture(1);
+	a->held = electric;
+	a->p.changed_ability = klutz;
+	b->p.changed_ability = local_ability("Electric Surge");
+	arena_event(FOES, AE_ENTER);
+	REQUIRE(a->held == electric && a->stage[2] == 0);
+	cast_move(0, 271, FOES);
+	REQUIRE(!a->held && !b->held && b->spent == electric && b->stage[2] == 1);
+	fixture(1);
+	a->held = misty;
+	a->p.changed_ability = klutz;
+	b->p.changed_ability = local_ability("Misty Surge");
+	arena_event(FOES, AE_ENTER);
+	cast_move(0, 415, FOES);
+	REQUIRE(!a->held && !b->held && b->spent == misty && b->stage[4] == 1);
+	fixture(1);
+	a->held = psychic;
+	a->p.changed_ability = klutz;
+	b->p.changed_ability = local_ability("Psychic Surge");
+	arena_event(FOES, AE_ENTER);
+	cast_move(0, 516, FOES);
+	REQUIRE(!a->held && !b->held && b->spent == psychic && b->stage[4] == 1);
+	fixture(1);
+	b->held = grassy;
+	b->p.changed_ability = klutz;
+	a->p.changed_ability = local_ability("Grassy Surge");
+	arena_event(0, AE_ENTER);
+	cast_move(0, 168, FOES);
+	REQUIRE(!a->held && !b->held && a->spent == grassy && a->stage[2] == 1);
+	cast_move(0, 278, 0);
+	REQUIRE(!a->held && a->stage[2] == 2 && a->spent == grassy);
+	fixture(1);
+	a->held = electric;
+	b->held = grassy;
+	b->p.changed_ability = sticky_hold;
+	cast_move(0, 415, FOES);
+	REQUIRE(a->held == electric && b->held == grassy && !fight.hit);
+	a->held = 0;
+	cast_move(0, 168, FOES);
+	REQUIRE(!a->held && b->held == grassy);
+	a->p.changed_ability = local_ability("Mold Breaker");
+	cast_move(0, 168, FOES);
+	REQUIRE(a->held == grassy && !b->held);
+	fixture(1);
+	b->held = misty;
+	b->stage[4] = 6;
+	a->held = misty;
+	a->embargo = 1;
+	cast_move(0, 581, 0);
+	REQUIRE(b->held == misty && a->held == misty);
+	arena_residual();
+	REQUIRE(b->held == misty && !a->held && a->stage[4] == 1);
+	fixture(1);
+	fight.magic = 1;
+	a->held = psychic;
+	a->p.changed_ability = local_ability("Levitate");
+	cast_move(0, 678, 0);
+	REQUIRE(a->held == psychic);
+	arena_residual();
+	REQUIRE(!a->held && a->stage[4] == 1);
+	// The holder, not the U-turn user, gets the pivot prompt.
+	int button = local_item("Eject Button");
+	fixture(1);
+	a->held = button;
+	cast_move(FOES, 369, 0);
+	REQUIRE(fight.switch_after == 0 && !a->held && a->spent == button && !fight.swap);
+	fixture(1);
+	a->held = button;
+	a->sub = 100;
+	cast_move(FOES, 33, 0);
+	REQUIRE(fight.switch_after < 0 && a->held == button);
+	fixture(1);
+	cast_move(0, 369, FOES);
+	REQUIRE(fight.switch_after == 0 && !fight.swap);
+	fixture(1);
+	a->held = electric;
+	cast_move(0, 604, 0);
+	REQUIRE(!a->held && a->spent == electric);
+	switch_to(0, 2, false);
+	REQUIRE(!a->spent);
+	switch_to(0, 0, false);
+	REQUIRE(!a->held && a->spent == electric && !a->stage[2]);
+	cast_move(0, 278, 0);
+	REQUIRE(!a->held && a->stage[2] == 1);
+	fixture(1);
+	cast_move(FOES, 677, 0);
+	REQUIRE(trapped(0));
+	fight.bench[2] = new_member(0, 40);
+	fight.bench_held[2] = grassy;
+	cast_move(1, 580, 1);
+	deploy_index(FOES, 2);
+	enter_hazards(FOES);
+	REQUIRE(!trapped(0) && !b->held && b->stage[2] == 1);
+	fixture(1);
+	cast_move(1, 33, FOES);
+	int previous_pp = ally->p.pp[0];
+	switch_to(1, 2, false);
+	cast_move(0, 689, 1);
+	REQUIRE(!fight.hit && ally->last < 0 && roster.team[1].pp[0] == previous_pp);
+	fixture(1);
+	cast_move(1, 33, FOES);
+	previous_pp = ally->p.pp[0];
+	cast_move(FOES + 1, 266, FOES + 1);
+	cast_move(0, 689, 1);
+	REQUIRE(ally->p.pp[0] == previous_pp - 1 && c->p.hp < c->before && b->p.hp == b->before);
+	num_items = prior_items;
+	num_abilities = prior_abilities;
+}
+
 static void verify_multi(void) {
 	REQUIRE(advanced && num_species >= 2 && num_moves == 675 && ruby_terrain);
 	if (!problem) {
 		rng = 304831;
 		exercise_new();
+		if (!problem) {
+			exercise_interactions();
+		}
 	}
 	arena_active = false;
 	phase = READY;
@@ -269,7 +487,7 @@ static void verify_multi(void) {
 	if (problem) {
 		snprintf(line, sizeof line, "Lines %d, %d. Move %d / %d.", problem, additional, bad, now);
 	} else {
-		snprintf(line, sizeof line, "%d checks passed. %d moves, %d effect IDs. Two scenarios each.", tests_run, catalog, distinct);
+		snprintf(line, sizeof line, "%d checks passed. %d moves, %d effect IDs. Switch, redirect, transfer.", tests_run, catalog, distinct);
 	}
 	say(problem ? "Move check failed" : "Move checks passed", line, FIELD);
 }

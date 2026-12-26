@@ -1019,10 +1019,13 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 	stream.inline_data = not big
 	if not stream.begin(folder,maker,report): return _fail(stream.error)
 	if not _compile_world(stream): return false
-	if notebook_icons:
+	# Prefer the matching installed notebook when the theme predates the
+	# regular move runtime. A plain project still uses the standard program.
+	var installed_book := tools_dir.path_join("mte-notebook-icons.elf")
+	if notebook_icons or (presentations and not field_program.is_empty() and FileAccess.file_exists(installed_book)):
 		# The old embedded notebook program predates KMI1. Load the matching
 		# runtime from the installed SDK only, never from a project path.
-		elf = tools_dir.path_join("mte-notebook-icons.elf")
+		elf = installed_book
 		if not FileAccess.file_exists(elf):
 			return _fail("Install the icon-enabled notebook runtime in the CTR tools directory. See standalone/README.md.")
 		if report.is_valid(): report.call("Using the installed notebook runtime with menu icons")

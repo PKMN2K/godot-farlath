@@ -73,7 +73,8 @@ typedef struct {
 	int silence, laser_focus;
 	bool shell_hit, failed;
 	int old_move, old_pp, temporary, weight, carrier;
-	bool done, flinch, helping, endure, destiny, grudge, root, ring, nightmare, torment, imprison, identified, grounded, minimized, curled, consumed, transformed, rage, magic_coat, snatch, powder, electrified, roost, redirect, vanished;
+	bool done, flinch, helping, endure, destiny, grudge, root, ring, nightmare, torment, imprison, identified, grounded, minimized, curled, consumed, transformed, rage, magic_coat, snatch, powder, electrified, roost, redirect_powder, vanished;
+	int redirect;
 	Partner original;
 } Unit;
 typedef struct {
@@ -89,6 +90,7 @@ typedef struct {
 	int trick, gravity, magic, wonder, water, mud, lock, echo, last, bonus, heal_wish[LANES], round, switch_after;
 	Partner bench[6];
 	int bench_held[6], bench_gender[6], initial_held[6];
+	int spent_item[2][6];
 	unsigned sent, used_bag;
 	int last_damage_type[LANES];
 	ActivationLimits memory[6];
@@ -186,14 +188,73 @@ static void release_pair(int a, int b) {
 		gear[k] = NULL;
 	}
 }
+static bool named_ability(const Unit *u, Text name) {
+	return !strcmp(ability_of(&u->p)->name, name);
+}
+static bool active_item(const Unit *u, Text name) {
+	return u->held && !u->embargo && !fight.magic && !named_ability(u, "Klutz") && items[u->held - 1].effect == HOLD && !strcmp(items[u->held - 1].name, name);
+}
+// Project item slots are local. Use the same English names as the ability checks.
+static void spend_held(Unit *u) {
+	u->spent = u->held;
+	u->held = 0;
+}
+static void check_terrain_seed(Unit *u) {
+	static const Text seeds[] = { "Electric Seed", "Grassy Seed", "Misty Seed", "Psychic Seed" };
+	if (!u->p.hp || battle_terrain < 7 || battle_terrain > 10 || !active_item(u, seeds[battle_terrain - 7])) {
+		return;
+	}
+	// Terrain Seeds work in the air. Keep the item if the stat cannot change.
+	int stat = battle_terrain <= 8 ? 2 : 4;
+	int delta = named_ability(u, "Contrary") ? -1 : named_ability(u, "Simple") ? 2
+																			   : 1;
+	int next = bound(u->stage[stat] + delta, -6, 6);
+	if (next == u->stage[stat]) {
+		return;
+	}
+	u->stage[stat] = next;
+	spend_held(u);
+	snprintf(detail_line, sizeof detail_line, "%.18s used %.18s.", species[u->p.id].name, items[u->spent - 1].name);
+}
+static void check_active_seeds() {
+	for (int i = 0; i < LANES; ++i) {
+		if (alive(i)) {
+			check_terrain_seed(unit_at(i));
+		}
+	}
+}
+static void change_climate(int weather_kind, int terrain, int source = -1);
+static void entry_terrain(int pos) {
+	static const Text names[] = { "Electric Surge", "Grassy Surge", "Misty Surge", "Psychic Surge" };
+	for (int i = 0; i < 4; i++) {
+		if (named_ability(unit_at(pos), names[i])) {
+			if (battle_terrain != 7 + i) {
+				change_climate(-1, 7 + i, pos);
+			}
+			break;
+		}
+	}
+}
 static void arena_event(int pos, int event) {
 	int other = choose_live(!team_of(pos), false);
 	if (other < 0 || !alive(pos)) {
 		return;
 	}
+	int previous = battle_terrain;
 	focus_pair(pos, other);
 	trigger_ability(0, event);
 	release_pair(pos, other);
+	// Apply held-item changes after the temporary ability pair has written back.
+	if (previous != battle_terrain) {
+		if (active_item(unit_at(pos), "Terrain Extender")) {
+			terrain_left = 8;
+		}
+		check_active_seeds();
+	}
+	if (event == AE_ENTER) {
+		entry_terrain(pos);
+		check_terrain_seed(unit_at(pos));
+	}
 }
 static int item_kind(const Unit *u) {
 	return !u->held || u->embargo || fight.magic || items[u->held - 1].effect != HOLD ? 0 : items[u->held - 1].param;
@@ -220,6 +281,7 @@ static void save_unit(int pos) {
 		memcpy(p->pp, u->original.pp, sizeof p->pp);
 	}
 	journey.partners[u->index].held = u->held;
+	fight.spent_item[0][u->index] = u->spent;
 	fight.memory[u->index] = u->limits;
 }
 static void save_team(void) {
@@ -254,6 +316,7 @@ static void field_unit(int i, Partner p, int index, int held) {
 	Unit *u = unit_at(i);
 	fight.last_damage_type[i] = -1;
 	*u = (Unit){ .p = p, .index = index, .base = p.id, .held = held, .before = p.hp, .last = -1, .chosen = -1, .last_hit = -1, .source = -1, .last_type = -1, .seed = -1, .attracted = -1, .weight = species[p.id].weight, .carrier = -1, .original = p };
+	u->spent = fight.spent_item[team_of(i)][index];
 	if (!team_of(i)) {
 		participants |= 1 << index;
 		u->gender = journey.partners[index].gender;
@@ -284,6 +347,16 @@ static int opponent_reserve(void) {
 	}
 	return returning;
 }
+static void clear_links(int pos) {
+	for (int i = 0; i < LANES; i++) {
+		if (fight.u[i].attracted == pos) {
+			fight.u[i].attracted = -1;
+		}
+		if (fight.u[i].trap == pos + 1) {
+			fight.u[i].trap = 0;
+		}
+	}
+}
 static void deploy_index(int i, int index) {
 	Unit *u = unit_at(i);
 	int delayed = u->delayed, amount = u->damage_later, wish = u->wish, heal = u->heal;
@@ -304,12 +377,14 @@ static void deploy_index(int i, int index) {
 		}
 		fight.bench[u->index] = p;
 		fight.bench_held[u->index] = u->held;
+		fight.spent_item[1][u->index] = u->spent;
 		fight.bench_gender[u->index] = u->gender;
 	}
 	if (!(fight.sent & (1u << index))) {
 		fight.sent |= 1u << index;
 		fight.next++;
 	}
+	clear_links(i);
 	field_unit(i, fight.bench[index], index, fight.bench_held[index]);
 	u->gender = fight.bench_gender[index];
 	fight.bench[index].hp = 0;
@@ -456,10 +531,22 @@ static void start_arena(int idx, int level, const WildPlan *plan) {
 	} else if (search.hidden) {
 		snprintf(feedback, sizeof feedback, "DexNav found %.24s!", species[idx].name);
 	}
+	// Resolve simultaneous entry in Speed order. Each terrain can trigger Seeds
+	// before the next entrant replaces it.
+	int entrants[LANES], count = 0;
 	for (int i = 0; i < LANES; i++) {
-		if (alive(i)) {
-			arena_event(i, AE_ENTER);
+		if (!alive(i)) {
+			continue;
 		}
+		int j = count++;
+		while (j && agent_speed(entrants[j - 1]) < agent_speed(i)) {
+			entrants[j] = entrants[j - 1];
+			--j;
+		}
+		entrants[j] = i;
+	}
+	for (int i = 0; i < count; ++i) {
+		arena_event(entrants[i], AE_ENTER);
 	}
 	arena_snapshot();
 }
@@ -536,14 +623,7 @@ static void switch_to(int pos, int index, bool baton) {
 		u->p.turns = 0;
 	}
 	save_unit(pos);
-	for (int i = 0; i < LANES; i++) {
-		if (fight.u[i].attracted == pos) {
-			fight.u[i].attracted = -1;
-		}
-		if (fight.u[i].trap == pos + 1) {
-			fight.u[i].trap = 0;
-		}
-	}
+	clear_links(pos);
 	field_unit(pos, roster.team[index], index, journey.partners[index].held);
 	u->wish = wish;
 	u->heal = heal;

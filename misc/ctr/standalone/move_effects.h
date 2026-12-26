@@ -58,6 +58,12 @@ static bool is_berry(int held) {
 	int k = items[held - 1].param;
 	return items[held - 1].effect == HOLD && (k == ORAN || k == SITRUS || k == LUM);
 }
+static bool ignores_defender(const Unit *u) {
+	return named_ability(u, "Mold Breaker") || named_ability(u, "Teravolt") || named_ability(u, "Turboblaze");
+}
+static bool sticky(const Unit *user, const Unit *target) {
+	return target->p.hp && target->held && named_ability(target, "Sticky Hold") && !ignores_defender(user);
+}
 static bool protected_item(Unit *u) {
 	return u->held && u->held == species[u->base].stone;
 }
@@ -122,18 +128,24 @@ static void clear_status(Unit *u) {
 	u->p.condition = u->p.turns = 0;
 	u->nightmare = false;
 }
-static void change_climate(int weather_kind, int terrain) {
+static void change_climate(int weather_kind, int terrain, int source) {
 	if (weather_kind >= 0) {
 		battle_weather = weather_kind;
 		weather_left = 5;
 	} else {
+		if (terrain == battle_terrain && terrain >= 7) {
+			return;
+		}
 		battle_terrain = terrain;
-		terrain_left = 5;
+		terrain_left = alive(source) && active_item(unit_at(source), "Terrain Extender") ? 8 : 5;
 	}
 	for (int i = 0; i < LANES; i++) {
 		arena_event(i, weather_kind >= 0 ? AE_WEATHER : AE_TERRAIN);
 	}
 	announce(weather_kind >= 0 ? weather_names[battle_weather] : terrain_names[battle_terrain]);
+	if (weather_kind < 0) {
+		check_active_seeds();
+	}
 }
 static bool can_leave(int pos) {
 	return team_of(pos) ? trainer_id < 0 || opponent_reserve() >= 0 : reserve(-1) >= 0;
@@ -239,6 +251,17 @@ static int raw_speed(Partner p) {
 	p.condition = HEALTHY;
 	p.changed_ability = -1;
 	return stat_value(&p, 5, 0);
+}
+static void draw_attention(Unit *u, bool powder) {
+	if (u->redirect) {
+		return;
+	}
+	int order = 0;
+	for (int k = 0; k < LANES; ++k) {
+		order = max2(order, unit_at(k)->redirect);
+	}
+	u->redirect = order + 1;
+	u->redirect_powder = powder;
 }
 static void field_effect(int pos, int target, int effect, const Move *m, int slot) {
 	Unit *a = unit_at(pos), *b = unit_at(target);
@@ -504,7 +527,7 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 			p->hp = 0;
 			break;
 		case 172:
-			a->redirect = true;
+			draw_attention(a, m->serial == 476);
 			break;
 		case 174:
 			a->charge_boost = 2;
@@ -520,6 +543,8 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 				tmp = a->held;
 				a->held = b->held;
 				b->held = tmp;
+				check_terrain_seed(a);
+				check_terrain_seed(b);
 			}
 			break;
 		case 178:
@@ -539,6 +564,7 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 			if (!a->held) {
 				a->held = a->spent;
 				a->spent = 0;
+				check_terrain_seed(a);
 			}
 			break;
 		case 187:
@@ -667,6 +693,9 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 			break;
 		case 286:
 			fight.magic = fight.magic ? 0 : 5;
+			if (!fight.magic) {
+				check_active_seeds();
+			}
 			break;
 		case 294:
 			set_type(b, 2);
@@ -715,6 +744,7 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 			if (!b->held && !protected_item(a)) {
 				b->held = a->held;
 				a->held = 0;
+				check_terrain_seed(b);
 			}
 			break;
 		case 340:
@@ -731,15 +761,13 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 			heal_unit(a, stat_value(d, 1, b->stage[1]));
 			break;
 		case 388:
-			for (int k = start_of(team_of(target)); k < end_of(team_of(target)); k++) {
-				unit_at(k)->redirect = k == target;
-			}
+			draw_attention(b, false);
 			break;
 		case 390:
 			a->laser_focus = 2;
 			break;
 		case 394:
-			change_climate(-1, 10);
+			change_climate(-1, 10, pos);
 			break;
 		case 398:
 			tmp = raw_speed(*p);
@@ -774,7 +802,8 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 		case 352:
 		case 368:
 			change_climate(-1, effect == 351 ? 8 : effect == 352 ? 9
-																 : 7);
+																 : 7,
+					pos);
 			break;
 		case 353:
 			b->electrified = true;
@@ -1251,9 +1280,10 @@ static void apply_secondary(int pos, int target, int rule, const Move *m, int sl
 			a->rage = true;
 			break;
 		case 105:
-			if (!a->held && !protected_item(b)) {
+			if (!a->held && !protected_item(b) && !sticky(a, b)) {
 				a->held = b->held;
 				b->held = 0;
+				check_terrain_seed(a);
 			}
 			break;
 		case 129:
@@ -1268,7 +1298,7 @@ static void apply_secondary(int pos, int target, int rule, const Move *m, int sl
 			}
 			break;
 		case 188:
-			if (!protected_item(b)) {
+			if (!protected_item(b) && !sticky(a, b)) {
 				b->held = 0;
 			}
 			break;
@@ -1279,7 +1309,7 @@ static void apply_secondary(int pos, int target, int rule, const Move *m, int sl
 			}
 			break;
 		case 228:
-			switch_attack(pos, false);
+			// Switch only after checking the hit target for an Eject Button.
 			break;
 		case 233:
 			berry(b, a->held);
@@ -1328,6 +1358,7 @@ static void apply_secondary(int pos, int target, int rule, const Move *m, int sl
 			break;
 	}
 }
+static bool draws_element(const Unit *u, int type);
 static bool can_connect(int pos, int target, int rule, const Move *m) {
 	Unit *a = unit_at(pos), *b = unit_at(target);
 	if (pos == target) {
@@ -1355,6 +1386,11 @@ static bool can_connect(int pos, int target, int rule, const Move *m) {
 			hurt_unit(a, ceiling_hp(&a->p) / 8);
 		}
 		announce("Protected!");
+		return false;
+	}
+	if (!ignores_defender(a) && !bypasses_ability(m) && draws_element(b, m->type)) {
+		stage_change(b, 3, 1);
+		announce(ability_of(&b->p)->name);
 		return false;
 	}
 	if (a->focus_pos == target + 1) {
@@ -1602,6 +1638,43 @@ static int called_move(int pos, int target, int rule) {
 	}
 	return selected;
 }
+static bool draws_element(const Unit *u, int type) {
+	return (type == ELECTRIC_TYPE && named_ability(u, "Lightning Rod")) || (type == 2 && named_ability(u, "Storm Drain"));
+}
+static int redirect_target(int pos, int dst, const Move *m) {
+	Unit *user = unit_at(pos);
+	int side = team_of(pos);
+	int center = -1;
+	// A center of attention draws opposing single-target attacks first.
+	// A replacement never inherits a departing battler's attention.
+	if (dst >= 0 && team_of(dst) != side) {
+		for (int k = start_of(!side); k < end_of(!side); ++k) {
+			Unit *u = unit_at(k);
+			if (!alive(k) || !u->redirect || alive(u->carrier)) {
+				continue;
+			}
+			if (u->redirect_powder && (has_type(&user->p, 4) || named_ability(user, "Overcoat") || active_item(user, "Safety Goggles"))) {
+				continue;
+			}
+			if (center < 0 || u->redirect < unit_at(center)->redirect) {
+				center = k;
+			}
+		}
+	}
+	if (center >= 0) {
+		return center;
+	}
+	if (dst < 0 || bypasses_ability(m) || ignores_defender(user) || draws_element(unit_at(dst), m->type)) {
+		return dst;
+	}
+	int fastest = -1;
+	for (int k = 0; k < LANES; ++k) {
+		if (k != pos && alive(k) && draws_element(unit_at(k), m->type) && (fastest < 0 || agent_speed(k) > agent_speed(fastest))) {
+			fastest = k;
+		}
+	}
+	return fastest >= 0 ? fastest : dst;
+}
 static int target_mask(int pos, int dst, const Move *m, int rule) {
 	int side = team_of(pos), mask = 0;
 	switch (m->aim) {
@@ -1638,13 +1711,10 @@ static int target_mask(int pos, int dst, const Move *m, int rule) {
 			if (!alive(dst) || dst == pos || (m->aim == ONE_FOE && team_of(dst) == side)) {
 				dst = choose_live(!side, true);
 			}
-			if (dst >= 0 && team_of(dst) != side && rule != 89 && rule != 144 && rule != 227) {
-				for (int k = start_of(!side); k < end_of(!side); k++) {
-					if (alive(k) && unit_at(k)->redirect && !(unit_at(k)->last >= 0 && moves[unit_at(k)->last].serial == 476 && has_type(&unit_at(pos)->p, 4))) {
-						dst = k;
-					}
-				}
-			}
+			break;
+	}
+	if (m->aim != FOE_FIELD && m->aim != REACTIVE && rule != 89 && rule != 144 && rule != 227) {
+		dst = redirect_target(pos, dst, m);
 	}
 	return dst < 0 ? 0 : 1 << dst;
 }
@@ -1908,6 +1978,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 			}
 		}
 	}
+	int eject = -1;
 	int mask = target_mask(pos, target, &m, rule);
 	if (rule == 366 || rule == 391) {
 		for (int i = 0; i < LANES; i++) {
@@ -1970,6 +2041,10 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 			success++;
 			continue;
 		}
+		if ((rule == 177 && ((!a->held && !d->held) || sticky(a, d) || protected_item(a) || protected_item(d) || d->sub)) ||
+				(rule == 323 && (!a->held || d->held || protected_item(a)))) {
+			continue;
+		}
 		if ((rule == 399 && !d->p.condition) || (rule == 387 && d->stage[1] <= -6) ||
 				(rule == 391 && strcmp(ability_of(&d->p)->name, "Plus") && strcmp(ability_of(&d->p)->name, "Minus"))) {
 			continue;
@@ -1985,6 +2060,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 			success++;
 			continue;
 		}
+		int hp_before = d->p.hp;
 		int hits = hit_total(pos, &m, rule), landed = 0;
 		bool sub = d->sub != 0;
 		for (int k = 0; k < hits && alive(pos) && alive(j); k++) {
@@ -2005,7 +2081,19 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 			if ((!sub || (m.flags & 0x100) || rule == 228 || rule == 129 || m.self) && !(rule == 404 && success > 1)) {
 				apply_secondary(pos, j, rule, &m, slot);
 			}
+			// Only one button can resolve per attack. A hit absorbed by a
+			// substitute cannot eject its owner.
+			if (j != pos && alive(j) && d->p.hp < hp_before && active_item(d, "Eject Button") &&
+					can_leave(j) && (!team_of(j) || trainer_id >= 0) && (eject < 0 || agent_speed(j) > agent_speed(eject))) {
+				eject = j;
+			}
 		}
+	}
+	if (eject >= 0) {
+		spend_held(unit_at(eject));
+		switch_attack(eject, false);
+	} else if (success && rule == 228 && alive(pos)) {
+		switch_attack(pos, false);
 	}
 	if (success) {
 		if (rule == 397) {
@@ -2205,6 +2293,7 @@ static void arena_residual(void) {
 	tick_down(&fight.wonder);
 	tick_down(&fight.gravity);
 	tick_down(&fight.magic);
+	check_active_seeds();
 	tick_down(&fight.water);
 	tick_down(&fight.mud);
 	tick_down(&fight.lock);

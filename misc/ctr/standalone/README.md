@@ -63,6 +63,23 @@ The standalone builder writes a small species directory and streams the bank aft
 
 Run `bash misc/ctr/mapwork/check_editor.sh` for archive, mapping, cache and timing tests. For a private Rev 2 overlay check, compile `mapwork/tests/MenuIconCheck.java` against the rebuilt MapWorkshop JAR and its dependencies. Run `ctrmap.setup.MenuIconCheck` with the original card, an icons-only Rev 2 theme and a new private mod directory. Compare the party list and action panel with the full card build. On both CIA modes use the private checks below and confirm that moving between duplicate species resets the loop, that unseen DexNav entries stay hidden and that party names and HP fit at native resolution.
 
+### Regular move interactions in Azahar
+
+Use the 621 original profiles and the 54 regular additions from the protected move pack. The battle engine uses the English ability and held-item names below. The project can choose its own internal keys. Create the item with the Hold effect and leave the generic hold parameter unset. Assign abilities to species and items to trainers or inventory as needed. Loading the move book leaves those assignments unchanged.
+
+| Ability | Held item | Stat |
+| --- | --- | --- |
+| Electric Surge | Electric Seed | Defense |
+| Grassy Surge | Grassy Seed | Defense |
+| Misty Surge | Misty Seed | Special Defense |
+| Psychic Surge | Psychic Seed | Special Defense |
+
+Terrain Extender increases the duration when the holder creates terrain. Eject Button uses a living reserve after a damaging hit. The transfer checks cover Trick, Switcheroo, Bestow, Thief and Recycle. The redirection checks cover Spotlight, Follow Me, Rage Powder, Lightning Rod and Storm Drain. Test with a second active ally and a reserve. Check single-target and spread moves separately.
+
+For the private ARM tests, run `make -C misc/ctr/standalone regular-checks`. Put makerom, bannertool and mte-lua next to the diagnostic mte.elf in build/regular-checks. Set MTE_CTR_HOME to that directory, then run the private gameplay check below using a separate trainer project containing all 675 moves. Use a test copy without the optional field notebook program so the builder selects the diagnostic ELF. Retain the assigned terrain, characters, party artwork and UI images. Open both outputs in separate Azahar profiles. The on-screen total includes catalog checks, stat bounds and interaction assertions. The count includes each assertion in each scenario.
+
+For production, switch MTE_CTR_HOME back to build and use the regular mte.elf. For a project combining the notebook with regular move presentations, install the updated mte-notebook-icons.elf in the same directory. The builder prefers that program over the embedded field program when it is available. An older embedded program can otherwise omit these fixes.
+
 ### Private UI gameplay checks
 
 Standalone gameplay tests use actual Omega Ruby Rev 2 field materials and props by default. This applies to the field, trainer introductions and battle stages. An ordinary project build and a new empty project keep the author’s settings.

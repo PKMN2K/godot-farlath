@@ -188,7 +188,8 @@ static void start_turn(void) {
 	for (int i = 0; i < LANES; i++) {
 		Unit *u = unit_at(i);
 		u->chosen = -1;
-		u->flinch = u->redirect = u->helping = u->endure = u->magic_coat = u->snatch = u->powder = u->electrified = u->roost = false;
+		u->redirect = 0;
+		u->flinch = u->redirect_powder = u->helping = u->endure = u->magic_coat = u->snatch = u->powder = u->electrified = u->roost = false;
 		u->received = u->guard = 0;
 		u->shell_hit = false;
 		if (!u->bide) {
@@ -256,7 +257,7 @@ static void conclude(bool win) {
 	if (trainer_id >= 0) {
 		for (int k = 0; k < team_size(); k++) {
 			int held = fight.initial_held[k];
-			if (!held || (!is_berry(held) && items[held - 1].param != SASH)) {
+			if (!held || (held != fight.spent_item[0][k] && !is_berry(held) && items[held - 1].param != SASH)) {
 				journey.partners[k].held = held;
 			}
 		}
@@ -311,6 +312,7 @@ static void arena_next(void) {
 			Unit *u = unit_at(i);
 			if (u->index >= 0 && !u->p.hp && !(fight.dead & (1 << i))) {
 				fight.dead |= 1 << i;
+				clear_links(i);
 				fight.actor = i;
 				fight.side[team_of(i)].retaliate = 2;
 				snprintf(feedback, sizeof feedback, "%.25s fainted!", species[u->p.id].name);
