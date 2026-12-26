@@ -36,7 +36,7 @@ class RegularMovesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             moves.members(self.archive[:-4])
         with self.assertRaises(ValueError):
-            moves.battle_module(bytes(1024), {})
+            moves.battle_module(bytes(1024), {}, b"")
         with TemporaryDirectory() as temp:
             root = Path(temp)
             with self.assertRaises(ValueError):
@@ -65,3 +65,54 @@ class RegularMovesTest(unittest.TestCase):
             self.assertEqual(patch[pos + 3 : pos + 9], b"\0\4" + struct.pack("<I", 723))
         self.assertEqual(len(offsets), 5)
         self.assertTrue(all(x % 4 == 0 and 0 <= x < 0x479604 for x in offsets))
+
+    def test_extension_descriptor_boundaries(self):
+        code = bytes(32)
+        descriptor = struct.pack("<HHI", 659, 153, moves.NATIVE_START + 4)
+
+        def blob(row, count=1):
+            return struct.pack("<4sIII", b"KCE1", len(code), moves.NATIVE_START, count) + code + row
+
+        self.assertEqual(moves.parse_events(blob(descriptor))[2], {659: {153: moves.NATIVE_START + 4}})
+        for move, event, address in (
+            (695, 1, 0x200),
+            (660, 1, 0x200),
+            (659, 0, 0x200),
+            (659, 40, 0x201),
+            (659, 40, moves.NATIVE_START + len(code)),
+        ):
+            with self.assertRaises(ValueError):
+                moves.parse_events(blob(struct.pack("<HHI", move, event, address)))
+        with self.assertRaises(ValueError):
+            moves.parse_events(blob(descriptor * 2, 2))
+        with self.assertRaises(ValueError):
+            moves.parse_events(blob(descriptor)[:-1])
+        with self.assertRaises(ValueError):
+            moves.link_events(bytearray(10), blob(descriptor), 0)
+
+    def test_model_groups_and_command_guards(self):
+        lengths = {63: 38, 67: 38, 73: 26, 80: 26}
+        packet = bytearray(838)
+        for i, offset in enumerate(moves.MODEL_CUES[1041][1]):
+            struct.pack_into("<HHH", packet, offset + 8, i // 3, 0, (63, 67, 73)[i % 3])
+        reduced = moves.fit_models(packet, 1041)
+        self.assertEqual(len(reduced), len(packet) - sum(lengths[cmd] for cmd in (63, 67, 73)))
+        self.assertEqual(reduced, packet[:358] + packet[460:])
+        for pos in (366, 370):
+            bad = bytearray(packet)
+            bad[pos] = 0xFF
+            with self.assertRaises(ValueError):
+                moves.fit_models(bad, 1041)
+        with self.assertRaises(ValueError):
+            moves.fit_models(packet[:-400], 1041)
+
+    def test_battle_text_extension(self):
+        original = struct.pack("<HHIIIIIHH4s", 1, 1, 16, 0, 16, 16, 12, 2, 9, b"abcd")
+        extra = struct.pack("<HHIHH4s", 1, 1, 0, 2, 0, b"efgh")
+        out = moves.extend_messages(original, extra)
+        self.assertEqual(struct.unpack_from("<HHIII", out), (1, 2, 28, 0, 16))
+        self.assertEqual(struct.unpack_from("<IHHIHH", out, 20), (20, 2, 9, 24, 2, 0))
+        self.assertEqual(out[36:], b"abcdefgh")
+        for bad in (extra[:-1], extra[1:], bytes(8)):
+            with self.assertRaises(ValueError):
+                moves.extend_messages(original, bad)

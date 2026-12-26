@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Build an offline Azahar move overlay for a private English Rev 2 project.
 
-This reads the original image and the extracted revision 2 asset directory.
-No application code from the asset pack is imported or executed.
+This reads the original image and the extracted native asset directory.
+The builder pins the custom ARM module to the tested build.
 """
 
 import argparse
@@ -181,6 +181,118 @@ def reuse_channels(effect, offsets):
     return bytes(data)
 
 
+# Whole model tracks only, including each mesh's attach, scale and motion cues.
+# Keep the full source and alternate timelines for editing. Core Enforcer keeps
+# the attack beam. Mind Blown uses the normal face only, and
+# Sunsteel Strike omits the large background sun.
+MODEL_CUES = {
+    1010: (
+        (None, None, 0, None, None, None),
+        (
+            218,
+            256,
+            294,
+            524,
+            562,
+            588,
+            626,
+            818,
+            856,
+            882,
+            920,
+            1112,
+            1150,
+            1188,
+            1214,
+            1252,
+            1278,
+            1316,
+            1342,
+            1380,
+            1406,
+            1444,
+            1642,
+        ),
+    ),
+    1031: (
+        (0, 1, None, 2, 3),
+        (
+            414,
+            452,
+            478,
+            516,
+            670,
+            696,
+            734,
+            760,
+            798,
+            824,
+            1016,
+            1054,
+            1092,
+            1156,
+            1182,
+            1220,
+            1246,
+            1284,
+            1386,
+            1424,
+            1450,
+            1488,
+        ),
+    ),
+    1041: ((0, None), (256, 294, 332, 358, 396, 434)),
+}
+
+
+def fit_models(data, index):
+    groups, offsets = MODEL_CUES[index]
+    lengths = {63: 38, 67: 38, 73: 26, 80: 26}
+    out = bytearray(data)
+    limit = len(out) - 4
+    for p in reversed(offsets):
+        require(16 <= p and p + 14 <= limit, "Bad model event position")
+        group, _, cmd = struct.unpack_from("<HHH", out, p + 8)
+        require(group < len(groups) and cmd in lengths and p + lengths[cmd] <= limit, "Unexpected model event")
+        if groups[group] is None:
+            del out[p : p + lengths[cmd]]
+        else:
+            struct.pack_into("<H", out, p + 8, groups[group])
+        limit = p
+    return bytes(out)
+
+
+# The pack contains only the new rows and strings for these three additions.
+# Keep every original string byte and its flags, shifting its section offset.
+EXTRA_MESSAGES = {
+    18: "1f7152f99e6aaca97b0670eb95e5645de6466866e6369b9c79ed80de5ff4e33d",
+    148: "7a57ce332d65433bf9f79561021c37da061741fe01407ec454f00f39167626c8",
+    149: "cfb4122afd91e62c80c545780c425c6618a29a3a93df769f250a087f97ca5ba4",
+}
+
+
+def extend_messages(data, extra):
+    require(len(data) >= 20 and len(extra) >= 4, "Missing message header")
+    start, count = struct.unpack_from("<HH", extra)
+    size = len(data) - 16
+    require(struct.unpack_from("<HHIII", data) == (1, start, size, 0, 16), "Unexpected message section")
+    require(word(data, 16) == size and 4 + 8 * start <= size, "Truncated message section")
+    shift = 8 * count
+    require(count > 0 and 4 + shift < len(extra) and count + start <= 65535, "Invalid new message count")
+    output = bytearray(data[: 20 + 8 * start])
+    for i in range(20, len(output), 8):
+        struct.pack_into("<I", output, i, word(output, i) + shift)
+    for i in range(4, 4 + shift, 8):
+        offset, units, flags = struct.unpack_from("<IHH", extra, i)
+        require(offset + units * 2 <= len(extra) - 4 - shift, "Incomplete message")
+        output.extend(struct.pack("<IHH", size + shift + offset, units, flags))
+    output.extend(data[20 + 8 * start :])
+    output.extend(extra[4 + shift :])
+    struct.pack_into("<HI", output, 2, start + count, len(output) - 16)
+    struct.pack_into("<I", output, 16, len(output) - 16)
+    return bytes(output)
+
+
 def resources(source, folder):
     stage = folder / "OmegaRuby" / "Staging"
 
@@ -211,7 +323,20 @@ def resources(source, folder):
                         effect = reuse_channels(effect, PARTICLE_CHANNELS[idx])
                     blocks.append(effect if key == "a/0/3/4" else framed(effect))
             data = rebuild(source[key], blocks)
-        yield key, verified(data, digest, key + " (expanded)")
+        verified(data, digest, key + " (expanded)")
+        if key == "a/0/3/4":
+            rows = members(data)
+            for index in MODEL_CUES:
+                rows[index] = fit_models(rows[index], index)
+            data = rebuild(data, rows)
+        if key == "a/0/7/3":
+            rows = members(data)
+            for index, checksum in EXTRA_MESSAGES.items():
+                suffix = f"{index}.extra"
+                extra = verified(read(folder / "Native" / suffix), checksum, suffix)
+                rows[index] = extend_messages(rows[index], extra)
+            data = rebuild(data, rows)
+        yield key, data
 
 
 def timeline_map(folder):
@@ -237,11 +362,101 @@ def code_patch():
 
 # Native event registrations are keyed by move, independently of the WD routine field.
 # Route shared mechanisms via existing registrations, retaining the incoming move ID.
-# Protect covers only the shield portion of 661. No poison callback is implied.
-EVENTS = {660: 252, 661: 182, 662: 335, 663: 498, 669: 76, 674: 602, 677: 335, 681: 500, 706: 280, 717: 162}
+EVENTS = {660: 252, 662: 335, 663: 498, 669: 76, 674: 602, 677: 335, 681: 500, 706: 280, 717: 162}
 
 
-def battle_module(original, timelines):
+# KCE1 only contains this project's ARMv6K callbacks and the per-move event
+# descriptors. Build it with regular_move_native/compile_events.py. Never load
+# an unverified callback table from the selected pack.
+EVENT_SHA256 = "e50c6d15e74acb711eefec005d30cd9ca7eded7ba32f61209a2e1b067fb96a11"
+NATIVE_START = 0xD78C8
+TEXT_GROWTH = 0x3000
+
+
+def parse_events(blob):
+    require(len(blob) >= 16, "Missing event module")
+    magic, size, finish, count = struct.unpack_from("<4sIII", blob)
+    require(magic == b"KCE1" and size % 4 == 0 and 16 + size + 8 * count == len(blob), "Invalid event module")
+    require(
+        NATIVE_START <= finish < NATIVE_START + size
+        and finish % 4 == 0
+        and NATIVE_START + size <= 0xD8000 + TEXT_GROWTH,
+        "Invalid event code",
+    )
+    callbacks = {}
+    for move, kind, target in struct.iter_unpack("<HHI", blob[16 + size :]):
+        require(move in IDS and move not in EVENTS and 0 < kind < 256, "Invalid event registration")
+        require(0x180 <= target < NATIVE_START + size and target % 4 == 0, "Invalid callback")
+        require(kind not in callbacks.setdefault(move, {}), "Duplicate event")
+        callbacks[move][kind] = target
+    return blob[16 : 16 + size], finish, callbacks
+
+
+def link_events(d, blob, slot):
+    code, finish, callbacks = parse_events(verified(blob, EVENT_SHA256, "Native/events.arm"))
+
+    def put(i, v):
+        struct.pack_into("<I", d, i, v)
+
+    def add(i, n):
+        put(i, word(d, i) + n)
+
+    # The dispatcher uses a count and a relative offset in the upper and
+    # lower halfwords respectively. The callback arrays live in the original
+    # read-only segment and receive absolute pointers at load time.
+    offset = 0xE6690
+    relocations = bytearray()
+    for move, events in callbacks.items():
+        put(slot + 4 * (move - 659), (len(events) << 16) | (offset - 0xDDFA8))
+        for kind, target in events.items():
+            require(offset + 8 <= 0xE7000 and not any(d[offset : offset + 8]), "Event table overflow")
+            put(offset, kind)
+            relocations.extend(struct.pack("<IBBBBi", ((offset + 4 - 0xD8000) << 4) | 1, 2, 0, 0, 0, target - 0x180))
+            offset += 8
+    put(0xE701C, offset - 0xD8000)
+    # Extend internal relocations into the space before initialized data.
+    # Shift the initializer once and consume the equivalent file-end padding.
+    count = len(relocations)
+    data = word(d, 0xB8)
+    require(
+        count > 0
+        and data == word(d, 0x128) + 12 * word(d, 0x12C)
+        and data + count + word(d, 0xBC) <= len(d)
+        and d[-count:] == bytes([0xCC]) * count,
+        "Invalid relocation bounds",
+    )
+    d[data + count :] = d[data:-count]
+    d[data : data + count] = relocations
+    add(0x12C, count // 12)
+    add(0xB8, count)
+    add(0xE7024, count)
+    # Grow text by whole pages. Only file offsets move. Existing segment-
+    # relative relocations, import indices and export symbols stay unchanged.
+    for i in [
+        0x84,
+        0x90,
+        0xB4,
+        0xB8,
+        *range(0xC0, 0x134, 8),
+        0xE7018,
+        0xE7024,
+        0xE7054,
+        0xE705C,
+        *range(0xEA7C8, 0xEC804, 8),
+    ]:
+        add(i, TEXT_GROWTH)
+    for i in range(0xE70B0, 0xE70EC, 20):
+        for j in (0, 4, 12):
+            add(i + j, TEXT_GROWTH)
+    put(0xE7010, 0xD8000 + TEXT_GROWTH - 0x180)
+    d[0xD8000:0xD8000] = bytes(TEXT_GROWTH)
+    put(0x6F7F8, 0xEA000000 | ((NATIVE_START - 0x6F800) // 4))
+    put(0x1C774, 0xEB000000 | ((finish - 0x1C77C) // 4))
+    d[NATIVE_START : NATIVE_START + len(code)] = code
+    return bytes(d)
+
+
+def battle_module(original, timelines, blob):
     d = bytearray(verified(original, BATTLE_DIGEST, MODULE))
 
     def put(pos, value):
@@ -302,7 +517,7 @@ def battle_module(original, timelines):
     for move, donor in EVENTS.items():
         require(handlers.count(donor) == 1 and handlers.index(donor) > 0, "Unknown event registration")
         put(slot + 44 + 4 * (move - 659), handlers.index(donor))
-    return bytes(d)
+    return link_events(d, blob, slot + 44)
 
 
 def learnset(raw, assignments):
@@ -341,7 +556,12 @@ def build(image, folder, destination, assignments):
             path = rom / key
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-        (rom / MODULE).write_bytes(battle_module(source[MODULE], timelines))
+        event_path = folder / "Native" / "events.arm"
+        require(
+            folder.resolve() in event_path.resolve().parents and event_path.stat().st_size <= 0x4000,
+            "Invalid event file",
+        )
+        (rom / MODULE).write_bytes(battle_module(source[MODULE], timelines, event_path.read_bytes()))
         (out / "code.ips").write_bytes(code_patch())
         if assignments:
             path = rom / LEARN

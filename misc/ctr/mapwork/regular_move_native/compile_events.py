@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: MIT
+"""Compile the position-independent move callbacks with Arm GNU Toolchain 13.2.Rel1."""
+
+import hashlib
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SOURCE = Path(__file__).resolve().parent
+BASE = 0xD78C8
+
+
+def compile_events():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+
+        def run(name, *args):
+            return subprocess.check_output(["arm-none-eabi-" + name, *args], cwd=root, text=True)
+
+        run("as", "-march=armv6k", SOURCE / "init.S", "-o", "init.o")
+        run(
+            "gcc",
+            "-march=armv6k",
+            "-marm",
+            "-ffreestanding",
+            "-Os",
+            "-Wall",
+            "-Werror",
+            "-fno-jump-tables",
+            "-fno-unwind-tables",
+            "-c",
+            SOURCE / "native.c",
+            "-o",
+            "native.o",
+        )
+        run("ld", "-T", SOURCE / "native.ld", "init.o", "native.o", "-o", "native.elf")
+        run("objcopy", "-O", "binary", "native.elf", "native.bin")
+        syms = {
+            row[2]: int(row[0], 16)
+            for line in run("nm", "native.elf").splitlines()
+            if len(row := line.split()) == 3 and row[1] == "T"
+        }
+        code = (root / "native.bin").read_bytes()
+    if syms["dispatch"] != BASE:
+        raise ValueError("Unexpected entry address")
+    table = bytearray()
+    for line in (SOURCE / "events.lst").read_text(encoding="ascii").splitlines():
+        number, *events = line.split()
+        for event in events:
+            kind, target = event.split(":")
+            address = syms[target] if target in syms else int(target, 16)
+            table.extend(struct.pack("<HHI", int(number), int(kind), address))
+    return struct.pack("<4sIII", b"KCE1", len(code), syms["after_move"], len(table) // 8) + code + table
+
+
+if __name__ == "__main__":
+    blob = compile_events()
+    Path(sys.argv[1]).write_bytes(blob)
+    print(hashlib.sha256(blob).hexdigest())

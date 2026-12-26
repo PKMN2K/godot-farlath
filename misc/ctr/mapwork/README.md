@@ -4,29 +4,40 @@ MTE-OR offers standalone games and edits to an existing Omega Ruby Rev 2 game. S
 
 ## Regular move expansion for Azahar
 
-The standalone importer is described in [Studio’s move database guide](../fieldkit/mte/README.md). For a cartridge project, `regular_moves.py` builds a separate English Rev 2 overlay. The original image, saves and editor project stay untouched. Rebuild the overlay if the source image or level-up lists change. Only the original verified code and resource layouts are supported. Do not stack this with another mod that replaces any of the same files.
+This is the experimental English Omega Ruby Rev 2 overlay for Pocket Monsters Garnet & Jade. Keep the five matching parts of `CustomAssets/DataSources/Moves/KC-Moves-Ultra-Sun-ORAS.zip` together. Open part 001 with an AES-compatible utility and extract privately. Mixing revisions will break extraction. Use the enclosed release guide for the standalone MTE-OR importer.
 
-Extract all five protected Revision 2 parts together in a private folder. Run this command from the repository root with Python 3.9 or newer. Use your own readable English Omega Ruby Rev 2 image, the extracted directory containing `OmegaRuby/Staging` and a new private output directory.
+From the repository root, run the following with Python 3.9 or newer, your own readable Rev 2 image and a fresh output directory.
 
 ```sh
 python misc/ctr/mapwork/regular_moves.py "OmegaRuby.3ds" "KC-Moves-Ultra-Sun-ORAS" "private-output"
 ```
 
-To assign moves, append `--learn 252:5:670 --learn 252:9:709` to the command. Each entry gives the species or form table index, level and move ID. This example adds Leafage and Accelerock to Treecko. Existing records keep their order within a level. No assignments are included by default. These assignments live in the generated overlay. The original editor’s native move picker remains limited to its source table.
+By default the overlay adds moves without changing any learnsets. Append `--learn 252:5:670 --learn 252:9:709` to teach Treecko Leafage at level 5 and Accelerock at level 9. Each option gives a species or form table index, level and move ID. Build again if assignments change. The stock editor picker retains its original range.
 
-With Azahar closed, use a separate profile and place the generated `000400000011C400` folder under `load/mods/`. It must contain `code.ips` and `romfs/` together. Use English. Keep this profile’s save separate, including when disabling the mod. Remove the overlay to return to an unmodified game. Do not publish the generated folder or use these saves in the stock game.
+Close Azahar. Use an isolated English profile with its own save. Put the generated `000400000011C400` folder in `load/mods/`, with `code.ips` and `romfs/` directly under the title folder. Remove that folder to uninstall. Keep expanded saves separate from unmodified games. Do not mix overlays that replace the same files. Keep generated output, source images, extracted files and test saves private.
 
-### What the native overlay covers
+### Runtime and playback
 
-The loader registers IDs 659–694, 704–718 and 720–722, keeps all 621 original records and routes the added main timelines separately from system events. The overlay also installs English names, descriptions, particle sets, models and skeletal banks. The effect archive contains 70 timelines. Solar Blade uses separate charge and strike sequences. The builder also reuses expired particle channels in Sparkling Aria, Solar Blade, Gear Up and Photon Geyser. This keeps the commands, timing and assets intact. Other alternate cues remain available only for editing.
+The 621 existing records stay available. The new IDs are 659–694, 704–718 and 720–722. No Z-Move IDs are enabled. The loader checks the source layout, compiled event module, text extensions and expanded archives before installation. The overlay includes English battle callouts, type labels, models, textures, skeletal banks and particles. It maps primary timelines separately from system events, including both Solar Blade turns.
 
-Native mechanics are experimental. The existing engine reads standard move fields directly. The additional event bindings cover First Impression’s opening-turn condition, Baneful Bunker’s shield, Spirit Shackle and Anchor Shot trapping, Darkest Lariat’s stat handling, Solar Blade’s charge, Gear Up’s Plus and Minus eligibility, Power Trip’s scaling, Psychic Fangs’ screen removal and Nature’s Madness damage. A binding alone does not establish complete behavior. Baneful Bunker lacks the poison response. Other later-generation effects including Psychic Terrain, Instruct, Aurora Veil and Shell Trap still require native handlers. Use standalone for the broader set of implemented special rules.
+The source archive retains all 70 timelines. The playback version reuses expired particle channels on Sparkling Aria, Solar Blade, Gear Up and Photon Geyser. To keep the 3DS battle running, Core Enforcer uses the beam model with its particle cues, Sunsteel Strike omits the large background sun and Mind Blown uses the standard head variant. Alternate models and cues remain available for editing.
 
-The expanded records, custom effects and development builds belong in private storage. Public tests use generated data. Run the following from `misc/ctr` to exercise the level-up writer and patch boundaries without an image.
+The battle module uses 27 move-specific event tables, nine shared registrations and 18 standard field-driven entries. The event source is in `regular_move_native/`. To reproduce the module, put Arm GNU Toolchain 13.2.Rel1 on PATH and run the following. The bundled module is already built. The printed SHA-256 must match the builder. The second command requires Unicorn 2 for Python and tests the compiled callbacks with simulated inputs.
 
 ```sh
-python -B -m unittest mapwork.tests.regular_moves_test
+python misc/ctr/mapwork/regular_move_native/compile_events.py events.arm
+python misc/ctr/mapwork/regular_move_native/check_callbacks.py
 ```
+
+### Scope of the battle checks
+
+See `Audit/Native-integration.csv` in the protected pack. The checks used a private English Rev 2 image in the Azahar libretro core with both displays active. Temporary starter learnsets, high HP and controlled opponent moves made the tests repeatable. These edits are excluded from the distributed overlay. A completed turn establishes that the move ran in the recorded situation. Secondary effects, switching, held items, doubles and edge cases need separate checks.
+
+- Psychic Terrain uses a timed event with simplified grounding checks for Flying and Levitate. It lacks a dedicated field backdrop and full interactions with other terrain, items and abilities.
+- Aurora Veil uses the existing Reflect and Light Screen effects under hail. Their stacking and removal can differ from a single Gen 7 screen.
+- Multi-Attack recognizes Memory IDs 904–920. The pack does not add those items to Omega Ruby. Without one the attack stays Normal.
+- Beak Blast checks contact history at execution. Earlier interruption or fainting can change burn timing. Instruct repeats eligible equipped actions through the native resolver. Complex targeting, recharge, copied actions and chained orders are experimental.
+- The tests do not establish complete Generation 7 parity, hardware behavior or compatibility with other game revisions.
 
 ## Global Scripts and Lua
 

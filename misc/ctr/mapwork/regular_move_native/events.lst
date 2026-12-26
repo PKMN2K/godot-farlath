@@ -1,0 +1,27 @@
+659 153:shore
+683 172:speed
+686 40:dance
+718 40:memory
+720 140:blown
+661 3:c0cf8 31:c0c70 33:c0378 172:bdde0 177:bunker 127:c1278
+664 140:aria
+668 172:sap
+682 31:require_fire 140:burn
+685 172:purify
+690 31:beak
+694 173:veil
+704 31:4fbfc
+712 60:steal
+666 153:flower
+671 172:spotlight 43:spot_redirect 127:expire
+673 172:laser 59:critical 127:expire
+676 46:puff
+678 170:psychic 61:psychic_power 127:expire 46:psychic_guard
+687 140:core
+713 3:cc370 4:cb140 115:cbb88
+714 3:cc370 4:cb140 115:cbb88
+721 140:befac
+722 3:cc370 4:cb140 115:cbb88 40:photon
+707 60:tantrum
+675 140:quiet 31:silence 127:expire
+689 172:instruct
