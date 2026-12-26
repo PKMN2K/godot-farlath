@@ -5,7 +5,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 
-/** Private Azahar check. Never distribute the resulting game archive. */
+/**
+ * Private Azahar check. Never distribute the resulting game archive.
+ */
 public final class MenuIconCheck {
 	public static void main(String[] args) throws Exception {
 		if (args.length != 3)

@@ -3,10 +3,10 @@
 
 import argparse
 import hashlib
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 
 PATCH_SHA = "9b645ee93474218c6072cefe0d37dbc12a17facc1dac2bfa9c5dc314d303b262"
 
@@ -31,11 +31,15 @@ def build(patch, tools):
         work = Path(tmp) / "misc/ctr"
         for name in ("standalone", "dual_runtime"):
             shutil.copytree(source / name, work / name, ignore=shutil.ignore_patterns("build", ".git", "__pycache__"))
-        subprocess.run(["git", "apply", "--recount", "--whitespace=nowarn", "-"], input=text.encode(), cwd=tmp, check=True)
+        subprocess.run(
+            ["git", "apply", "--recount", "--whitespace=nowarn", "-"], input=text.encode(), cwd=tmp, check=True
+        )
         for name in ("standalone", "dual_runtime"):
             cache = source / name / "build"
             if cache.is_dir():
-                shutil.copytree(cache, work / name / "build", ignore=shutil.ignore_patterns("*.elf", "play.o", "*.exe", ".git"))
+                shutil.copytree(
+                    cache, work / name / "build", ignore=shutil.ignore_patterns("*.elf", "play.o", "*.exe", ".git")
+                )
         subprocess.run(["make", "-C", str(work / "standalone"), "all"], check=True)
         with tempfile.TemporaryDirectory(dir=tools) as staging:
             elf = Path(staging) / "mte-notebook-icons.elf"

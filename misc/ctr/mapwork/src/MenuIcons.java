@@ -8,7 +8,9 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.*;
 
-/** OR Rev 2 a/0/9/1. One indexed pose per BCLIM, moved by the game's UI. */
+/**
+ * OR Rev 2 a/0/9/1. One indexed pose per BCLIM, moved by the game's UI.
+ */
 final class MenuIcons {
 	static final int SIDE = 30, CELL = SIDE * SIDE * 4, SIZE = 16 + 151 * 8 * CELL;
 	static final String ENTRY = "party-icons.kmi";
@@ -39,7 +41,8 @@ final class MenuIcons {
 	MenuIcons(byte[] bytes) throws IOException {
 		ByteBuffer h = le(bytes);
 		check(bytes.length == SIZE && h.getInt() == 0x31494d4b && h.getInt() == 151 &&
-						h.getInt() == SIDE && h.getInt() == 8, "Invalid KMI1 icon bank.");
+						h.getInt() == SIDE && h.getInt() == 8,
+				"Invalid KMI1 icon bank.");
 		sheets = bytes;
 	}
 	static int species(int member) {
@@ -82,7 +85,8 @@ final class MenuIcons {
 		UiTexture canvas = new UiTexture(raw, 0, raw.length);
 		ByteBuffer b = le(raw);
 		check(number > 0 && canvas.w == 40 && canvas.h == 30 && canvas.fmt == 7 &&
-						b.getShort(0) == 2 && raw.length == 4136, "Unexpected party icon " + member);
+						b.getShort(0) == 2 && raw.length == 4136,
+				"Unexpected party icon " + member);
 		Map<Integer, Integer> histogram = new TreeMap<>();
 		int[] pixels = new int[SIDE * SIDE];
 		for (int i = 0; i < pixels.length; i++) {
