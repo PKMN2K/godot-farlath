@@ -1291,6 +1291,7 @@ static bool obstructs(float x, float z, float radius, float height) {
 static const float propSize[] = { 0, 0, 0, 0, 0, 0, 0, 2.53f, 1.38f, 2.78f, .86f, .61f };
 static const float propWidth[] = { 0, 0, 0, 0, 0, 0, 0, .65f, .26f, .93f, .2f, .24f };
 
+#include "door_render.h"
 static void draw_objects(const Map *m, int left, int right, int back, int front) {
 	// Binary search for the first anchor whose footprint can reach the view.
 	int first = 0, end = m->placement_count;
@@ -1319,7 +1320,9 @@ static void draw_objects(const Map *m, int left, int right, int back, int front)
 		float width = meshes[id].radius * brush->scale, height = meshes[id].height * brush->scale;
 		// A visible arch can have an offscreen anchor. Keep its mesh in the
 		// depth buffer so the lintel occludes only the parts behind it.
-		if (extended_object(brush->descriptor) || (visible(x, z, fmaxf(width, height)) && !obstructs(x, z, width, height))) {
+		if (door_pass.swing && i == active_building) {
+			draw_building(id, x, height_at(m, x, z), z, brush->scale);
+		} else if (extended_object(brush->descriptor) || (visible(x, z, fmaxf(width, height)) && !obstructs(x, z, width, height))) {
 			place_mesh(id, x, height_at(m, x, z), z, 0, brush->scale);
 		}
 	}
@@ -1536,6 +1539,10 @@ static void event_shapes(const Map *m, float player_x, float player_z) {
 		}
 		float y = height_at(m, x, z, event_layer(v) == 2 || (event_layer(v) == 3 && travel == 4));
 		if (v->kind == WARP) {
+			if (v->range & SINGLE_DOOR) {
+				door_threshold(*v, y, start);
+				continue;
+			}
 			taper(x, y, z, .438f, .438f, .052f, .43f, 0x305672);
 			disc(x, y + .06f, z, .374f, .374f, ink(0x66efd2));
 			disc(x, y + .063f, z, .277f, .277f, ink(0x215972));

@@ -539,7 +539,8 @@ func _map(row: Dictionary, species: Array, items: Array, trainers: Array, key: S
 			if low!=pos or high!=pos:
 				sight = [low.x+256*high.x,low.y+256*high.y]
 				radius = 257
-		if event.get("proximity",false)==true and event.kind!="warp": radius |= 512
+		if event.kind=="warp": radius |= Zones.door_flags(all_maps,key,event)
+		elif event.get("proximity",false)==true: radius |= 512
 		var layer := ["auto","deck","water","both"].find(event.get("layer","auto"))
 		if layer<0 or not event.get("checkpoint",true) is bool: return _fail("Check event layer or checkpoint for "+event.id)
 		radius |= layer << 10

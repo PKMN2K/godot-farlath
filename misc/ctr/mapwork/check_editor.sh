@@ -76,6 +76,8 @@ c++ -std=c++17 -Wall -Wextra -Werror standalone/tests/battler_packet_test.cpp -o
 "$work/battler_packet"
 c++ -std=c++17 -Wall -Wextra -Werror standalone/tests/regional_forms_test.cpp -o "$work/forms"
 "$work/forms"
+c++ -std=c++17 -Wall -Wextra -Werror standalone/tests/single_door_test.cpp -o "$work/doors"
+"$work/doors"
 editor_check --import
 editor_check --quit-after 3
 mkdir -p "$work/fieldkit/tests"

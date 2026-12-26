@@ -604,7 +604,7 @@ func _follow(id: String) -> void:
 	show_page(page)
 
 func _coords(target: String, creating: bool) -> void:
-	_hint("Count tiles from zero at the top left. Leave the tile immediately south of each door free.")
+	_hint("Count tiles from zero at the top left. Leave space below the front door and above the indoor exit mat. Stairs need space below.")
 	for k in ["a","b"]:
 		var line := _row(form,"This door" if k=="a" else "Other door")
 		var dims := Vector2i(40,40) if not target else Vector2i(rows[target].size)

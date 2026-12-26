@@ -256,7 +256,7 @@ final class NativeWorld {
 			for (var npc : events.npcs)
 				check(npc.xTile != x || npc.yTile != y, "Keep solid furniture clear of NPCs at " + x + ", " + y);
 			for (var door : events.warps)
-				check(door.x / 18 != x || (door.y / 18 != y && door.y / 18 + 1 != y), "Clear the doorway and approach at " + x + ", " + y);
+				check(door.x / 18 != x || (door.y / 18 != y && door.y / 18 + (door.transitionType == 2 && door.faceDirection == 0 ? -1 : 1) != y), "Clear the doorway and approach at " + x + ", " + y);
 		}
 	}
 
@@ -328,6 +328,12 @@ final class NativeWorld {
 		return "Map properties saved. " + tiles + " Surf tiles changed.";
 	}
 
+	SingleDoor.Place place(MasterTable table, int id) throws IOException {
+		ZoneHeader header = new ZoneHeader(table.row(id), ws.game());
+		if (header.enableEscapeRope) return SingleDoor.Place.OTHER;
+		return settings(id, header)[4].equals("1") ? SingleDoor.Place.ROOM : SingleDoor.Place.OUTSIDE;
+	}
+
 	private void connect(MasterTable table, int from, String[] a) throws Exception {
 		check(a.length == 14, "Choose two door tiles.");
 		int to = num(a[7], 0, table.zones() - 1);
@@ -335,13 +341,14 @@ final class NativeWorld {
 		ZO[] files = { new ZO(file(ZONE_DATA, from), ws), new ZO(file(ZONE_DATA, to), ws) };
 		ZoneEntities[] events = new ZoneEntities[2];
 		int[] ids = { from, to };
+		int mat = SingleDoor.mat(place(table, from), place(table, to));
 		for (int i = 0; i < 2; i++) {
 			byte[] raw = files[i].getFile(1);
 			events[i] = new ZoneEntities(raw);
 			check(Arrays.equals(raw, events[i].assembleData()), "Cannot preserve this map's events.");
 			int j = 8 + 3 * i;
 			NewMapWizard.door(ws, table, events[i], -1, Integer.parseInt(a[j]), Integer.parseInt(a[j + 1]),
-					Integer.parseInt(a[j + 2]), ids[i], table.id(ZoneResource.MAP, ids[i]), false, false);
+					Integer.parseInt(a[j + 2]), ids[i], table.id(ZoneResource.MAP, ids[i]), false, false, SingleDoor.role(mat, i));
 		}
 		for (int i = 0; i < 2; i++) {
 			Warp door = events[i].warps.get(events[i].warps.size() - 1);

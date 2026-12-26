@@ -144,6 +144,7 @@ typedef struct {
 	int reward, n, pairs, ai, bag[4];
 	Member party[6];
 } Trainer;
+enum { SINGLE_DOOR = 8192, NORTH_MAT = 16384 };
 enum { TALK,
 	HEAL,
 	PICKUP,
@@ -1307,6 +1308,7 @@ static int can_walk(int x, int y) {
 	return can_enter(x, y, travel == 4);
 }
 static void tick_signal();
+static bool door_busy();
 #include "field_motion.h"
 enum { COMMAND,
 	MOVES,
@@ -1531,6 +1533,7 @@ static void enter_map(int id, int x, int y, bool first) {
 	}
 	map_music(!first);
 }
+#include "single_door.h"
 static int pin_x(int id) {
 	return 16 + maps[id].pin_x * 287 / 100;
 }
@@ -1705,6 +1708,10 @@ static void arrive(void) {
 		const Event *v = m->events + j;
 		int x = game.x - v->x, y = game.y - v->y;
 		if (warp_at(v, game.x, game.y)) {
+			if (v->range & SINGLE_DOOR) {
+				if (face == door_approach(*v)) begin_door(j);
+				return;
+			}
 			if (!lua_event(j)) {
 				return;
 			}
@@ -2139,6 +2146,7 @@ static void input(uint32_t held, int tx, int ty) {
 	}
 	circlePosition pad;
 	hidCircleRead(&pad);
+	if (door_input(held, pad)) return;
 	if (step || walk.align || slope(terrain_here())) {
 		walk_input(held, pad);
 		return;
@@ -2667,7 +2675,10 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	clock_ms = motion_clock / (30ull * SYSCLOCK_ARM11 / 1000);
 	rng += held;
 	int previous_mode = mode;
-	if (mode == FIELD && *lua_notice && !step && !slope(terrain_here())) {
+	if (door_busy()) {
+		prior = held;
+		advance_door();
+	} else if (mode == FIELD && *lua_notice && !step && !slope(terrain_here())) {
 		say(scripts.L ? "Message" : "Lua error", lua_notice, FIELD);
 		lua_notice[0] = 0;
 		prior = held;
@@ -2741,6 +2752,7 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	} else if (mode == BATTLE) {
 		battle();
 	} else {
+		if (door_busy()) prepare_door();
 		field();
 		nav();
 		if (mode >= FIELD_MENU && mode <= CASCADE) {
@@ -2769,5 +2781,6 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		}
 	}
 	end_scene(upper);
+	if (door_busy()) present_door(upper, lower);
 	return 0;
 }

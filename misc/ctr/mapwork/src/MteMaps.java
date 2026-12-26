@@ -228,6 +228,10 @@ public final class MteMaps {
 				int environment = preset.charAt(0) - '0';
 				if (a.length >= 13) {
 					opts.link = true;
+					SingleDoor.Place sourcePlace = new NativeWorld(ws, project).place(MasterTable.read(ws), opts.source);
+					SingleDoor.Place destination = environment == 0 ? SingleDoor.Place.OUTSIDE
+							: environment == 1 ? SingleDoor.Place.ROOM : SingleDoor.Place.OTHER;
+					if (preset.length() == 1) opts.mat = SingleDoor.mat(sourcePlace, destination);
 					opts.sourceX = Integer.parseInt(a[9]);
 					opts.sourceY = Integer.parseInt(a[10]);
 					opts.targetX = Integer.parseInt(a[11]);

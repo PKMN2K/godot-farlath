@@ -6,6 +6,9 @@ import java.nio.file.*;
 
 import ctrmap.BlenderTiles;
 import ctrmap.MapLayout;
+import ctrmap.SingleDoor;
+import ctrmap.SingleDoor.Place;
+import ctrmap.formats.zone.ZoneEntities.Warp;
 import ctrmap.formats.tilemap.TilePalette;
 
 /**
@@ -24,7 +27,47 @@ public final class RoomTest {
 			// Keep a malformed plan away from the zone writer.
 		}
 	}
+	private static void singleDoors() throws IOException {
+		byte[] nextRegion = new byte[4+40*40*4];
+		check(SingleDoor.blockExit(nextRegion, 41, 40), "Add a south collision edge");
+		check(nextRegion[8] == 33 && nextRegion[11] == 1 && nextRegion[7] == 0 && nextRegion[12] == 0, "Local collision coordinate");
+		check(!SingleDoor.blockExit(nextRegion, 41, 40), "Keep existing wall");
+		Warp exit = new Warp();
+		exit.faceDirection = 0;
+		exit.transitionType = 2;
+		exit.x = 41*18+9;
+		exit.y = 39*18+9;
+		byte[] painted = new byte[nextRegion.length];
+		SingleDoor.preserveExit(exit, 1, 1, nextRegion, painted);
+		check(painted[8] == 33 && painted[11] == 1, "Repaint across a seam");
+		exit.y = 40*18+9;
+		painted[8] = 33;
+		nextRegion[8] = 32;
+		nextRegion[11] = 0;
+		SingleDoor.preserveExit(exit, 1, 1, nextRegion, painted);
+		check(painted[8] == 32 && painted[11] == 0, "Keep exit walkable");
+		check(SingleDoor.mat(Place.ROOM, Place.ROOM) < 0, "Stairs");
+		check(SingleDoor.mat(Place.OUTSIDE, Place.OTHER) < 0, "Caves");
+		check(SingleDoor.mat(Place.OUTSIDE, Place.OUTSIDE) < 0, "Routes");
+		check(SingleDoor.role(-1, 0) < 0 && SingleDoor.role(-1, 1) < 0, "Ordinary warp");
+		for (int i = 0; i < 2; i++) {
+			int mat = i == 0 ? SingleDoor.mat(Place.ROOM, Place.OUTSIDE) : SingleDoor.mat(Place.OUTSIDE, Place.ROOM);
+			check(SingleDoor.role(mat, i) == 1 && SingleDoor.role(mat, 1 - i) == 0, "Connection order");
+			Warp warp = new Warp();
+			warp.targetZone = 90;
+			warp.targetWarpId = 2;
+			warp.x = 99;
+			warp.y = 81;
+			warp.z = 18;
+			byte[] tile = new byte[] { 5, 1, 2, 3, 4, 6 };
+			SingleDoor.configure(warp, tile, 1, i == 1);
+			check(warp.targetZone == 90 && warp.targetWarpId == 2 && warp.x == 99 && warp.y == 81 && warp.z == 18, "Keep endpoints");
+			check(warp.faceDirection == 1 - i && warp.transitionType == 3 - i, "Door and mat facing");
+			check(java.util.Arrays.equals(tile, new byte[] { 5, (byte)(33-i), 0, 0, (byte)(1-i), 6 }), "Write only the selected tile");
+		}
+	}
 	public static void main(String[] args) throws Exception {
+		singleDoors();
 		Path root = Path.of(args[0]).toAbsolutePath(), layouts = root.resolve("layouts");
 		System.setProperty("mte.layouts", layouts.toString());
 		Path packet = root.resolve("MapWork/rooms-1.tsv");

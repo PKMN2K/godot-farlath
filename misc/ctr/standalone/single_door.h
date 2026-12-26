@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: MIT
+// Included after enter_map. Keep only values across a paged map load.
+#ifndef MTE_SINGLE_DOOR_H
+#define MTE_SINGLE_DOOR_H
+
+struct DoorPassage {
+	enum Phase { IDLE, LEAVE, BLACK, ARRIVE };
+	static constexpr int DURATION = 22, FADE = 9;
+	Phase phase;
+	int tick, target, dx, dy, street_x, street_z, facing;
+	bool entering, legacy, latch;
+	float start_x, start_z, swing;
+	uint64_t stamp;
+
+	static float ease(float v) {
+		v = fminf(1.f, v);
+		return v * v * (3 - 2 * v);
+	}
+	float progress() const {
+		float t = float(tick) / DURATION;
+		return phase == LEAVE ? t : 1 - t;
+	}
+	int gain() const {
+		if (phase == IDLE) return 32;
+		if (phase == BLACK) return 0;
+		int light = phase == LEAVE ? DURATION - tick : tick;
+		return light >= FADE ? 32 : (32 * light + FADE / 2) / FADE;
+	}
+	bool outside() const {
+		return (phase == LEAVE && entering) || (phase == ARRIVE && !entering);
+	}
+};
+static DoorPassage door_pass;
+
+static bool door_busy() {
+	return door_pass.phase != DoorPassage::IDLE;
+}
+static int door_approach(const Event &e) {
+	return (maps[game.map].flags & INDOORS) && !(e.range & NORTH_MAT) ? 0 : 2;
+}
+static void begin_door(int j) {
+	const Event &e = maps[game.map].events[j];
+	if (!lua_event(j)) {
+		door_pass.latch = true;
+		door_pass.facing = door_approach(e);
+		return;
+	}
+	event_audio(j);
+	auto &d = door_pass;
+	d = {};
+	d.phase = DoorPassage::LEAVE;
+	d.entering = !(maps[game.map].flags & INDOORS);
+	d.legacy = e.range & NORTH_MAT;
+	d.facing = door_approach(e);
+	d.target = e.ref;
+	d.dx = e.dx;
+	d.dy = e.dy;
+	d.street_x = d.entering ? e.x : e.dx;
+	d.street_z = d.entering ? e.y : e.dy - 1;
+	d.start_x = walk.x;
+	d.start_z = walk.z;
+	d.stamp = motion_clock;
+	walk.turn = walk.align = 0;
+	walk.speed = walk.lean = 0;
+	walk.stamp = motion_clock;
+	running = false;
+}
+
+// Crossing a threshold sideways leaves it armed. This also works after
+// restoring a save or closing a menu on the tile. Use the field camera axes.
+static bool door_input(uint32_t held, circlePosition pad) {
+	float x = pad.dx, z = -pad.dy;
+	if (x*x + z*z < 156.f*156.f*.28f*.28f) {
+		x = !!(held & KEY_DRIGHT) - !!(held & KEY_DLEFT);
+		z = !!(held & KEY_DDOWN) - !!(held & KEY_DUP);
+	}
+	float c = cosf(orbit), s = sinf(orbit);
+	float u = x*c + z*s, v = z*c - x*s;
+	int dir = fabsf(v) > fabsf(u) ? (v > 0 ? 0 : 2) : -1;
+	if (door_pass.latch) {
+		if (dir == door_pass.facing) {
+			walk.stamp = motion_clock;
+			return true;
+		}
+		door_pass.latch = false;
+	}
+	if (dir < 0 || step || walk.trick) return false;
+	const Map &m = maps[game.map];
+	for (int j = 0; j < m.n; j++) {
+		const Event &e = m.events[j];
+		if ((e.range & SINGLE_DOOR) && warp_at(&e, game.x, game.y) && dir == door_approach(e)) {
+			begin_door(j);
+			return true;
+		}
+	}
+	return false;
+}
+
+// Run on the 30 Hz motion clock even at 40 or 60 Hz presentation. A map
+// swap is allowed only after one fully black frame reached both LCDs.
+static void advance_door() {
+	auto &d = door_pass;
+	if (d.phase == DoorPassage::BLACK) {
+		enter_map(d.target, d.dx, d.dy, false);
+		if (stream_error || game.map != d.target) {
+			d = {};
+			return;
+		}
+		d.phase = DoorPassage::ARRIVE;
+		d.stamp = motion_clock;
+		d.tick = 0;
+	}
+	d.tick = min2(DoorPassage::DURATION, (motion_clock - d.stamp) / SYSCLOCK_ARM11);
+	d.swing = d.outside() ? DoorPassage::ease(2 * d.progress()) : 0;
+	walk.stamp = motion_clock;
+}
+
+static void door_pose(float offset, float depth) {
+	const auto &d = door_pass;
+	bool leave = d.phase == DoorPassage::LEAVE;
+	float v = d.progress();
+	float x = game.x, z = game.y;
+	if (d.outside()) {
+		x += offset * DoorPassage::ease(v / .65f);
+		z -= (depth + .38f + !leave) * v;
+	} else {
+		z += (d.legacy ? -1 : 1) * (leave ? .60f : 1.60f) * v;
+	}
+	if (leave) {
+		float settle = 1 - DoorPassage::ease((1-v) * 2.5f);
+		x += (d.start_x - game.x) * settle;
+		z += (d.start_z - game.y) * settle;
+	}
+	face = leave ? d.facing : (d.entering && !d.legacy ? 2 : 0);
+	walk.heading = walk.course = face * 1.57079633f;
+	walk.x = x;
+	walk.z = z;
+	walk.cycle = float(d.tick) / DoorPassage::DURATION * (leave ? 1.f : 1.65f);
+	walk.moving = true;
+	walk.sneaking = false;
+	follow_player();
+}
+
+static void fade_door(Pixel *lcd, int n, unsigned gain) {
+	if (gain >= 32) return;
+	for (int i = 0; i < n; i++) {
+		unsigned p = lcd[i];
+		lcd[i] = ((((p & 0xf81f) * gain) >> 5) & 0xf81f) | ((((p & 0x7e0) * gain) >> 5) & 0x7e0);
+	}
+}
+static void present_door(Pixel *upper, Pixel *lower) {
+	auto &d = door_pass;
+	fade_door(upper, 400*240, d.gain());
+	fade_door(lower, 320*240, d.gain());
+	if (d.tick != DoorPassage::DURATION) return;
+	if (d.phase == DoorPassage::LEAVE) {
+		d.phase = DoorPassage::BLACK;
+	} else {
+		d.phase = DoorPassage::IDLE;
+		d.latch = true;
+		d.swing = 0;
+		walk.cycle = 0;
+		walk.moving = false;
+		walk.x = game.x;
+		walk.z = game.y;
+		walk.stamp = motion_clock;
+	}
+}
+#endif

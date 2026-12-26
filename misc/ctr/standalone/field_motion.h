@@ -532,6 +532,7 @@ static void walk_input(uint32_t held, circlePosition pad) {
 		walk.stamp += tick;
 		tick_signal();
 		field_tick(held, pad);
+		if (door_busy()) break;
 		follow_player();
 	}
 }

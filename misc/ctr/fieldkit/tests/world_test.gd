@@ -49,6 +49,38 @@ func verify_pools(zone: Dictionary) -> void:
 	dialog._dialog.hide()
 	dialog.queue_free()
 
+func verify_doors(original: Dictionary, hall: String) -> void:
+	var maps := original.duplicate(true)
+	var street: Dictionary = maps.start.events[0]
+	var mat: Dictionary = maps[hall].events[0]
+	check(street.target==[mat.at[0],mat.at[1]-1] and mat.target==[street.at[0],street.at[1]+1],"Land inside facing north and outside facing south")
+	check(Z.door_flags(maps,"start",street)==Z.SINGLE_DOOR and Z.door_flags(maps,hall,mat)==Z.SINGLE_DOOR,"Mark both ends")
+	street.target[1] += 2
+	check(Z.door_flags(maps,hall,mat)==(Z.SINGLE_DOOR | Z.NORTH_MAT),"Keep earlier landing coordinates")
+	street.target[1] -= 2
+	street.zone[2] += 1
+	check(Z.door_flags(maps,hall,mat)==0 and Z.door_flags(maps,"start",street)==0,"Leave wide entrances alone")
+	street.zone[2] -= 1
+	mat.transition = "instant"
+	check(Z.door_flags(maps,"start",street)==0,"Respect explicit transitions")
+	mat.erase("transition")
+	maps[hall].world.escape = true
+	check(Z.door_flags(maps,hall,mat)==0,"Cave entrance")
+	maps[hall].world.escape = false
+	Z.Rooms.stroke(maps[hall].rooms,Vector2i(7,5),"u")
+	check(Z.door_flags(maps,"start",street)==0,"Keep stair transitions")
+	maps[hall].events.clear()
+	check(Z.door_flags(maps,"start",street)==0,"One-way warp")
+	maps.start.events.clear()
+	Z.Rooms.stroke(maps[hall].rooms,Vector2i(7,5),"o")
+	Z.Rooms.stroke(maps[hall].rooms,Vector2i(7,4),"w")
+	var blocked := maps.duplicate(true)
+	check(Z.connect_pair(maps,hall,Vector2i(7,5),"start",Vector2i(2,8))!="" and maps==blocked,"Blocked inner approach is atomic")
+	Z.Rooms.stroke(maps[hall].rooms,Vector2i(7,4),"o")
+	check(Z.connect_pair(maps,hall,Vector2i(7,5),"start",Vector2i(2,8))=="","Link from inside")
+	if maps.start.events:
+		check(Z.door_flags(maps,"start",maps.start.events[0])==Z.SINGLE_DOOR,"Reverse order preserves door type")
+
 func run() -> void:
 	var base := ProjectSettings.globalize_path("user://zones "+Crypto.new().generate_random_bytes(8).hex_encode())
 	DirAccess.make_dir_recursive_absolute(base)
@@ -75,6 +107,7 @@ func run() -> void:
 	var hall: String = panel.current
 	var maps := Context.read_table("maps")
 	check(maps.size()==2 and maps.start.events[0].map==hall and maps[hall].events[0].map=="start","Paired doors")
+	verify_doors(maps,hall)
 	var before := maps.duplicate(true)
 	check(Z.connect_pair(maps,"start",Vector2i(2,3),hall,Vector2i(7,5))!="" and maps==before,"Reject half link")
 	check(Z.connect_pair(maps,"start",Vector2i(1,17),hall,Vector2i(3,3))!="" and maps==before,"Require clear return space")

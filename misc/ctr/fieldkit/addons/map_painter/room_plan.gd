@@ -152,8 +152,12 @@ static func check_row(row: Dictionary) -> String:
 	for event in row.events:
 		if event.kind!="warp": continue
 		var local := Vector2i(floori(event.at[0]),floori(event.at[1]))-origin
-		if tile(row.rooms,local) in ["u","v","g"] and solid(row.rooms,local+Vector2i.DOWN):
-			return "Keep the approach below the stairs or doorway clear."
+		var code := tile(row.rooms,local)
+		if code in ["u","v"] and solid(row.rooms,local+Vector2i.DOWN):
+			return "Keep the approach below the stairs clear."
+		# The destination of the paired warp checks the exact landing in Document.
+		if code=="g" and solid(row.rooms,local+Vector2i.DOWN) and solid(row.rooms,local+Vector2i.UP):
+			return "Leave an approach above or below the doorway."
 	return ""
 
 static func landing(plan: Dictionary, at: Vector2i, stair: String) -> String:

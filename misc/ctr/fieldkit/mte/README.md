@@ -151,9 +151,16 @@ A location is a folder for related maps. For example, put a town, the inside of 
 
 1. Choose **World → Zone Manager**. Select a map in the location tree. Search by a name or an exact ID such as **#6**. Select a connected map to follow its door.
 2. Choose **New map**. Enter a name and size. Standalone uses tiles. New from 3DS uses 40 × 40 tile regions and takes the current map as a template. The workshop assigns new IDs and prepares the native resources. Omega Ruby allocates slots in blocks of four, so spare entries can appear after a new map.
-3. To link the new map immediately, check **Add a two-way door**. For two existing maps use **Map Connections**. Pick the destination. Click a door position on each plan. Green marks open terrain, cyan shows existing doors and gold marks your selection. Leave one free tile directly below both doors. The plans show ground collision. Save checks the final coordinates, other events and shared resources. Use the numeric fields for exact tiles or a raised doorway. Save both ends together.
+3. To link the new map immediately, check **Add a two-way door**. For two existing maps use **Map Connections**. Pick the destination. Click a door position on each plan. Green marks open terrain, cyan shows existing doors and gold marks your selection. Single doors are automatic between an outdoor map and a room. Leave a free tile below the exterior door and above the indoor exit mat. Reserve the tile below the mat for the wall. For stairs and other links, keep the tile below each end clear. The plans show ground collision. Save checks the final coordinates, other events and shared resources. Use the numeric fields for exact tiles or a raised doorway. Save both ends together.
 4. Choose **Map Properties**. Set the name, location group, indoor setting, weather, lighting, camera, battle scene and travel permissions. Save before following the buttons for music, wild encounters, events, tilesets or terrain.
 5. Choose **World Map**, select a map in the tree and click where its pin should go. Lines show that map’s exits. Save the pin. Use **Ctrl+S** to save the current form and **Revert** to discard an unsaved change.
+
+### Single doors
+
+Walk north into the front door. Walk south across the indoor exit mat to return. The direction of the link in Map Connections does not change these controls.
+
+* **New from 3DS** writes a native door and exit for new connections. The game supplies the movement and fade. Use an area with a registered house door or place a building with its own door to get the moving panel. Existing props and unrelated native warps stay in place.
+* **Standalone** detects paired one-tile entrances at build time. It swings a matching panel and its fittings together. It leaves models without a separable door intact and uses a walk and fade. Older rooms that land the player below the exit keep their original approach from below. Stairs, wide links and one-way warps keep their own transitions.
 
 ### Paint rooms, caves and dungeons
 

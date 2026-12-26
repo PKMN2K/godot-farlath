@@ -96,30 +96,79 @@ static func create(maps: Dictionary, title: String, width: int, height: int, gro
 	maps[id] = row
 	return id
 
+# Bits in the existing event range, shared by resident and streamed worlds.
+const SINGLE_DOOR := 8192
+const NORTH_MAT := 16384 # Earlier projects put the inside landing below the mat.
+
+static func _front_pair(a: Dictionary, b: Dictionary) -> bool:
+	var first: Dictionary = a.get("world",{})
+	var second: Dictionary = b.get("world",{})
+	if first.get("indoor",false)==second.get("indoor",false): return false
+	for row in [a,b]:
+		var props: Dictionary = row.get("world",{})
+		if props.get("escape",false) or props.get("light",0)==3 or props.get("battle",0)==2 or row.get("rooms",{}).get("mode",0)==2:
+			return false
+	return true
+
+static func _single(row: Dictionary, e: Dictionary) -> bool:
+	if e.kind!="warp" or e.get("transition","auto")!="auto": return false
+	var at := Vector2i(floori(e.at[0]),floori(e.at[1]))
+	if row.has("rooms") and Rooms.tile(row.rooms,at-Vector2i(row.bounds[0],row.bounds[1])) in ["u","v"]: return false
+	if not e.has("zone"): return true
+	var z: Array = e.zone
+	return Vector2i(ceili(z[0]-.5),ceili(z[1]-.5))==at and Vector2i(ceili(z[2]-.5),ceili(z[3]-.5))==at+Vector2i.ONE
+
+static func _landing(e: Dictionary, other: Dictionary) -> int:
+	if floori(e.target[0])!=floori(other.at[0]): return 0
+	return floori(e.target[1])-floori(other.at[1])
+
+# Discover existing paired entrances without relying on names, event numbers,
+# the order of maps, or a particular project. Never tag a one-way teleport.
+static func door_flags(maps: Dictionary, id: String, e: Dictionary) -> int:
+	var a: Dictionary = maps[id]
+	var b: Dictionary = maps[e.map]
+	if not _front_pair(a,b) or not _single(a,e): return 0
+	for other in b.events:
+		if other.get("map","")!=id or not _single(b,other): continue
+		var outside: bool = not a.get("world",{}).get("indoor",false)
+		var street := _landing(other,e) if outside else _landing(e,other)
+		var floor_side := _landing(e,other) if outside else _landing(other,e)
+		if street==1 and abs(floor_side)==1:
+			return SINGLE_DOOR | (NORTH_MAT if floor_side==1 else 0)
+	return 0
+
 static func connect_pair(maps: Dictionary, a: String, ap: Vector2i, b: String, bp: Vector2i) -> String:
 	if not maps.has(a) or not maps.has(b) or a==b:
 		return "Choose two different maps."
 	var doors := []
+	var landings := []
+	var front := _front_pair(maps[a],maps[b])
+	for pair in [[a,ap],[b,bp]]:
+		var plan: Dictionary = maps[pair[0]].get("rooms",{})
+		if plan and Rooms.tile(plan,pair[1]) in ["u","v"]: front = false
 	for pair in [[a,ap],[b,bp]]:
 		var row: Dictionary = maps[pair[0]]
 		if row.events.size()>=Document.Scenery.MAX_EVENTS:
 			return "No free events on "+row.name
 		var tile := Vector2(pair[1])+Vector2(row.bounds[0],row.bounds[1])
 		var at := tile+Vector2(0.5,0.5)
-		if not Document.free_at(row,at) or not Document.free_at(row,at+Vector2.DOWN):
-			return "Choose a clear tile with space below it on "+row.name
+		var mat: bool = front and row.get("world",{}).get("indoor",false)
+		var landing := at+(Vector2.UP if mat else Vector2.DOWN)
+		if not Document.free_at(row,at) or not Document.free_at(row,landing):
+			return "Leave a clear tile "+("above the exit mat" if mat else "below the door")+" on "+row.name
+		landings.append(landing)
 		var ids := {}
 		for e in row.events:
 			ids[e.id] = true
-			if Vector2(e.at[0],e.at[1]).floor() in [tile,tile+Vector2.DOWN]:
+			if Vector2(e.at[0],e.at[1]).floor() in [tile,landing.floor()]:
 				return "An event already uses that door or approach on "+row.name
 		var n := 1
 		while ids.has("door_"+str(n)):
 			n += 1
 		doors.append({"kind":"warp","id":"door_"+str(n),"at":[at.x,at.y],"zone":[tile.x,tile.y,tile.x+1,tile.y+1]})
 	for i in 2:
-		var dest: Array = doors[1-i].at
-		doors[i].target = [dest[0],dest[1]+1]
+		var dest: Vector2 = landings[1-i]
+		doors[i].target = [dest.x,dest.y]
 		doors[i].map = b if i==0 else a
 		doors[i].name = maps[doors[i].map].name
 	maps[a].events.append(doors[0])
