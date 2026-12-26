@@ -63,7 +63,7 @@ final class MenuIcons {
 				index = i;
 		return index;
 	}
-	// Reserve transparent index zero. Prefer frequent colours while keeping
+	// Reserve transparent index zero. Prefer frequent colors while keeping
 	// small, high-contrast features such as eyes and outlines.
 	private static int[] colors(Map<Integer, Integer> histogram) {
 		int[] palette = new int[23];
