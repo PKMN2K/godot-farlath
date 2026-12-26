@@ -17,11 +17,48 @@ func check(value: bool, message: String) -> void:
 func _initialize() -> void:
 	run.call_deferred()
 
+# Synthetic channel markers exercise the file format only. They are never
+# installed into a gameplay project or used as visual acceptance evidence.
+func check_menu_icons(dir: String) -> void:
+	var folder := dir.path_join("sheets")
+	DirAccess.make_dir_absolute(folder)
+	var sheet := Image.create(120,60,false,Image.FORMAT_RGBA8)
+	check(Art.Icons.pack(folder).is_empty(),"Reject missing sheets")
+	for n in range(1,152):
+		for phase in 8:
+			sheet.set_pixel(3+30*(phase%4),5+30*(phase>>2),Color8(n,phase,137,255))
+		check(sheet.save_png(folder.path_join("%03d-test.png"%n))==OK,"Write sheet")
+	var src := Art.new()
+	src.icons = Art.Icons.pack(folder)
+	check(Art.Icons.valid(src.icons),"Complete menu bank")
+	if not Art.Icons.valid(src.icons): return
+	for n in range(1,152):
+		for phase in 8:
+			var at := 16+((n-1)*8+phase)*3600+(5*30+3)*4
+			check(src.icons.slice(at,at+4)==PackedByteArray([n,phase,137,255]),"RGBA frame order")
+	var theme := dir.path_join("icons.mteui")
+	check(src.write_theme(theme),src.error)
+	var native := Art.new()
+	native.card = true
+	check(native.read_theme(theme,true) and native.icons==src.icons,"Import standalone icons into Rev 2")
+	var rev := dir.path_join("rev.mteui")
+	check(native.write_theme(rev),native.error)
+	var back := Art.new()
+	check(back.read_theme(rev,true) and back.icons==src.icons,"Import Rev 2 icons into standalone")
+	src.icons.encode_u32(12,7)
+	check(not Art.Icons.valid(src.icons),"Reject truncated animation")
+	check(sheet.save_png(folder.path_join("151-duplicate.png"))==OK and Art.Icons.pack(folder).is_empty(),"Reject ambiguous numbering")
+	var rows := {"a":{"name":"Nidoran♀"},"b":{"name":"Mew","regional":{}},"c":{"name":"Mr. Mime"}}
+	check(Art.Icons.number("a",rows,{})==29 and Art.Icons.number("c",rows,{})==122,"Name fallback")
+	check(Art.Icons.number("b",rows,{"b":{"number":151}})==0,"No base icon for a regional form")
+	check(Art.Icons.number("c",rows,{"c":{"number":152}})==0,"No rollover at species 152")
+
 func run() -> void:
 	root.size=Vector2i(1280,720)
 	var args:=OS.get_cmdline_user_args()
 	var dir:=ProjectSettings.globalize_path("user://art-"+Crypto.new().generate_random_bytes(8).hex_encode())
 	DirAccess.make_dir_recursive_absolute(dir)
+	check_menu_icons(dir)
 	var store:=Store.new()
 	var art:=Art.new()
 	var half:=Art.guide(art.slots[FIGHT]).save_png_to_buffer()

@@ -175,6 +175,7 @@ func _ready() -> void:
 	status.custom_minimum_size.y=38
 	status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	status.max_lines_visible=2
+	_button(foot,"Party icons…",_choose.bind("icons"))
 	save=_button(foot,"Save artwork",_save)
 	save.custom_minimum_size.x=140
 	save.add_theme_color_override("font_color",ACCENT)
@@ -183,6 +184,7 @@ func _ready() -> void:
 	add_child(browse)
 	browse.access=FileDialog.ACCESS_FILESYSTEM
 	browse.file_selected.connect(_file)
+	browse.dir_selected.connect(_file)
 	add_child(confirm)
 	confirm.confirmed.connect(_confirmed)
 	add_child(discard)
@@ -252,7 +254,7 @@ func _filter() -> void:
 		_select(list.get_item_metadata(selected))
 	else:
 		_select("")
-	summary.text="%d of %d slots    /    %d edited" % [list.item_count,art.slots.size(),art.edits.size()]
+	summary.text="%d/%d slots   •   %d edited" % [list.item_count,art.slots.size(),art.edits.size()] + ("   •   151 icons" if not art.icons.is_empty() else "")
 
 func _jump(id: String) -> void:
 	if not ready_for_edits or not art.slots.has(id): return
@@ -283,7 +285,7 @@ func _texture(id: int) -> Dictionary:
 func _select(id: String) -> void:
 	key=id
 	save.disabled=not dirty
-	export_theme.disabled=art.edits.is_empty()
+	export_theme.disabled=art.edits.is_empty() and art.icons.is_empty()
 	reset.disabled=not art.edits.has(id)
 	template.disabled=id.is_empty()
 	load_png.disabled=id.is_empty()
@@ -340,6 +342,13 @@ func _filename(id: String) -> String:
 func _choose(action: String) -> void:
 	if not ready_for_edits: return
 	file_action=action
+	if action=="icons":
+		browse.file_mode=FileDialog.FILE_MODE_OPEN_DIR
+		browse.clear_filters()
+		browse.current_file=""
+		browse.title="Choose the Party30 folder with 151 menu sheets"
+		browse.popup_centered_ratio(0.8)
+		return
 	var ext: String={"png":"png","template":"png","theme":"mteui","export":"mteui","all":"zip","ruby":"3ds"}[action]
 	browse.file_mode=FileDialog.FILE_MODE_SAVE_FILE if action in ["template","export","all"] else FileDialog.FILE_MODE_OPEN_FILE
 	browse.filters=PackedStringArray(["*."+ext+" ; "+ext.to_upper()])
@@ -388,6 +397,14 @@ func _batch(paths: PackedStringArray) -> void:
 func _file(path: String) -> void:
 	if not ready_for_edits: return
 	match file_action:
+		"icons":
+			var bank := Art.Icons.pack(path)
+			if not Art.Icons.valid(bank):
+				_message("Choose the complete Party30 folder with 151 numbered 120 × 60 PNG sheets.",true)
+				return
+			art.icons=bank
+			art.portraits=PackedByteArray() if art.card else Art.Icons.portraits(path)
+			_changed("Loaded 151 menu icons. Save artwork to keep them in this project.")
 		"ruby": _scan(path)
 		"png":
 			if not key: return
@@ -491,6 +508,8 @@ func _confirmed() -> void:
 		_changed("Example applied to this draft. Import your own PNGs or save to try it in a build.")
 	else:
 		art.edits.clear()
+		art.icons = PackedByteArray()
+		art.portraits = PackedByteArray()
 		art.field_pages = PackedByteArray()
 		art.field_program = PackedByteArray()
 		_changed("All slots restored. Save to clear the project's replacements.")

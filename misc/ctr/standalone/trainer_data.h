@@ -107,8 +107,7 @@ static unsigned pixel_bytes(const Art *a) {
 	return (a->w * a->h * 2 + 3) & ~3;
 }
 
-static int read_partners(void) {
-	uint64_t pos = sound_size;
+static int read_partners(uint64_t pos) {
 	last_art += bounded(0, MAX_SPECIES);
 	for (int id = art_count + 1; id <= last_art; id++) {
 		Art *a = art + id;

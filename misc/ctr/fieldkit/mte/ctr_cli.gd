@@ -17,6 +17,15 @@ func _progress(value: int, message: String) -> void:
 func _run(args: PackedStringArray) -> String:
 	if not args.is_empty() and args[0]=="gameplay-check":
 		return preload("gameplay_check.gd").new().run(args.slice(1))
+	if args.size()==3 and args[0] in ["menu-icons","menu-icons-rev2"]:
+		var theme := preload("ui_art.gd").new()
+		theme.card = args[0]=="menu-icons-rev2"
+		theme.icons = theme.Icons.pack(args[1])
+		if not theme.card: theme.portraits = theme.Icons.portraits(args[1])
+		if not theme.Icons.valid(theme.icons): return "Expected 151 numbered, transparent 120 × 60 PNG sheets in Party30."
+		if not theme.write_theme(args[2]): return theme.error
+		print("Packed 151 menu icons in ",args[2])
+		return ""
 	var card := Card.new()
 	var store := Store.new()
 	if args.size() >= 3 and args[0] == "asset-backup":

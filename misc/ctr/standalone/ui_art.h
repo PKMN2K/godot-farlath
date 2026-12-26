@@ -31,12 +31,10 @@
 #ifndef UI_ART_H
 #define UI_ART_H
 // Runtime drawing uses RGBA8 sources and the existing RGB565 framebuffer.
-static bool ui_draw(Pixel *dst, int id, int x, int y, int width, int height, bool flip) {
-	const uint8_t *src = ui_pixels[id];
+static bool ui_blit(Pixel *dst, const uint8_t *src, int w, int h, int x, int y, int width, int height, bool flip) {
 	if (!src || width <= 0 || height <= 0) {
 		return false;
 	}
-	int w = ui_size[id][0], h = ui_size[id][1];
 	int right = min2(x + width, dst == top ? 400 : 320), last = min2(y + height, 240);
 	for (int j = max2(y, 0); j < last; j++) {
 		const uint8_t *row = src + 4 * w * ((j - y) * h / height);
@@ -68,6 +66,9 @@ static bool ui_draw(Pixel *dst, int id, int x, int y, int width, int height, boo
 		}
 	}
 	return true;
+}
+static bool ui_draw(Pixel *dst, int id, int x, int y, int width, int height, bool flip) {
+	return ui_blit(dst, ui_pixels[id], ui_size[id][0], ui_size[id][1], x, y, width, height, flip);
 }
 static bool ui_put(Pixel *dst, int id, int x, int y) {
 	return ui_draw(dst, id, x, y, ui_size[id][0], ui_size[id][1], false);

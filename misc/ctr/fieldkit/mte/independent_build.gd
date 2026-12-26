@@ -94,6 +94,7 @@ var art := Art.new()
 var ruby_terrain := false
 var buffer := StreamPeerBuffer.new()
 var field_program := PackedByteArray()
+var notebook_icons := false
 var asset_ids := {}
 var world_triangles := 0
 var battle := Battle.defaults({})
@@ -831,7 +832,23 @@ func _compile_world(stream: Large) -> bool:
 		buffer.put_data(lua.bytes)
 		_account("Lua scripts and IDs")
 	var ui := preload("ui_art.gd").new()
-	if not ui.open_project(Context.root,false) or not ui.compile(buffer): return _fail(ui.error)
+	if not ui.open_project(Context.root,false): return _fail(ui.error)
+	notebook_icons = not ui.icons.is_empty() and not ui.field_program.is_empty() and ui.program_digest(ui.field_program)!=ui.ICON_PROGRAM_SHA256
+	if not ui.icons.is_empty():
+		if not large: return _fail("Use a streamed CIA build for party icons.")
+		if large.size!=audio.bytes: return _fail("Unexpected menu icon stream position.")
+		if not large.append(ui.icons.slice(16)): return _fail(large.error)
+		if not ui.portraits.is_empty() and not large.append(ui.portraits): return _fail(large.error)
+		_word(ui.Icons.MAGIC)
+		_word(ui.Icons.LENGTH+ui.portraits.size())
+		_word(species.size())
+		var bindings := PackedByteArray()
+		for key in species:
+			bindings.append(ui.Icons.number(key,species,data.get("pokedex",{})))
+		bindings.resize((bindings.size()+3)&~3)
+		buffer.put_data(bindings)
+		_account("Menu icon directory")
+	if not ui.compile(buffer): return _fail(ui.error)
 	field_program = ui.field_program
 	if not ui.edits.is_empty(): _account("UI artwork")
 	if object_format: _word(OBJECT_MAGIC)
@@ -1002,7 +1019,14 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 	stream.inline_data = not big
 	if not stream.begin(folder,maker,report): return _fail(stream.error)
 	if not _compile_world(stream): return false
-	if not field_program.is_empty():
+	if notebook_icons:
+		# The old embedded notebook program predates KMI1. Load the matching
+		# runtime from the installed SDK only, never from a project path.
+		elf = tools_dir.path_join("mte-notebook-icons.elf")
+		if not FileAccess.file_exists(elf):
+			return _fail("Install the icon-enabled notebook runtime in the CTR tools directory. See standalone/README.md.")
+		if report.is_valid(): report.call("Using the installed notebook runtime with menu icons")
+	elif not field_program.is_empty():
 		# Stage only in this temporary CIA directory. Never replace the SDK's ELF.
 		elf = folder.path_join("field.elf")
 		if not preload("ui_art.gd").approved_program(field_program) or not store._write(elf,field_program):

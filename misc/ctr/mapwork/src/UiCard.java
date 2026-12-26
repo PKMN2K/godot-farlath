@@ -22,7 +22,7 @@ import ctrmap.formats.garc.LZ11;
 final class UiCard {
 	private static final int[] ARCHIVES = {
 		0, 2, 4, 5, 9, 11, 12, 15, 16, 17, 18, 19, 24, 25, 26, 27, 28, 30, 33, 41, 42, 43, 44, 45, 46, 47, 48,
-		49, 50, 51, 52, 53, 54, 55, 56, 57, 61, 64, 65, 67, 68, 69, 70, 90, 93, 94, 95, 96, 97, 98, 103, 106,
+		49, 50, 51, 52, 53, 54, 55, 56, 57, 61, 64, 65, 67, 68, 69, 70, 90, 91, 93, 94, 95, 96, 97, 98, 103, 106,
 		107, 109, 110, 111, 112, 113, 114, 131, 134, 138, 140, 141, 142, 144, 147, 148, 149, 150, 153, 155,
 		157, 159, 161, 168, 171, 173, 177, 179, 187, 188, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208,
 		212, 213, 214, 215, 216, 217, 219, 224, 225, 226, 228, 231, 233, 234, 235, 236, 237, 238, 239, 240,
@@ -32,7 +32,19 @@ final class UiCard {
 	private final StringBuilder index = new StringBuilder();
 	private final Set<Integer> required = new HashSet<>();
 	private ZipOutputStream templates;
+	private MenuIcons icons;
 	private int count;
+
+	// Read-only test entry point. Produce exactly the archive that the full
+	// card writer would install, without writing to the source image.
+	static byte[] iconOverlay(MapCard card, Path path) throws IOException {
+		UiCard ui = new UiCard();
+		ui.readTheme(path);
+		check(ui.icons != null && ui.changes.isEmpty(), "Use a Rev 2 icons-only theme.");
+		ui.scan(card);
+		ui.icons.verify();
+		return card.archives.get("a/0/9/1").replacement;
+	}
 
 	static String run(MapCard card, Path path, boolean edit) throws IOException {
 		UiCard ui = new UiCard();
@@ -40,6 +52,8 @@ final class UiCard {
 		if (edit) {
 			ui.readTheme(path);
 			ui.scan(card);
+			if (ui.icons != null)
+				ui.icons.verify();
 			check(ui.changes.isEmpty() && ui.count > 0, "A requested UI slot was missing in this image.");
 			card.apply(null);
 			for (MapCard.Entry e : card.entries) {
@@ -71,6 +85,14 @@ final class UiCard {
 			for (Enumeration<? extends ZipEntry> it = z.entries(); it.hasMoreElements();) {
 				ZipEntry e = it.nextElement();
 				String name = e.getName();
+				if (name.equals(MenuIcons.ENTRY)) {
+					check(icons == null && e.getSize() == MenuIcons.SIZE && (total += e.getSize()) <= 64 << 20, "Invalid icon bank.");
+					try (InputStream in = z.getInputStream(e)) {
+						icons = new MenuIcons(in.readNBytes(MenuIcons.SIZE + 1));
+					}
+					required.add(91);
+					continue;
+				}
 				if (name.equals("MTE-UI-1.ctr"))
 					continue;
 				check(name.matches("or_[0-9]{1,3}_[0-9]{1,5}_[0-9]{1,2}_[0-9]{1,5}\\.0\\.png") &&
@@ -87,7 +109,7 @@ final class UiCard {
 	}
 	private void scan(MapCard card) throws IOException {
 		for (int id : ARCHIVES) {
-			if (templates == null && !required.contains(id))
+			if ((templates == null && !required.contains(id)) || (id == 91 && icons == null))
 				continue;
 			String path = "a/" + id / 100 + "/" + id / 10 % 10 + "/" + id % 10;
 			MapCard.Entry e = card.archives.get(path);
@@ -129,13 +151,19 @@ final class UiCard {
 				last = end;
 				String prefix = "or_" + id + "_" + i + "_" + sub + "_";
 				byte[] stored = Arrays.copyOfRange(original, base + start, base + start + len);
-				if (templates != null || changes.keySet().stream().anyMatch(k -> k.startsWith(prefix))) {
+				boolean icon = id == 91 && icons != null && sub == 0 && MenuIcons.species(i) != 0;
+				if (icon || templates != null || changes.keySet().stream().anyMatch(k -> k.startsWith(prefix))) {
 					int size = len >= 5 && stored[0] == 17 ? le(stored).getInt(0) >>> 8 : 0;
 					boolean compressed = size > 0 && size <= (16 << 20) && stored[4] == 0;
 					byte[] raw = compressed ? LZ11.decompress(stored) : stored;
 					check(raw != null && (!compressed || raw.length == size), "Invalid compressed subfile.");
 					int seen = count;
-					inspect(raw, prefix);
+					if (icon) {
+						icons.write(i, raw);
+						count++;
+					} else {
+						inspect(raw, prefix);
+					}
 					if (data != null && count != seen && compressed) {
 						stored = LZ11.compress(raw);
 						check(Arrays.equals(raw, LZ11.decompress(stored)), "Could not verify LZ11 data.");

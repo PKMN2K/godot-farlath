@@ -43,7 +43,7 @@ final class UiTexture {
 		stride = width;
 		check(stride * height * BITS[fmt] / 8 == length - 40, "Unknown UI image padding.");
 	}
-	private int morton(int x, int y) {
+	int morton(int x, int y) {
 		return (y & ~7) * stride + (x & ~7) * 8 + (x & 1) + (y & 1) * 2 +
 				(x & 2) * 2 + (y & 2) * 4 + (x & 4) * 4 + (y & 4) * 8;
 	}

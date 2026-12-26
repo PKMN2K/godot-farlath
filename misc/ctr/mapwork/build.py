@@ -325,6 +325,7 @@ EDITOR_FILES = {
     "mte/home_menu.gd",
     "mte/home_editor.gd",
     "mte/ui_slots.gd",
+    "mte/menu_icons.gd",
     "mte/ui_art.gd",
     "mte/ui_editor.gd",
     "mte/ui_preview.gd",

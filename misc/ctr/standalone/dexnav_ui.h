@@ -49,7 +49,8 @@ static void scanner_page(void) {
 		int y = 35 + 30 * i;
 		Pixel fg = selected ? NIGHT : WHITE;
 		panel(bottom, 8, y, 304, 27, selected ? MINT : INK);
-		label(bottom, 14, y + 10, sighted(id) ? species[id].name : "???", 1, fg, 18);
+		bool icon = sighted(id) && menu_icon(bottom, id, 11, y + 1, 24, at, selected);
+		label(bottom, icon ? 38 : 14, y + 10, sighted(id) ? species[id].name : "???", 1, fg, icon ? 14 : 18);
 		label(bottom, 129, y + 10, places[habitat(m, k)], 1, fg, 7);
 		snprintf(line, sizeof line, "Search Lv %d", search_level[id]);
 		label(bottom, 184, y + 10, line, 1, fg, 15);

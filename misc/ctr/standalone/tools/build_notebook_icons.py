@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Build the private field notebook in a temporary copy of the matching MTE-OR sources."""
+
+import argparse
+import hashlib
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+PATCH_SHA = "9b645ee93474218c6072cefe0d37dbc12a17facc1dac2bfa9c5dc314d303b262"
+
+
+def build(patch, tools):
+    source = Path(__file__).resolve().parents[2]
+    original = patch.read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(original).hexdigest() != PATCH_SHA:
+        raise ValueError("Expected the approved Runtime/field.patch from KC-Notebook-Layout.")
+    text = original.decode("utf-8")
+    # The layout predates the single-door transition. Preserve the two new
+    # calls as unchanged context in the private patch.
+    text = text.replace(
+        " \t\tfield();\n-\t\tnav();",
+        " \t\tif (door_busy()) {\n \t\t\tprepare_door();\n \t\t}\n \t\tfield();\n-\t\tnav();",
+    ).replace(
+        " \tend_scene(upper);\n \treturn 0;\n }",
+        " \tend_scene(upper);\n \tif (door_busy()) {\n \t\tpresent_door(upper, lower);\n \t}\n \treturn 0;\n }",
+    )
+    tools = tools.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="mte-book-") as tmp:
+        work = Path(tmp) / "misc/ctr"
+        for name in ("standalone", "dual_runtime"):
+            shutil.copytree(source / name, work / name, ignore=shutil.ignore_patterns("build", ".git", "__pycache__"))
+        subprocess.run(["git", "apply", "--recount", "--whitespace=nowarn", "-"], input=text.encode(), cwd=tmp, check=True)
+        for name in ("standalone", "dual_runtime"):
+            cache = source / name / "build"
+            if cache.is_dir():
+                shutil.copytree(cache, work / name / "build", ignore=shutil.ignore_patterns("*.elf", "play.o", "*.exe", ".git"))
+        subprocess.run(["make", "-C", str(work / "standalone"), "all"], check=True)
+        with tempfile.TemporaryDirectory(dir=tools) as staging:
+            elf = Path(staging) / "mte-notebook-icons.elf"
+            shutil.copyfile(work / "standalone/build/mte.elf", elf)
+            elf.replace(tools / elf.name)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("patch", type=Path)
+    parser.add_argument("tools", type=Path, help="Private MTE_CTR_HOME with the standard mte.elf")
+    args = parser.parse_args()
+    build(args.patch, args.tools)

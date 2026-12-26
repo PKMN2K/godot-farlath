@@ -387,7 +387,7 @@ func build(path: String, destination: String, plan: Dictionary, callback := Call
 	if not error.is_empty(): return false
 	var ui := preload("ui_art.gd").new()
 	if not ui.open_project(project_root,true): return _fail(ui.error)
-	var has_ui := not ui.edits.is_empty()
+	var has_ui := not ui.edits.is_empty() or not ui.icons.is_empty()
 	var has_project_edits := not project_root.is_empty() and (FileAccess.file_exists(project_root.path_join(Maps.DELTA)) or not Motion.files(project_root).is_empty())
 	if not project_root.is_empty() and FileAccess.file_exists(project_root.path_join(Maps.PENDING)):
 		return _fail(Maps.FINISH)

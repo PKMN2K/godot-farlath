@@ -1,6 +1,7 @@
 extends RefCounted
 ## A theme stores assigned PNGs and ink choices. Keep source-derived themes private.
 const Slots = preload("ui_slots.gd")
+const Icons = preload("menu_icons.gd")
 const FILE := "data/ui.mteui"
 const MAX := 64 * 1024 * 1024
 const MAX_PNG := 5 * 1024 * 1024
@@ -20,10 +21,13 @@ const PAGE_SIZE := Vector2i(960,960)
 # Only a reviewed project ARM build may extend the standalone layout table.
 # Its bytes are input to makerom. The editor never executes a theme program.
 const PROGRAM := "field.arm"
+const ICON_PROGRAM_SHA256 := "5add33bcc44f257aaba10ad719ed69d56f84e271de111255f9f587031b0e6e49"
 const PROGRAM_SHA256 := "9ab85623295f0a5082c312c97b479e6aa3905d31af5a00af41e5efa2616a5bdf"
 const PREVIOUS_PROGRAM_SHA256 := "3bc6690ae6a00fb6de176cedf429e5514ef539597597defdd56f5557f99a3c49"
 var field_program := PackedByteArray()
 var field_pages := PackedByteArray()
+var icons := PackedByteArray()
+var portraits := PackedByteArray()
 var edits := {}
 var error := ""
 var skipped := 0
@@ -152,10 +156,14 @@ static func _limits(path: String) -> bool:
 		if pos>end: return false
 	return pos==end
 
-static func approved_program(bytes: PackedByteArray) -> bool:
-	if bytes.is_empty() or bytes.size()>MAX_PNG: return false
+static func program_digest(bytes: PackedByteArray) -> String:
+	if bytes.is_empty() or bytes.size()>MAX_PNG: return ""
 	var digest := HashingContext.new()
-	return digest.start(HashingContext.HASH_SHA256)==OK and digest.update(bytes)==OK and digest.finish().hex_encode() in [PROGRAM_SHA256, PREVIOUS_PROGRAM_SHA256]
+	if digest.start(HashingContext.HASH_SHA256)!=OK or digest.update(bytes)!=OK: return ""
+	return digest.finish().hex_encode()
+
+static func approved_program(bytes: PackedByteArray) -> bool:
+	return program_digest(bytes) in [ICON_PROGRAM_SHA256, PROGRAM_SHA256, PREVIOUS_PROGRAM_SHA256]
 
 func read_theme(path: String, importing := false) -> bool:
 	error = ""
@@ -170,6 +178,8 @@ func read_theme(path: String, importing := false) -> bool:
 		return _fail("Wrong theme format or project target.")
 	var seen := {}
 	var draft := {}
+	var bank := PackedByteArray()
+	var poses := PackedByteArray()
 	var pages := PackedByteArray()
 	var arm := PackedByteArray()
 	var pixels := 0
@@ -177,6 +187,20 @@ func read_theme(path: String, importing := false) -> bool:
 	for name in names:
 		if name==marker and not seen.has(marker):
 			seen[marker] = true
+			continue
+		if name==Icons.PORTRAIT_ENTRY and not source and not seen.has(name):
+			seen[name] = true
+			poses = z.read_file(name,true)
+			if poses.size()!=Icons.PORTRAIT_BYTES:
+				z.close()
+				return _fail("Invalid party portrait bank.")
+			continue
+		if name==Icons.ENTRY and not seen.has(name):
+			seen[name] = true
+			bank = z.read_file(name,true)
+			if not Icons.valid(bank):
+				z.close()
+				return _fail("Invalid menu icon bank.")
 			continue
 		if name==PROGRAM and not source and not seen.has(name):
 			seen[name] = true
@@ -220,11 +244,15 @@ func read_theme(path: String, importing := false) -> bool:
 		if source and not card: ink=source_ink(slots[key].id)
 		draft[key] = {"png":bytes,"ink":ink}
 	z.close()
-	if draft.is_empty(): return _fail("This theme contains no compatible slots.")
+	if not poses.is_empty() and bank.is_empty(): return _fail("Menu portraits require an icon bank.")
+	if draft.is_empty() and bank.is_empty(): return _fail("This theme contains no compatible slots.")
 	if pages.is_empty()!=arm.is_empty(): return _fail("The field page extension is incomplete.")
 	if not card and (not importing or not pages.is_empty()):
 		field_pages = pages
 		field_program = arm
+	if not importing or not bank.is_empty():
+		icons = bank
+		portraits = PackedByteArray() if card else poses
 	if importing: edits.merge(draft,true)
 	else: edits = draft
 	return true
@@ -232,6 +260,8 @@ func read_theme(path: String, importing := false) -> bool:
 func open_project(root: String, ctr: bool) -> bool:
 	card = ctr
 	edits.clear()
+	icons = PackedByteArray()
+	portraits = PackedByteArray()
 	field_program = PackedByteArray()
 	field_pages = PackedByteArray()
 	if root.is_empty(): return true
@@ -248,13 +278,15 @@ static func add_file(z: ZIPPacker, name: String, data: PackedByteArray) -> bool:
 func write_theme(path: String, project := false) -> bool:
 	error = ""
 	if not project and FileAccess.file_exists(path): return _fail("Choose a new filename.")
-	if edits.is_empty():
+	if edits.is_empty() and icons.is_empty():
 		if not project: return _fail("Assign some artwork before exporting a theme.")
 		return not FileAccess.file_exists(path) or DirAccess.remove_absolute(path)==OK or _fail("Cannot clear the project theme.")
 	var tmp := path+".tmp-"+Crypto.new().generate_random_bytes(8).hex_encode()
 	var z := ZIPPacker.new()
 	if z.open(tmp)!=OK: return _fail("Cannot create the theme file.")
 	var ok := add_file(z,_marker(card),"UI1".to_ascii_buffer())
+	if ok and not icons.is_empty(): ok = Icons.valid(icons) and add_file(z,Icons.ENTRY,icons)
+	if ok and not card and not portraits.is_empty(): ok = add_file(z,Icons.PORTRAIT_ENTRY,portraits)
 	if ok and not card and not field_pages.is_empty():
 		ok = add_file(z,FIELD_PAGES,field_pages) and add_file(z,PROGRAM,field_program)
 	for key in edits:
@@ -265,7 +297,7 @@ func write_theme(path: String, project := false) -> bool:
 	var verify = get_script().new()
 	verify.card = card
 	verify.slots = slots
-	if not ok or not verify.read_theme(tmp) or verify.edits!=edits or verify.field_pages!=field_pages or verify.field_program!=field_program or (not project and FileAccess.file_exists(path)):
+	if not ok or not verify.read_theme(tmp) or verify.icons!=icons or verify.portraits!=portraits or verify.edits!=edits or verify.field_pages!=field_pages or verify.field_program!=field_program or (not project and FileAccess.file_exists(path)):
 		DirAccess.remove_absolute(tmp)
 		return _fail("Could not verify the saved theme. "+verify.error)
 	var previous := tmp+".previous"

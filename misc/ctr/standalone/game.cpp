@@ -390,6 +390,7 @@ static int terrain_here(void) {
 #include "ability_data.h"
 #include "evolution_data.h"
 #include "field_data.h"
+#include "menu_icons.h"
 #include "trainer_data.h"
 static bool advanced;
 enum { AI_BASIC = 1,
@@ -486,6 +487,28 @@ static int load_world(void) {
 		}
 		format = word();
 	}
+	MenuIcons::clear();
+	uint64_t partner_start = sound_size;
+	if (format == MenuIcons::BANK_MAGIC) {
+		unsigned length = word();
+		MenuIcons::portraits = length == MenuIcons::LENGTH + MenuIcons::COUNT * MenuIcons::STILL;
+		if (!paged_world || (!MenuIcons::portraits && length != MenuIcons::LENGTH) || partner_start > stream_size || length > stream_size - partner_start) {
+			return 0;
+		}
+		MenuIcons::base = partner_start;
+		partner_start += length;
+		MenuIcons::entries = bounded(1, MAX_SPECIES);
+		MenuIcons::numbers = static_cast<const uint8_t *>(take((MenuIcons::entries + 3) & ~3));
+		if (failures || !MenuIcons::numbers) {
+			return 0;
+		}
+		for (int i = 0; i < MenuIcons::entries; i++) {
+			if (MenuIcons::numbers[i] > MenuIcons::COUNT) {
+				return 0;
+			}
+		}
+		format = word();
+	}
 	memset(ui_pixels, 0, sizeof ui_pixels);
 	memset(ui_ink, 0, sizeof ui_ink);
 	if (format == 0x3149554d) {
@@ -573,7 +596,7 @@ static int load_world(void) {
 		a->faces = static_cast<const Face *>(take(a->count * sizeof(Face)));
 	}
 	last_art = art_count;
-	if (large_build && !read_partners()) {
+	if (large_build && !read_partners(partner_start)) {
 		return 0;
 	}
 	object_count = object_format ? bounded(0, MAX_OBJECTS) : 0;
@@ -711,6 +734,9 @@ static int load_world(void) {
 		}
 	}
 	num_species = bounded(1, MAX_SPECIES);
+	if (MenuIcons::numbers && MenuIcons::entries != num_species) {
+		return 0;
+	}
 	for (int i = 0; i < num_species; i++) {
 		forms[i] = { i, 0, i, 0, 1, 1, "" };
 		if (permanent_forms) {
@@ -1171,6 +1197,14 @@ static void model(Pixel *dst, int id, int x, int y, int scale, int dir, bool shi
 	}
 }
 static void creature(Pixel *dst, int id, int x, int y, int size, bool shiny = false) {
+	// Static menu portraits should never show an unposed skinned mesh.
+	// Keep the existing renderer for shiny partners and unassigned species.
+	const uint8_t *still = shiny ? nullptr : MenuIcons::portrait(MenuIcons::number(id));
+	if (still) {
+		const int side = min2(size, MenuIcons::PORTRAIT);
+		ui_blit(dst, still, MenuIcons::PORTRAIT, MenuIcons::PORTRAIT, x - side / 2, y - side, side, side, false);
+		return;
+	}
 	if (species[id].art) {
 		model(dst, species[id].art, x, y, size, -1, shiny);
 		return;
@@ -1221,6 +1255,16 @@ static int speaker_event = -1, opponent_actor, arrival_samples;
 static uint64_t motion_clock, speaker_start, arrival_start;
 static bool running;
 static uint32_t clock_ms;
+static uint32_t menu_present;
+static bool menu_icon(Pixel *dst, int id, int x, int y, int side, int row, bool selected) {
+	int dex = MenuIcons::number(id);
+	if (!dex) {
+		return false;
+	}
+	unsigned phase = selected ? MenuIcons::cursor.sample(mode, row, id, menu_present, clock_ms) : 0;
+	const uint8_t *src = MenuIcons::cell(dex, phase);
+	return src && ui_blit(dst, src, MenuIcons::SIDE, MenuIcons::SIDE, x, y, side, side, false);
+}
 static uint32_t prior, rng = 1453;
 static char note[2048], heading[128], feedback[100];
 static int page, guide_page, guide_pages;
@@ -2266,9 +2310,12 @@ static void field_menu_page(void) {
 		center(bottom, 237, 140, "A Confirm", 1, NIGHT, 18);
 		return;
 	}
+	if (mode == PARTY_ACTIONS) {
+		menu_icon(bottom, roster.team[choice].id, 8, 2, 30, choice, true);
+	}
 	center(bottom, 160, 12, mode == PARTY_ACTIONS ? species[roster.team[choice].id].name : mode == FIELD_MENU ? "Menu"
 																											  : "Registered items",
-			2, MINT, 22);
+			2, MINT, mode == PARTY_ACTIONS && MenuIcons::number(roster.team[choice].id) ? 20 : 22);
 	int n = menu_length();
 	for (int i = 0; i < n; i++) {
 		int y = 34 + i * 28;
@@ -2546,12 +2593,29 @@ static void inventory(void) {
 		}
 		const Partner *p = roster.team + choice;
 		const Species *mon = species + p->id;
+		bool party_strip = false;
+		for (int i = 0; i < team_size(); i++) {
+			party_strip |= MenuIcons::number(roster.team[i].id) != 0;
+		}
 		if (ui_put(top, UI_PARTY_TOP, 0, 0)) {
 			showHud = true;
-			creature(top, p->id, 200, 141, 118, p->training.shiny);
+			creature(top, p->id, 200, party_strip ? 166 : 141, 118, p->training.shiny);
 			panel(top, 32, 190, 336, 34, NIGHT);
 			snprintf(s, sizeof s, "%.18s   Lv %d", mon->name, p->level);
 			center(top, 200, 200, s, 2, WHITE, 27);
+		}
+		if (party_strip) {
+			showHud = true;
+			for (int i = 0; i < team_size(); i++) {
+				int id = roster.team[i].id;
+				if (!MenuIcons::number(id)) {
+					continue;
+				}
+				int left = 200 - 20 * team_size() + 40 * i;
+				rect(top, left + 2, 9, 36, 36, i == choice ? RGB(0xd34a3a) : RGB(0x91b9ca));
+				rect(top, left + 4, 11, 32, 32, i == choice ? RGB(0xffe9ae) : RGB(0xfffcf2));
+				menu_icon(top, id, left + 5, 12, 30, i, i == choice);
+			}
 		}
 		if (ui_put(bottom, UI_PARTY_BG, 0, 0)) {
 			panel(bottom, 7, 3, 306, 48, NIGHT);
@@ -2637,7 +2701,8 @@ static void inventory(void) {
 			ui_put(bottom, UI_HAND, 1, y - 4);
 		}
 		Pixel fg = i == choice ? NIGHT : WHITE;
-		label(bottom, 24, y + 7, s, 1, mode == BAG ? ui_text(row, fg) : fg, 45);
+		bool has_icon = mode == BOX && menu_icon(bottom, roster.team[i].id, 33, y, 22, i, choice == i);
+		label(bottom, has_icon ? 60 : 24, y + 7, s, 1, mode == BAG ? ui_text(row, fg) : fg, has_icon ? 40 : 45);
 	}
 	if (mode == BAG) {
 		int held = journey.partners[0].held;
@@ -2744,6 +2809,8 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		}
 		last_present = present;
 	}
+	// Held 40 FPS refreshes must not count as leaving the selected row.
+	menu_present++;
 	begin_scene();
 	if (stream_error) {
 		C3D_FrameEnd(0);

@@ -154,7 +154,8 @@ static void dex_page(int id, bool caught) {
 			panel(bottom, 12, 145, 296, 41, NIGHT);
 		}
 	}
-	label(bottom, 108, 45, s->name, 2, WHITE, 16);
+	bool dex_icon = identified && menu_icon(bottom, id, 272, 38, 30, id, true);
+	label(bottom, 108, 45, s->name, 2, WHITE, dex_icon ? 13 : 16);
 	if (regional) {
 		snprintf(line, sizeof line, "%s form", forms[id].origin);
 		label(bottom, 108, 69, line, 1, MINT, 32);
@@ -242,7 +243,8 @@ static void field_pages(void) {
 		char line[56];
 		snprintf(line, sizeof line, "%.17s   %d / %d HP  %s", species[p->id].name, p->hp, ceiling_hp(p), conditions[p->condition]);
 		panel(bottom, 12, 42 + i * 27, 296, 24, choice == i ? MINT : INK);
-		label(bottom, 20, 50 + i * 27, line, 1, choice == i ? NIGHT : WHITE, 45);
+		bool icon = menu_icon(bottom, p->id, 16, 43 + i * 27, 22, i, choice == i);
+		label(bottom, icon ? 43 : 20, 50 + i * 27, line, 1, choice == i ? NIGHT : WHITE, icon ? 41 : 45);
 	}
 	center(bottom, 160, 219, "Up / Down   A Use   B Back", 1, CYAN, 46);
 }
@@ -486,9 +488,11 @@ static void battle(void) {
 			center(bottom, x + 75, y + 16, i ? "Switch" : "Stay in", 2, fg, 12);
 		} else {
 			Partner *p = roster.team + i;
-			center(bottom, x + (themed ? 85 : 75), y + (themed ? 10 : 8), species[p->id].name, 1, fg, themed ? 18 : 23);
-			snprintf(s, sizeof s, themed ? "L%d %d/%d %.4s" : "Lv%d  %d/%d HP  %s", p->level, p->hp, ceiling_hp(p), conditions[p->condition]);
-			center(bottom, x + (themed ? 85 : 75), y + (themed ? 28 : 26), s, 1, fg, themed ? 19 : 23);
+			bool icon = menu_icon(bottom, p->id, x + 11, y + 6, 30, i, i == option);
+			int mid = icon ? 94 : (themed ? 85 : 75);
+			center(bottom, x + mid, y + (themed ? 10 : 8), species[p->id].name, 1, fg, icon ? 16 : (themed ? 18 : 23));
+			snprintf(s, sizeof s, (themed || icon) ? "L%d %d/%d %.4s" : "Lv%d  %d/%d HP  %s", p->level, p->hp, ceiling_hp(p), conditions[p->condition]);
+			center(bottom, x + mid, y + (themed ? 28 : 26), s, 1, fg, icon ? 17 : (themed ? 19 : 23));
 		}
 	}
 	if (menu == MOVES) {

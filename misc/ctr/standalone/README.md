@@ -33,6 +33,36 @@ For a private comparison, save each rate in **Game Settings → General** and ru
 
 Each map cell still uses four bytes. The first byte selects the artwork. IDs 1–6 are the original ground types and IDs 7–11 remain details. Additional ground meshes use material tags 6–11 to record their underlying type in the order lawn, path, sand, stone, water and bridge. The loader records that type separately for movement, shoreline checks, battle rules and minimap colors. The compiler includes only painted variants and tracks their resident textures per map. See [Paint a terrain library](../fieldkit/mte/README.md#paint-a-terrain-library).
 
+### Kanto party icons
+
+The protected project pack is `CustomAssets/GFX/UI/Party/Kanto/KC-Notebook-151.zip`. Extract it privately. In **UI Artwork**, choose **Import theme…**, select the matching file, then choose **Save artwork**. This merges the notebook and icon assignments into the project's `data/ui.mteui`. Existing projects stay unchanged until import.
+
+| Project | File in the pack | Rendering |
+| --- | --- | --- |
+| New from 3DS, Omega Ruby Rev 2 | `MTE/KC-Notebook-151-Rev2.mteui` | The game controls selection motion. Its indexed 40 × 30 icon slots store one pose. |
+| Standalone, standard and large CIA | `MTE/KC-Notebook-151-Standalone.mteui` | A 30 × 30 icon loops through eight frames at 100 ms each while selected. Other rows show frame zero. |
+
+To keep a different UI, use **Party icons…** and choose the extracted `Party30` folder. The importer expects one numbered 120 × 60 transparent PNG sheet for each ID from 001 through 151. Standalone can also read the matching `Rest256` folder beside it for larger static portraits. Assign National Pokédex numbers in the project. Where a number is absent, the importer can match standard species names. Regional forms retain their own artwork. A shiny partner keeps its original large portrait.
+
+The included standalone theme carries the reviewed ARM notebook component. To combine an older field notebook theme with a new bank, install the icon-aware notebook runtime separately. From a source checkout with a working 3DS toolchain and a private CTR tools folder, run the following command using the extracted `Runtime/field.patch` from `KC-Notebook-Layout.zip`.
+
+```sh
+python3 misc/ctr/standalone/tools/build_notebook_icons.py /private/Runtime/field.patch "$MTE_CTR_HOME"
+```
+
+The helper checks the patch digest, builds in a temporary directory and installs `mte-notebook-icons.elf` beside the stock runtime. The editor accepts only known embedded components. Keep the extracted artwork and notebook runtime private.
+
+To create an icons-only theme, run the command for the desired target with a new output filename.
+
+```sh
+godot --headless --path misc/ctr/fieldkit --script res://mte/ctr_cli.gd -- menu-icons /private/Party30 /private/standalone.mteui
+godot --headless --path misc/ctr/fieldkit --script res://mte/ctr_cli.gd -- menu-icons-rev2 /private/Party30 /private/rev2.mteui
+```
+
+The standalone builder writes a small species directory and streams the bank after audio in either CIA mode. The runtime caches six sheets and one optional resting portrait. Rev 2 converts the first frame to RGB5A1 with indexed transparency in `a/0/9/1`. The lookup preserves alternate members and updates 158 regular entries across 151 species. Keep the original game and modified images out of Git.
+
+Run `bash misc/ctr/mapwork/check_editor.sh` for archive, mapping, cache and timing tests. For a private Rev 2 overlay check, compile `mapwork/tests/MenuIconCheck.java` against the rebuilt MapWorkshop JAR and its dependencies. Run `ctrmap.setup.MenuIconCheck` with the original card, an icons-only Rev 2 theme and a new private mod directory. Compare the party list and action panel with the full card build. On both CIA modes use the private checks below and confirm that moving between duplicate species resets the loop, that unseen DexNav entries stay hidden and that party names and HP fit at native resolution.
+
 ### Private UI gameplay checks
 
 Standalone gameplay tests use actual Omega Ruby Rev 2 field materials and props by default. This applies to the field, trainer introductions and battle stages. An ordinary project build and a new empty project keep the author’s settings.

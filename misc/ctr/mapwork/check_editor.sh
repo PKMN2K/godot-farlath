@@ -72,6 +72,8 @@ function editor_check() {
 # Check button boundaries without running a game or distributing test art.
 cc -std=c11 standalone/tests/ui_controls.c -o "$work/ui_controls"
 "$work/ui_controls"
+c++ -std=c++17 -Wall -Wextra -Werror standalone/tests/menu_icons_test.cpp -o "$work/menu_icons"
+"$work/menu_icons"
 c++ -std=c++17 -Wall -Wextra -Werror standalone/tests/battler_packet_test.cpp -o "$work/battler_packet"
 "$work/battler_packet"
 c++ -std=c++17 -Wall -Wextra -Werror standalone/tests/regional_forms_test.cpp -o "$work/forms"

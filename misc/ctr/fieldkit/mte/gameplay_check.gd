@@ -78,7 +78,7 @@ func run(args: PackedStringArray) -> String:
 			return "Replace the example with your own art for "+key
 	if not art.write_theme(Context.root.path_join(Art.FILE),true): return art.error
 	var saved:=Art.new()
-	if not saved.open_project(Context.root,false) or saved.edits!=art.edits: return "Saved UI differs from the draft."
+	if not saved.open_project(Context.root,false) or saved.edits!=art.edits or saved.icons!=art.icons or saved.portraits!=art.portraits: return "Saved UI differs from the draft."
 	print("Verified ",saved.edits.size()," UI images, including ",prior.size()," prior assignments.")
 	for large in [false,true]:
 		var build:=Builder.new()
