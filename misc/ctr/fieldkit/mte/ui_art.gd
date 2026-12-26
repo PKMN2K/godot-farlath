@@ -20,7 +20,8 @@ const PAGE_SIZE := Vector2i(960,960)
 # Only a reviewed project ARM build may extend the standalone layout table.
 # Its bytes are input to makerom. The editor never executes a theme program.
 const PROGRAM := "field.arm"
-const PROGRAM_SHA256 := "3bc6690ae6a00fb6de176cedf429e5514ef539597597defdd56f5557f99a3c49"
+const PROGRAM_SHA256 := "9ab85623295f0a5082c312c97b479e6aa3905d31af5a00af41e5efa2616a5bdf"
+const PREVIOUS_PROGRAM_SHA256 := "3bc6690ae6a00fb6de176cedf429e5514ef539597597defdd56f5557f99a3c49"
 var field_program := PackedByteArray()
 var field_pages := PackedByteArray()
 var edits := {}
@@ -154,7 +155,7 @@ static func _limits(path: String) -> bool:
 static func approved_program(bytes: PackedByteArray) -> bool:
 	if bytes.is_empty() or bytes.size()>MAX_PNG: return false
 	var digest := HashingContext.new()
-	return digest.start(HashingContext.HASH_SHA256)==OK and digest.update(bytes)==OK and digest.finish().hex_encode()==PROGRAM_SHA256
+	return digest.start(HashingContext.HASH_SHA256)==OK and digest.update(bytes)==OK and digest.finish().hex_encode() in [PROGRAM_SHA256, PREVIOUS_PROGRAM_SHA256]
 
 func read_theme(path: String, importing := false) -> bool:
 	error = ""
