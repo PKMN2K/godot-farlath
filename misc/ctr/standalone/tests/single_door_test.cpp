@@ -1,38 +1,93 @@
-// SPDX-License-Identifier: MIT
+/**************************************************************************/
+/*  single_door_test.cpp                                                  */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#include "../door_mesh.h"
 #include <cassert>
 #include <cmath>
 #include <cstdint>
-#include "../door_mesh.h"
 
 // Host fixture for the same motion clock and page swap used on the 3DS.
 using Pixel = uint16_t;
-enum { KEY_DUP=1, KEY_DRIGHT=2, KEY_DDOWN=4, KEY_DLEFT=8, INDOORS=1,
-	SINGLE_DOOR=8192, NORTH_MAT=16384, SYSCLOCK_ARM11=100 };
-struct circlePosition { int dx, dy; };
-struct Event { int x, y, range, ref, dx, dy; };
-struct Map { int flags, n; Event *events; };
-static Event outside{3,5,SINGLE_DOOR,1,7,8}, inside{7,9,SINGLE_DOOR,0,3,6};
-static Map maps[] = {{0,1,&outside},{INDOORS,1,&inside}};
-static struct { int map, x, y; } game;
+enum { KEY_DUP = 1,
+	KEY_DRIGHT = 2,
+	KEY_DDOWN = 4,
+	KEY_DLEFT = 8,
+	INDOORS = 1,
+	SINGLE_DOOR = 8192,
+	NORTH_MAT = 16384,
+	SYSCLOCK_ARM11 = 100 };
+struct circlePosition {
+	int dx, dy;
+};
+struct Event {
+	int x, y, range, ref, dx, dy;
+};
+struct Map {
+	int flags, n;
+	Event *events;
+};
+static Event outside{ 3, 5, SINGLE_DOOR, 1, 7, 8 }, inside{ 7, 9, SINGLE_DOOR, 0, 3, 6 };
+static Map maps[] = { { 0, 1, &outside }, { INDOORS, 1, &inside } };
+static struct {
+	int map, x, y;
+} game;
 static struct {
 	int turn, align, trick;
-	float x,z,speed,lean,heading,course,cycle;
-	bool moving,sneaking;
+	float x, z, speed, lean, heading, course, cycle;
+	bool moving, sneaking;
 	uint64_t stamp;
 } walk;
 static float orbit;
 static uint64_t motion_clock;
 static bool stream_error, running, allow = true;
 static int face, step, sounds, calls, transfers;
-static Pixel top[400*240], bottom[320*240];
-static bool warp_at(const Event *e, int x, int y) { return x == e->x && y == e->y; }
-static bool lua_event(int) { ++calls; return allow; }
-static void event_audio(int) { ++sounds; }
+static Pixel top[400 * 240], bottom[320 * 240];
+static bool warp_at(const Event *e, int x, int y) {
+	return x == e->x && y == e->y;
+}
+static bool lua_event(int) {
+	++calls;
+	return allow;
+}
+static void event_audio(int) {
+	++sounds;
+}
 static void follow_player() {}
-static int min2(int a, int b) { return a < b ? a : b; }
+static int min2(int a, int b) {
+	return a < b ? a : b;
+}
 static void enter_map(int id, int x, int y, bool first) {
 	assert(!first && !top[0] && !bottom[0]);
-	if (!stream_error) game = {id,x,y};
+	if (!stream_error) {
+		game = { id, x, y };
+	}
 	++transfers;
 }
 #include "../single_door.h"
@@ -40,18 +95,20 @@ static void enter_map(int id, int x, int y, bool first) {
 static void frame(int ticks) {
 	motion_clock += ticks * SYSCLOCK_ARM11;
 	advance_door();
-	if (!door_busy()) return;
-	door_pose(.25f,.52f);
+	if (!door_busy()) {
+		return;
+	}
+	door_pose(.25f, .52f);
 	top[0] = bottom[0] = 0xffff;
-	present_door(top,bottom);
+	present_door(top, bottom);
 	assert(top[0] == bottom[0]);
 }
 
 static void cross(int key, int target, int x, int y) {
 	int count = transfers;
-	assert(!door_input(KEY_DRIGHT,{}));
-	assert(!door_input(0,{0,0}));
-	assert(door_input(key,{}));
+	assert(!door_input(KEY_DRIGHT, {}));
+	assert(!door_input(0, { 0, 0 }));
+	assert(door_input(key, {}));
 	assert(door_busy());
 	frame(11);
 	assert(top[0] == 0xffff && door_pass.swing == (target ? 1 : 0));
@@ -60,60 +117,66 @@ static void cross(int key, int target, int x, int y) {
 	frame(4);
 	assert(!top[0] && transfers == count && game.map != target);
 	frame(1);
-	assert(!top[0] && transfers == count+1 && game.map == target);
+	assert(!top[0] && transfers == count + 1 && game.map == target);
 	frame(9);
 	assert(top[0] == 0xffff && door_busy());
 	frame(13);
 	assert(!door_busy() && !door_pass.swing && !walk.moving);
 	assert(face == (target ? 2 : 0));
 	assert(game.x == x && walk.x == x && game.y == y && walk.z == y);
-	assert(door_input(key,{}) && !door_busy());
-	assert(!door_input(0,{}) && !door_pass.latch);
+	assert(door_input(key, {}) && !door_busy());
+	assert(!door_input(0, {}) && !door_pass.latch);
 }
 
 static void geometry() {
-	struct Vertex { struct { float x,y,z; } p; };
-	Vertex v[24] = {};
-	auto quad = [&](int i,float x,float z,float x2,float z2) {
-		v[i] = v[i+3] = {{x,0,z}};
-		v[i+1] = {{x,2,z}};
-		v[i+2] = v[i+4] = {{x2,2,z2}};
-		v[i+5] = {{x2,0,z2}};
+	struct Vertex {
+		struct {
+			float x, y, z;
+		} p;
 	};
-	quad(0,-.7f,-.3f,.7f,-.3f);
-	quad(6,-.7f,0,-.7f,.1f);
-	quad(12,-.7f,.1f,.7f,.1f);
-	quad(18,.7f,0,.7f,.1f);
+	Vertex v[24] = {};
+	auto quad = [&](int i, float x, float z, float x2, float z2) {
+		v[i] = v[i + 3] = { { x, 0, z } };
+		v[i + 1] = { { x, 2, z } };
+		v[i + 2] = v[i + 4] = { { x2, 2, z2 } };
+		v[i + 5] = { { x2, 0, z2 } };
+	};
+	quad(0, -.7f, -.3f, .7f, -.3f);
+	quad(6, -.7f, 0, -.7f, .1f);
+	quad(12, -.7f, .1f, .7f, .1f);
+	quad(18, .7f, 0, .7f, .1f);
 	DoorMesh m{};
-	assert(m.find(v,24,1,0,-1));
-	assert(m.first==6 && m.end==24 && m.back==0 && m.after==6);
-	assert(m.center==0 && m.right==.7f && m.depth==1);
-	assert(!m.find(v+6,18,1,0,-1)); // no backing
-	assert(!m.find(v,24,1,3,-1)); // other placement
+	assert(m.find(v, 24, 1, 0, -1));
+	assert(m.first == 6 && m.end == 24 && m.back == 0 && m.after == 6);
+	assert(m.center == 0 && m.right == .7f && m.depth == 1);
+	assert(!m.find(v + 6, 18, 1, 0, -1)); // no backing
+	assert(!m.find(v, 24, 1, 3, -1)); // other placement
 }
 
 int main() {
 	geometry();
-	game = {0,3,5};
-	walk.x = 3; walk.z = 5;
-	assert(!door_input(KEY_DDOWN,{}));
+	game = { 0, 3, 5 };
+	walk.x = 3;
+	walk.z = 5;
+	assert(!door_input(KEY_DDOWN, {}));
 	allow = false;
-	assert(door_input(0,{0,156}) && !door_busy() && !sounds);
-	assert(door_input(KEY_DUP,{}) && calls==1);
-	assert(!door_input(0,{}));
+	assert(door_input(0, { 0, 156 }) && !door_busy() && !sounds);
+	assert(door_input(KEY_DUP, {}) && calls == 1);
+	assert(!door_input(0, {}));
 	allow = true;
-	cross(KEY_DUP,1,7,8);
+	cross(KEY_DUP, 1, 7, 8);
 	walk.z = game.y = 9;
-	assert(!door_input(KEY_DUP,{}));
-	cross(KEY_DDOWN,0,3,6);
-	assert(calls==3 && sounds==2 && transfers==2);
+	assert(!door_input(KEY_DUP, {}));
+	cross(KEY_DDOWN, 0, 3, 6);
+	assert(calls == 3 && sounds == 2 && transfers == 2);
 	inside.range |= NORTH_MAT;
-	game = {1,7,9};
-	walk.x = 7; walk.z = 9;
-	assert(!door_input(KEY_DDOWN,{}));
-	assert(door_input(KEY_DUP,{}));
+	game = { 1, 7, 9 };
+	walk.x = 7;
+	walk.z = 9;
+	assert(!door_input(KEY_DDOWN, {}));
+	assert(door_input(KEY_DUP, {}));
 	frame(22);
 	stream_error = true;
 	frame(1);
-	assert(!door_busy() && game.map==1);
+	assert(!door_busy() && game.map == 1);
 }

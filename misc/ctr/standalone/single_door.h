@@ -1,10 +1,42 @@
-// SPDX-License-Identifier: MIT
+/**************************************************************************/
+/*  single_door.h                                                         */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#ifndef SINGLE_DOOR_H
+#define SINGLE_DOOR_H
 // Included after enter_map. Keep only values across a paged map load.
-#ifndef MTE_SINGLE_DOOR_H
-#define MTE_SINGLE_DOOR_H
 
 struct DoorPassage {
-	enum Phase { IDLE, LEAVE, BLACK, ARRIVE };
+	enum Phase { IDLE,
+		LEAVE,
+		BLACK,
+		ARRIVE };
 	static constexpr int DURATION = 22, FADE = 9;
 	Phase phase;
 	int tick, target, dx, dy, street_x, street_z, facing;
@@ -21,8 +53,12 @@ struct DoorPassage {
 		return phase == LEAVE ? t : 1 - t;
 	}
 	int gain() const {
-		if (phase == IDLE) return 32;
-		if (phase == BLACK) return 0;
+		if (phase == IDLE) {
+			return 32;
+		}
+		if (phase == BLACK) {
+			return 0;
+		}
 		int light = phase == LEAVE ? DURATION - tick : tick;
 		return light >= FADE ? 32 : (32 * light + FADE / 2) / FADE;
 	}
@@ -70,12 +106,12 @@ static void begin_door(int j) {
 // restoring a save or closing a menu on the tile. Use the field camera axes.
 static bool door_input(uint32_t held, circlePosition pad) {
 	float x = pad.dx, z = -pad.dy;
-	if (x*x + z*z < 156.f*156.f*.28f*.28f) {
+	if (x * x + z * z < 156.f * 156.f * .28f * .28f) {
 		x = !!(held & KEY_DRIGHT) - !!(held & KEY_DLEFT);
 		z = !!(held & KEY_DDOWN) - !!(held & KEY_DUP);
 	}
 	float c = cosf(orbit), s = sinf(orbit);
-	float u = x*c + z*s, v = z*c - x*s;
+	float u = x * c + z * s, v = z * c - x * s;
 	int dir = fabsf(v) > fabsf(u) ? (v > 0 ? 0 : 2) : -1;
 	if (door_pass.latch) {
 		if (dir == door_pass.facing) {
@@ -84,7 +120,9 @@ static bool door_input(uint32_t held, circlePosition pad) {
 		}
 		door_pass.latch = false;
 	}
-	if (dir < 0 || step || walk.trick) return false;
+	if (dir < 0 || step || walk.trick) {
+		return false;
+	}
 	const Map &m = maps[game.map];
 	for (int j = 0; j < m.n; j++) {
 		const Event &e = m.events[j];
@@ -127,7 +165,7 @@ static void door_pose(float offset, float depth) {
 		z += (d.legacy ? -1 : 1) * (leave ? .60f : 1.60f) * v;
 	}
 	if (leave) {
-		float settle = 1 - DoorPassage::ease((1-v) * 2.5f);
+		float settle = 1 - DoorPassage::ease((1 - v) * 2.5f);
 		x += (d.start_x - game.x) * settle;
 		z += (d.start_z - game.y) * settle;
 	}
@@ -142,7 +180,9 @@ static void door_pose(float offset, float depth) {
 }
 
 static void fade_door(Pixel *lcd, int n, unsigned gain) {
-	if (gain >= 32) return;
+	if (gain >= 32) {
+		return;
+	}
 	for (int i = 0; i < n; i++) {
 		unsigned p = lcd[i];
 		lcd[i] = ((((p & 0xf81f) * gain) >> 5) & 0xf81f) | ((((p & 0x7e0) * gain) >> 5) & 0x7e0);
@@ -150,9 +190,11 @@ static void fade_door(Pixel *lcd, int n, unsigned gain) {
 }
 static void present_door(Pixel *upper, Pixel *lower) {
 	auto &d = door_pass;
-	fade_door(upper, 400*240, d.gain());
-	fade_door(lower, 320*240, d.gain());
-	if (d.tick != DoorPassage::DURATION) return;
+	fade_door(upper, 400 * 240, d.gain());
+	fade_door(lower, 320 * 240, d.gain());
+	if (d.tick != DoorPassage::DURATION) {
+		return;
+	}
 	if (d.phase == DoorPassage::LEAVE) {
 		d.phase = DoorPassage::BLACK;
 	} else {
@@ -166,4 +208,5 @@ static void present_door(Pixel *upper, Pixel *lower) {
 		walk.stamp = motion_clock;
 	}
 }
-#endif
+
+#endif // SINGLE_DOOR_H

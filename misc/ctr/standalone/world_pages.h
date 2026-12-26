@@ -180,8 +180,12 @@ static bool read_page(Map *m, bool modern) {
 		v->sx = bounded(-1, v->kind == WARP ? 65535 : 1);
 		v->sy = bounded(-1, v->kind == WARP ? 65535 : 1);
 		v->range = bounded(0, v->kind == WARP ? 32767 : 8191);
-		if ((v->range & NORTH_MAT) && !(v->range & SINGLE_DOOR)) return false;
-		if ((v->range & SINGLE_DOOR) && (v->range & 1023) == 257) return false;
+		if ((v->range & NORTH_MAT) && !(v->range & SINGLE_DOOR)) {
+			return false;
+		}
+		if ((v->range & SINGLE_DOOR) && (v->range & 1023) == 257) {
+			return false;
+		}
 		if ((v->range & 1023) > (v->kind == WARP ? 257 : 768) || ((v->range & 4096) && v->kind != HEAL)) {
 			return false;
 		}

@@ -79,21 +79,38 @@ def integrate(path, s):
         # Both creation and linking must use the same native tile and occupancy checks.
         # Only paired exterior/room links have an inside mat. The native
         # editor's other warp kinds keep the original approach and placement.
-        s = change(s, "public boolean blank = true, copyEvents, link;", "public int mat = -1;\n        public boolean blank = true, copyEvents, link;")
+        s = change(
+            s,
+            "public boolean blank = true, copyEvents, link;",
+            "public int mat = -1;\n        public boolean blank = true, copyEvents, link;",
+        )
         s = change(s, "o.source), false, false);", "o.source), false, false, SingleDoor.role(o.mat, 0));")
         s = change(s, "dst), true, o.blank);", "dst), true, o.blank, SingleDoor.role(o.mat, 1));")
         s = change(s, "private static int door(", "public static int door(")
         s = change(s, "boolean returning, boolean blank)", "boolean returning, boolean blank, int role)")
-        s = change(s, "if ((y+1)/40 >= g.height", "boolean mat = role == 1;\n        int approach = mat ? y - 1 : y + 1;\n        if (approach < 0 || approach/40 >= g.height")
+        s = change(
+            s,
+            "if ((y+1)/40 >= g.height",
+            "boolean mat = role == 1;\n        int approach = mat ? y - 1 : y + 1;\n        if (approach < 0 || approach/40 >= g.height",
+        )
         for tail in ["/10 * 4 * g.width", "%40][x%40]"]:
             s = change(s, "(y+1)" + tail, "approach" + tail)
         s = change(s, "g.id(x/40,(y+1)/40) == 0xffff", "g.id(x/40,approach/40) == 0xffff")
         s = change(s, "if (y%40 == 39)", "if (approach/40 != y/40)")
         s = change(s, "int south = g.id(x/40,(y+1)/40);", "int neighbor = g.id(x/40,approach/40);")
-        s = change(s, "new GR(entry(ws, FIELD_DATA, south), ws)", "new GR(returning ? output(ws, FIELD_DATA, neighbor) : entry(ws, FIELD_DATA, neighbor), ws)")
+        s = change(
+            s,
+            "new GR(entry(ws, FIELD_DATA, south), ws)",
+            "new GR(returning ? output(ws, FIELD_DATA, neighbor) : entry(ws, FIELD_DATA, neighbor), ws)",
+        )
         s = change(s, "spaceForDoor(events, x, y)", "spaceForDoor(events, x, Math.min(y, approach))")
-        s = s.replace('south of the door on map ', '" + (mat ? "north of the exit mat" : "south of the door") + " on map ')
-        s = change(s, "Warp w = new Warp();", """if (mat && (y+1)/40 < g.height && g.id(x/40,(y+1)/40) != 0xffff
+        s = s.replace(
+            "south of the door on map ", '" + (mat ? "north of the exit mat" : "south of the door") + " on map '
+        )
+        s = change(
+            s,
+            "Warp w = new Warp();",
+            """if (mat && (y+1)/40 < g.height && g.id(x/40,(y+1)/40) != 0xffff
                 && (!g.hasZoneLayer || u16(bytes, g.zoneLayerOffset() + 2*((y+1)/10 * 4 * g.width + x/10)) == zone)) {
             if (!spaceForDoor(events, x, y)) throw new IOException("An event covers the exit edge in map " + zone + ".");
             boolean same = y%40 != 39;
@@ -105,10 +122,15 @@ def integrate(path, s):
                 edge.storeFile(0, ground);
             }
         }
-        Warp w = new Warp();""")
+        Warp w = new Warp();""",
+        )
         s = change(s, "w.faceDirection = 1;", "")
         s = change(s, "w.transitionType = 3;", "")
-        s = change(s, "for (int i = 0; i < 4; ++i) tiles[at+i] = (byte)TilePalette.DOOR.tuple[i];", "SingleDoor.configure(w, tiles, at, mat);\n        if (role == 0) SingleDoor.attach(ws, master, zone, gr, w);")
+        s = change(
+            s,
+            "for (int i = 0; i < 4; ++i) tiles[at+i] = (byte)TilePalette.DOOR.tuple[i];",
+            "SingleDoor.configure(w, tiles, at, mat);\n        if (role == 0) SingleDoor.attach(ws, master, zone, gr, w);",
+        )
         return change(s, "private static void checkRegionOwners(", "public static void checkRegionOwners(")
     if path != "humaninterface/LayoutDesigner.java":
         return s

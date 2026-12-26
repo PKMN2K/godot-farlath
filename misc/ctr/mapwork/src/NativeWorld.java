@@ -330,7 +330,8 @@ final class NativeWorld {
 
 	SingleDoor.Place place(MasterTable table, int id) throws IOException {
 		ZoneHeader header = new ZoneHeader(table.row(id), ws.game());
-		if (header.enableEscapeRope) return SingleDoor.Place.OTHER;
+		if (header.enableEscapeRope)
+			return SingleDoor.Place.OTHER;
 		return settings(id, header)[4].equals("1") ? SingleDoor.Place.ROOM : SingleDoor.Place.OUTSIDE;
 	}
 

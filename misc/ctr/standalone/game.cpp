@@ -144,7 +144,8 @@ typedef struct {
 	int reward, n, pairs, ai, bag[4];
 	Member party[6];
 } Trainer;
-enum { SINGLE_DOOR = 8192, NORTH_MAT = 16384 };
+enum { SINGLE_DOOR = 8192,
+	NORTH_MAT = 16384 };
 enum { TALK,
 	HEAL,
 	PICKUP,
@@ -1709,7 +1710,9 @@ static void arrive(void) {
 		int x = game.x - v->x, y = game.y - v->y;
 		if (warp_at(v, game.x, game.y)) {
 			if (v->range & SINGLE_DOOR) {
-				if (face == door_approach(*v)) begin_door(j);
+				if (face == door_approach(*v)) {
+					begin_door(j);
+				}
 				return;
 			}
 			if (!lua_event(j)) {
@@ -2146,7 +2149,9 @@ static void input(uint32_t held, int tx, int ty) {
 	}
 	circlePosition pad;
 	hidCircleRead(&pad);
-	if (door_input(held, pad)) return;
+	if (door_input(held, pad)) {
+		return;
+	}
 	if (step || walk.align || slope(terrain_here())) {
 		walk_input(held, pad);
 		return;
@@ -2752,7 +2757,9 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	} else if (mode == BATTLE) {
 		battle();
 	} else {
-		if (door_busy()) prepare_door();
+		if (door_busy()) {
+			prepare_door();
+		}
 		field();
 		nav();
 		if (mode >= FIELD_MENU && mode <= CASCADE) {
@@ -2781,6 +2788,8 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		}
 	}
 	end_scene(upper);
-	if (door_busy()) present_door(upper, lower);
+	if (door_busy()) {
+		present_door(upper, lower);
+	}
 	return 0;
 }
