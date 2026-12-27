@@ -90,24 +90,37 @@ existing move with the same serial keeps its project ID, stats and learnsets.
 Conflicting presentations or ambiguous serials stop the import before a write.
 The regular move expansion can be installed alongside the original profiles.
 
-Both CIA modes require a matching `MTE-OR-ATTACK/1` runtime. Update
-`mte.elf` and the notebook program together. Rebuild the CIA after an import.
-ORF1 extends MFX1 with an RGBA4 atlas, cue tracks and camera samples. Bit 30
-of the size word selects the asset stream. The stream directory follows move
-order, with release before charge. The native player verifies the page length,
-serial and sequence before use and retains one page through the action. Older
-inline effects and the Psychic Terrain appendix keep their original layout.
+Both CIA modes require a matching `MTE-OR-ATTACK/2` runtime. Update
+`mte.elf` and the notebook program together, then rebuild each CIA.
+ORF1 extends MFX1 with an RGBA4 atlas, cue tracks and camera samples.
+Bit 30 of the size word selects the asset stream. Bit 29 on the primary
+page adds a directory after the release and charge descriptors. Its first
+word gives the entry count (1 to 4), with bit 8 reserved for the optional
+alternate camera. Each entry stores the sequence number and page length.
+The stream follows the same order. Inline effects, older streamed projects
+and the Psychic Terrain appendix keep their original layout.
 
-For private gameplay checks, import the 621 profiles, then import again after
-renaming a move. Check Standard and Large with a beam, a model-based move,
-a spread attack and a charge turn followed by release. Check that selecting
-an action cannot dismiss its animation, that a protected target is skipped
-and that the previous texture does not persist on the next turn.
+The editor validates each `variants` key against its move number and page
+footer. Known earlier pages can be upgraded without overwriting edits to
+move statistics. Resolving a conflicting custom animation requires an
+explicit project edit. The player reads only the selected page. Deferred
+effects keep the target position and move identity, so changing the active
+page cannot overwrite a pending hit. Missing optional effects fall back
+to the original main presentation or skip the extra phase.
 
-The renderer uses source timing and sampled tracks. It does not execute the
-retail script interpreter. Some material effects, emitter distributions,
-sound programs and conditional camera or move variants differ. The pack
-includes an index of original resources and the converted pages.
+For a private check, import the 621 profiles, then import again after
+renaming a move. Verify both builds with Weather Ball before and after
+Rain Dance, a drive, a charge turn and a delayed hit after switching.
+With the additional 54 moves installed, `make regular-checks` also checks
+the full 660-page pack on ARM, including the move and sequence in each page.
+Keep that diagnostic program separate from the editor runtime.
+
+The renderer samples the source timelines. Particle distributions, material
+animation, audio envelopes and camera paths can differ from the source.
+Secret Power maps the available terrain categories to related effects.
+Follow Me and Hold Hands keep their regular camera by default. Set
+`alternate_camera` to true on either move in `data/moves.json` to use its
+other camera track. The original trigger for those two cameras is unverified.
 
 ### Regular move interactions in Azahar
 

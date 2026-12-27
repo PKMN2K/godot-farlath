@@ -74,6 +74,32 @@ func _check_omega() -> void:
 	assert(Profiles.attach_effects(existing.my_tackle,upgraded.my_tackle))
 	assert(not existing.my_tackle.has("presentation"))
 	assert(Profiles.from_pack(path,upgraded)==upgraded)
+	var weather:=packet.duplicate()
+	weather.encode_u32(tail+12,311)
+	weather.encode_u32(tail,776)
+	assert(Profiles.valid_presentation(weather,311,false,776))
+	assert(not Profiles.valid_presentation(weather,311,false,775))
+	assert(not Profiles.valid_presentation(weather,311,true,776))
+	assert(not Profiles.valid_presentation(weather,311))
+	var rain:=Marshalls.raw_to_base64(weather.compress(FileAccess.COMPRESSION_DEFLATE))
+	weather.encode_u32(tail,430)
+	var normal:=Marshalls.raw_to_base64(weather.compress(FileAccess.COMPRESSION_DEFLATE))
+	var base:={"serial":311,"presentation":normal}
+	var added:=base.duplicate()
+	added.variants={"776":rain}
+	assert(Profiles.valid(added) and Profiles.attach_effects(base,added))
+	assert(not Profiles.attach_effects(added,base))
+	assert(not Profiles.valid({"serial":311,"presentation":normal,"variants":{"0776":rain}}))
+	assert(not Profiles.valid({"serial":311,"presentation":normal,"variants":{"782":rain}}))
+	var test_path:="user://weather-%d.json"%OS.get_process_id()
+	for variant in ["776","775"]:
+		added.variants={variant:rain}
+		var test_file:=FileAccess.open(test_path,FileAccess.WRITE)
+		test_file.store_string(JSON.stringify({"move_311":added}))
+		test_file.close()
+		var result:=Profiles.from_pack(test_path,{"ball":base})
+		assert(result.has("ball") if variant=="776" else result.has("error"))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(test_path))
 	existing.my_tackle.presentation="custom"
 	assert(Profiles.from_pack(path,existing).has("error"))
 	existing.second={"serial":33}

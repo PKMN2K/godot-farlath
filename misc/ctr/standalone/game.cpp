@@ -470,19 +470,48 @@ struct AttackPage {
 	uint32_t length;
 };
 static AttackPage attack_pages[MAX_MOVES][2];
+// Only metadata is resident. All phases reuse the same decode buffer.
+struct AttackVariant {
+	uint64_t offset;
+	uint32_t length;
+	uint16_t sequence;
+};
+static AttackVariant attack_variants[MAX_MOVES][4];
+static uint16_t attack_camera[MAX_MOVES];
+static const AttackVariant *find_variant(int id, unsigned sequence) {
+	if (unsigned(id) >= unsigned(num_moves) || !sequence) {
+		return nullptr;
+	}
+	for (const auto &entry : attack_variants[id]) {
+		if (entry.sequence == sequence) {
+			return &entry;
+		}
+	}
+	return nullptr;
+}
 alignas(4) static uint8_t attack_buffer[393216];
 static unsigned attack_generation;
-static const MovePresentation *load_attack(int id, bool charge) {
-	static const volatile char protocol[] = "MTE-OR-ATTACK/1";
+static const MovePresentation *load_attack(int id, bool charge, unsigned sequence = 0) {
+	static const volatile char protocol[] = "MTE-OR-ATTACK/2";
 	if (protocol[0] != 'M' || unsigned(id) >= unsigned(num_moves)) {
 		return nullptr;
 	}
-	const AttackPage &page = attack_pages[id][charge];
+	AttackPage page = attack_pages[id][charge];
+	if (!charge && !sequence) {
+		sequence = attack_camera[id];
+	}
+	if (sequence) {
+		const auto *entry = find_variant(id, sequence);
+		if (!entry || charge) {
+			return nullptr;
+		}
+		page = { entry->offset, entry->length };
+	}
 	if (!page.length || !stream_read(page.offset, attack_buffer, page.length)) {
 		return nullptr;
 	}
 	const MovePresentation *fx = reinterpret_cast<const MovePresentation *>(attack_buffer);
-	if (!fx->valid(page.length) || !fx->ruby() || !fx->matches(moves[id].serial, charge)) {
+	if (!fx->valid(page.length) || !fx->ruby() || !fx->matches(moves[id].serial, charge, sequence)) {
 		stream_error = true;
 		return nullptr;
 	}
@@ -729,11 +758,22 @@ static int load_world(void) {
 		}
 		m->presentation = m->alternate = nullptr;
 		attack_pages[i][0] = attack_pages[i][1] = {};
+		for (auto &entry : attack_variants[i]) {
+			entry = {};
+		}
+		attack_camera[i] = 0;
+		bool variants = false;
 		if (presentations) {
 			for (int k = 0; k < 2; k++) {
 				unsigned desc = word();
 				bool streamed = (desc & 0x40000000u) != 0;
-				unsigned size = desc & ~0x40000000u;
+				if (desc & 0x20000000u) {
+					if (!streamed || k) {
+						return 0;
+					}
+					variants = true;
+				}
+				unsigned size = desc & ~0x60000000u;
 				if (size > sizeof attack_buffer || (size & 3)) {
 					return 0;
 				}
@@ -766,6 +806,25 @@ static int load_world(void) {
 					return 0;
 				}
 				has_move_sound |= fx->samples != 0;
+			}
+			if (variants) {
+				unsigned flags = word(), count = flags & ~0x100u;
+				if (!count || count > 4) {
+					return 0;
+				}
+				for (unsigned j = 0; j < count; ++j) {
+					unsigned seq = word(), length = word();
+					if (!attack_variant(m->serial, seq) || find_variant(i, seq) || length < 131136 || length > sizeof attack_buffer || (length & 3)) {
+						return 0;
+					}
+					attack_variants[i][j] = { stream_range(length), length, uint16_t(seq) };
+				}
+				if (flags & 0x100u) {
+					if (m->serial != 266 && m->serial != 607) {
+						return 0;
+					}
+					attack_camera[i] = attack_variants[i][0].sequence;
+				}
 			}
 		}
 	}

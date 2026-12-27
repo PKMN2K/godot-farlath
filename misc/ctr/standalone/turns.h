@@ -215,6 +215,7 @@ static int reserved_actions(int owner, int kind, int slot, int target) {
 static void arena_next(void);
 static void start_turn(void) {
 	fight.current = fight.total = 0;
+	fight.fusion = 0;
 	fight.post = false;
 	fight.offered = false;
 	fight.ion = false;
@@ -332,10 +333,47 @@ static void arena_after_rewards(void) {
 static bool more_opponents(void) {
 	return opponent_reserve() >= 0;
 }
+// Queue playback never reapplies the move or consumes PP. Keep the
+// original health snapshot until the first follow-up has been rendered.
+static bool show_next_effect() {
+	while (fight.next_effect < fight.effect_count) {
+		auto effect = fight.effects[fight.next_effect++];
+		auto *page = load_attack(effect.move, false, effect.sequence);
+		if (!page) {
+			continue;
+		}
+		int user = effect.user;
+		if (!alive(user) && fight.post) {
+			user = choose_live(team_of(user), false);
+			if (user < 0) {
+				user = effect.user;
+			}
+		}
+		fight.actor = user;
+		fight.hit = effect.recipients;
+		if (fight.post) {
+			snprintf(feedback, sizeof feedback, "%.32s struck!", moves[effect.move].name);
+			detail_line[0] = 0;
+		}
+		active_presentation = page;
+		move_hits = 1;
+		shiny_move_user = unit_at(user)->p.training.shiny;
+		last_type = moves[effect.move].type;
+		last_category = moves[effect.move].category;
+		start_move_sound(page);
+		beat(AFTER_MOVE, page->frames * 1000 / 30);
+		return true;
+	}
+	fight.next_effect = fight.effect_count = 0;
+	return false;
+}
 static void arena_next(void) {
 	while (arena_active) {
 		start_move_sound(nullptr);
 		active_presentation = nullptr;
+		if (show_next_effect()) {
+			return;
+		}
 		arena_snapshot();
 		if (!living(0) && reserve(-1) < 0) {
 			conclude(false);
@@ -490,6 +528,9 @@ static void arena_next(void) {
 			}
 			fight.post = true;
 			arena_residual();
+			if (show_next_effect()) {
+				return;
+			}
 			if (fight.has_damage) {
 				beat(AFTER_ROUND, 680);
 				return;

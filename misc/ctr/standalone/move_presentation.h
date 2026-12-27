@@ -57,6 +57,76 @@ struct AttackKey {
 	uint32_t rgba;
 };
 static_assert(sizeof(AttackTrack) == 16 && sizeof(AttackView) == 8 && sizeof(AttackKey) == 20, "ORF1 layout");
+// Keep the conditional page directory in sync with move_profiles.gd.
+// A page for one move must never be reachable through another move.
+static inline bool attack_variant(unsigned serial, unsigned sequence) {
+	switch (serial) {
+		case 117:
+			return sequence == 764;
+		case 120:
+			return sequence == 109;
+		case 153:
+			return sequence == 767;
+		case 174:
+			return sequence == 768;
+		case 248:
+			return sequence == 769;
+		case 266:
+			return sequence == 974;
+		case 280:
+			return sequence == 770;
+		case 289:
+			return sequence == 771;
+		case 311:
+			return sequence == 773 || sequence == 774 || sequence == 775 || sequence == 776;
+		case 343:
+			return sequence == 778;
+		case 353:
+			return sequence == 779;
+		case 509:
+			return sequence == 102;
+		case 525:
+			return sequence == 103;
+		case 546:
+			return sequence == 782 || sequence == 783 || sequence == 784 || sequence == 785;
+		case 558:
+			return sequence == 788;
+		case 559:
+			return sequence == 789;
+		case 607:
+			return sequence == 975;
+		case 611:
+			return sequence == 88;
+		case 620:
+			return sequence == 792;
+		default:
+			return false;
+	}
+}
+static inline int weather_ball_type(int weather) {
+	// Weather IDs use the engine's rain, sun, hail, sand order.
+	static const int types[] = { 0, 2, 1, 5, 12 };
+	return unsigned(weather) < 5 ? types[weather] : 0;
+}
+static inline unsigned elemental_sequence(int serial, int type) {
+	switch (type) {
+		case 1:
+			return serial == 311 ? 773 : serial == 546 ? 784
+													   : 0;
+		case 2:
+			return serial == 311 ? 776 : serial == 546 ? 782
+													   : 0;
+		case 3:
+			return serial == 546 ? 783 : 0;
+		case 5:
+			return serial == 311 ? 774 : serial == 546 ? 785
+													   : 0;
+		case 12:
+			return serial == 311 ? 775 : 0;
+		default:
+			return 0;
+	}
+}
 // Read-only, word-aligned MFX1. All arrays are bounds-checked before the
 // battle renderer or audio mixer can retain a pointer into an inline or streamed page.
 struct MovePresentation {
@@ -72,7 +142,10 @@ struct MovePresentation {
 	const AttackTrack *track() const { return reinterpret_cast<const AttackTrack *>(audio() + ((samples + 3) & ~3u)); }
 	const AttackView *camera() const { return reinterpret_cast<const AttackView *>(track() + 1); }
 	const AttackKey *keys() const { return reinterpret_cast<const AttackKey *>(camera() + frames); }
-	bool matches(unsigned serial, bool charge) const {
+	bool matches(unsigned serial, bool charge, unsigned variant = 0) const {
+		if (variant) {
+			return ruby() && !charge && attack_variant(serial, variant) && track()->serial == serial && track()->sequence == variant;
+		}
 		if (!ruby()) {
 			return true;
 		}

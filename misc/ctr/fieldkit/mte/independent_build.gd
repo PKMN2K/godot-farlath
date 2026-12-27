@@ -615,6 +615,8 @@ func _moves(moves: Dictionary) -> bool:
 		if multi: Profiles.write(move,_word)
 		if presentations:
 			var primary_ruby:=false
+			var variants: Dictionary=move.get("variants",{})
+			if not variants.is_empty() and not large: return _fail("Use a paged standalone build for conditional moves.")
 			for key in ["presentation","alternate"]:
 				if not move.has(key):
 					_word(0)
@@ -624,18 +626,32 @@ func _moves(moves: Dictionary) -> bool:
 				if not Profiles.valid_presentation(bytes,serial,key=="alternate"):
 					return _fail("Invalid animation for "+move.name+".")
 				var ruby:=bytes.decode_u32(28)==Profiles.RUBY
-				if key=="presentation": primary_ruby=ruby
+				if key=="presentation":
+					primary_ruby=ruby
+					if not ruby and not variants.is_empty(): return _fail("Conditional moves require a Ruby animation.")
 				elif ruby!=primary_ruby: return _fail("Mismatched alternate effect for "+move.name+".")
 				if key=="presentation" and ruby and Profiles.RELEASE.has(serial)!=move.has("alternate"):
 					return _fail("Incomplete two-turn effect for "+move.name+".")
 				ruby_attacks=ruby_attacks or ruby
 				if ruby and large:
 					# Standard and Large CIAs both use the external asset stream.
-					_word(0x40000000|bytes.size())
+					var has_variants: bool=key=="presentation" and not variants.is_empty()
+					_word((0x60000000 if has_variants else 0x40000000)|bytes.size())
 					if not large.append(bytes): return _fail(large.error)
 				else:
 					_word(bytes.size())
 					buffer.put_data(bytes)
+			if not variants.is_empty():
+				var choices:=variants.keys()
+				choices.sort()
+				_word(choices.size()|(0x100 if move.get("alternate_camera",false) else 0))
+				for sequence in choices:
+					var page:=Marshalls.base64_to_raw(variants[sequence]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
+					if not Profiles.valid_presentation(page,int(move.serial),false,int(sequence)):
+						return _fail("Invalid animation variant for "+move.name+".")
+					_word(int(sequence))
+					_word(page.size())
+					if not large.append(page): return _fail(large.error)
 	return true
 
 func _traits() -> void:
@@ -1084,7 +1100,7 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 			return _fail("Cannot verify and stage the project field runtime.")
 		if report.is_valid(): report.call("Using approved project field runtime")
 	var runtime := FileAccess.get_file_as_bytes(elf).hex_encode() if ruby_attacks or summary_models or wide_icons or not battle_profiles.is_empty() else ""
-	if ruby_attacks and not runtime.contains("MTE-OR-ATTACK/1".to_ascii_buffer().hex_encode()):
+	if ruby_attacks and not runtime.contains("MTE-OR-ATTACK/2".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching MTE-OR attack runtime in the CTR tools directory.")
 	if not battle_profiles.is_empty() and not runtime.contains("MTE-OR-BATTLE/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching MTE-OR battle-scale runtime in the CTR tools directory.")

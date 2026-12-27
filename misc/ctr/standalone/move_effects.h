@@ -51,6 +51,13 @@ static int serial_index(int serial) {
 	}
 	return -1;
 }
+// A later phase stores its identity, never a pointer into the shared page.
+static void queue_effect(int id, int pos, int recipients, unsigned sequence) {
+	if (!recipients || unsigned(pos) >= LANES || fight.effect_count >= 2 * LANES || !find_variant(id, sequence)) {
+		return;
+	}
+	fight.effects[fight.effect_count++] = { id, pos, recipients, sequence };
+}
 static bool is_berry(int held) {
 	if (!held) {
 		return false;
@@ -933,6 +940,32 @@ static bool switching_out(int target) {
 	}
 	return false;
 }
+// Resolve before Pressure, redirection, accuracy and immunity checks. The
+// damage calculation and the effects selector must agree on the element.
+static int move_element(const Unit *user, const Move &move) {
+	if (move.serial == 311 && weather_ball_type(battle_weather)) {
+		return weather_ball_type(battle_weather);
+	}
+	if (move.serial == 546 && user->held) {
+		const Item &item = items[user->held - 1];
+		if (!strcmp(item.name, "Douse Drive")) {
+			return 2;
+		}
+		if (!strcmp(item.name, "Shock Drive")) {
+			return ELECTRIC_TYPE;
+		}
+		if (!strcmp(item.name, "Burn Drive")) {
+			return FIRE_TYPE;
+		}
+		if (!strcmp(item.name, "Chill Drive")) {
+			return ICE_TYPE;
+		}
+	}
+	if ((move.routine == 268 || move.serial == 718) && user->held && items[user->held - 1].element) {
+		return items[user->held - 1].element - 1;
+	}
+	return move.type;
+}
 static int modified_power(int pos, int target, int rule, Move *m, int hit) {
 	Unit *a = unit_at(pos), *b = unit_at(target);
 	Partner *p = &a->p, *d = &b->p;
@@ -1081,7 +1114,9 @@ static int modified_power(int pos, int target, int rule, Move *m, int hit) {
 			break;
 		case 203:
 			if (battle_weather && battle_weather <= 4) {
-				m->type = (int[]){ 0, 2, 1, 5, 12 }[battle_weather];
+				if (m->serial != 311) {
+					m->type = weather_ball_type(battle_weather);
+				}
 				base *= 2;
 			}
 			break;
@@ -1138,8 +1173,8 @@ static int modified_power(int pos, int target, int rule, Move *m, int hit) {
 			}
 			break;
 		case 268:
-			if (a->held && items[a->held - 1].element) {
-				m->type = items[a->held - 1].element - 1;
+			if (m->serial != 546) {
+				m->type = move_element(a, *m);
 			}
 			break;
 		case 283:
@@ -1214,7 +1249,7 @@ static int modified_power(int pos, int target, int rule, Move *m, int hit) {
 		}
 		case 335:
 		case 336:
-			if (fight.last >= 0 && moves[fight.last].routine == 671 - rule) {
+			if (fight.fusion == 671 - rule) {
 				base *= 2;
 			}
 			break;
@@ -1399,6 +1434,8 @@ static void apply_secondary(int pos, int target, int rule, const Move *m, int sl
 		case 42:
 		case 261:
 			b->bind = 4 + roll(2);
+			b->binding_move = m->serial == 611 ? serial_index(611) : -1;
+			b->binding_source = pos;
 			break;
 		case 81:
 			a->rage = true;
@@ -1886,9 +1923,7 @@ static void spend_move_pp(int pos, int slot, int target, Move m) {
 	if (m.serial == 686) {
 		m.type = max2(0, type_at(&u->p, 0));
 	}
-	if (m.serial == 718 && u->held && items[u->held - 1].element) {
-		m.type = items[u->held - 1].element - 1;
-	}
+	m.type = move_element(u, m);
 	if (u->electrified || (fight.ion && !m.type)) {
 		m.type = ELECTRIC_TYPE;
 	}
@@ -2058,9 +2093,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 		base.changed_ability = -1;
 		m.category = stat_value(&base, 1, a->stage[1]) > stat_value(&base, 3, a->stage[3]) ? 0 : 1;
 	}
-	if (m.serial == 718 && a->held && items[a->held - 1].element) {
-		m.type = items[a->held - 1].element - 1;
-	}
+	m.type = move_element(a, m);
 	if ((rule == 8 && b->p.condition != SLEEPING) || (rule == 158 && a->age) || (rule == 170 && a->received) ||
 			(rule == 248 && (b->done || b->chosen < 0 || moves[b->chosen].category == 2)) || (rule == 338 && !a->consumed) ||
 			(rule == 246 && (slots(p) < 2 || a->used != (1 << slots(p)) - 1)) || (fight.gravity && (rule == 155 || rule == 263 || rule == 311 || rule == 45))) {
@@ -2083,6 +2116,15 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 			if (j != pos && alive(j) && unit_at(j)->snatch) {
 				unit_at(j)->snatch = false;
 				apply_secondary(j, j, rule, &m, -1);
+				int snatch = serial_index(289);
+				if (const MovePresentation *page = load_attack(snatch, false, 771)) {
+					active_presentation = page;
+					fight.actor = j;
+					fight.hit = 1 << pos;
+					move_hits = 1;
+					last_category = 2;
+					shiny_move_user = unit_at(j)->p.training.shiny;
+				}
 				announce("The move was snatched!");
 				return;
 			}
@@ -2135,6 +2177,13 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 				a->bide--;
 			}
 			if (a->bide) {
+				if (const MovePresentation *page = load_attack(id, false)) {
+					active_presentation = page;
+					fight.hit = 1 << pos;
+					move_hits = 1;
+					last_category = 2;
+					shiny_move_user = p->training.shiny;
+				}
 				announce("Storing energy!");
 				return;
 			}
@@ -2196,6 +2245,34 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 	if (rule == 307 && (fight.horde || (fight.foes == 3 && pos == start_of(team_of(pos)) + 1) || !alive(start_of(team_of(pos)) + end_of(team_of(pos)) - 1 - pos) || fight.foes == 1)) {
 		announce("The move failed.");
 		return;
+	}
+	unsigned variant = elemental_sequence(m.serial, m.type);
+	switch (m.serial) {
+		case 117:
+			if (rule == 26) {
+				variant = 764;
+			}
+			break;
+		case 174:
+			if (has_type(p, 13)) {
+				variant = 768;
+			}
+			break;
+		case 558:
+			if (fight.fusion == 336) {
+				variant = 788;
+			}
+			break;
+		case 559:
+			if (fight.fusion == 335) {
+				variant = 789;
+			}
+			break;
+		case 620:
+			if (species[a->base].number == 384 && species[a->base].mega == p->id + 1) {
+				variant = 792;
+			}
+			break;
 	}
 	int mask = target_mask(pos, target, &m, rule);
 	if (rule == 366 || rule == 391) {
@@ -2291,6 +2368,15 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 			success++;
 			continue;
 		}
+		// Brick Break removes the screens during damage. Covet transfers
+		// the item during the secondary step. Snapshot the original target.
+		const TeamSide &side = fight.side[team_of(j)];
+		bool barrier = m.serial == 280 && (side.screen || side.reflect || side.aurora);
+		bool covet = m.serial == 343 && !a->held && d->held;
+		if (rule == 148 && d->delayed) {
+			announce("A future strike is already set.");
+			continue;
+		}
 		int hp_before = d->p.hp;
 		int hits = hit_total(pos, &m, rule), landed = 0;
 		bool sub = d->sub != 0;
@@ -2305,7 +2391,19 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 			damage_sum += loss;
 			landed++;
 		}
+		if (rule == 148 && d->delayed) {
+			// A successful cast schedules damage without counting as a hit.
+			fight.future_move[j] = id;
+			fight.future_source[j] = pos;
+			fight.hit |= 1 << j;
+			success++;
+			last_category = 2;
+			continue;
+		}
 		if (landed) {
+			if (barrier) {
+				variant = 770;
+			}
 			fight.hit |= 1 << j;
 			move_hits = max2(move_hits, landed);
 			success++;
@@ -2313,12 +2411,18 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 			if (!suppressed && (!sub || (m.flags & 0x100) || rule == 228 || rule == 129 || m.self || named_ability(a, "Infiltrator")) && !(rule == 404 && success > 1)) {
 				apply_secondary(pos, j, rule, &m, slot);
 			}
+			if (covet && !d->held) {
+				variant = 778;
+			}
 			// Resolve Dragon Tail and Circle Throw before consulting a held
 			// item. Never test the replacement's held item for the previous hit.
 			if (j == pos || !alive(j) || d->p.hp >= hp_before) {
 				continue;
 			}
 			if (rule == 313 && !sub && alive(pos) && displace(pos, j, false)) {
+				if (!fight.retreat && (m.serial == 509 || m.serial == 525)) {
+					queue_effect(id, pos, 1 << j, m.serial == 509 ? 102 : 103);
+				}
 				continue;
 			}
 			// Knock Off and Thief have already resolved. A substitute alone
@@ -2340,7 +2444,18 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 		// Resolve the move actually used (including calls and reflected
 		// moves) only after accuracy, protection and target checks.
 		if (!m.presentation) {
-			m.presentation = load_attack(id, false);
+			// Secret Power dispatches to an existing move's effect. Map the
+			// standalone terrain classes to equivalent presentation IDs only.
+			if (m.serial == 290 && unsigned(battle_terrain) < 10) {
+				static const int visual[] = { 302, 34, 341, 88, 352, 34, 302, 84, 302, 584 };
+				m.presentation = load_attack(serial_index(visual[battle_terrain]), false);
+			}
+			if (!m.presentation) {
+				m.presentation = load_attack(id, false, find_variant(id, variant) ? variant : 0);
+			}
+		}
+		if (m.serial == 120 || m.serial == 153) {
+			queue_effect(id, pos, fight.hit, m.serial == 120 ? 109 : 767);
 		}
 		if (m.presentation) {
 			active_presentation = m.presentation;
@@ -2410,6 +2525,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 		a->charge_boost = 0;
 	}
 
+	fight.fusion = success && (rule == 335 || rule == 336) ? rule : 0;
 	fight.last = id;
 	if (spread && success > 0) {
 		snprintf(detail_line, sizeof detail_line, "%d targets affected.", success);
@@ -2469,6 +2585,10 @@ static void arena_residual(void) {
 				heal_unit(u, hp / 16);
 			}
 			if (u->delayed && !--u->delayed) {
+				int move = fight.future_move[i];
+				if (alive(i) && unsigned(move) < unsigned(num_moves)) {
+					queue_effect(move, fight.future_source[i], 1 << i, moves[move].serial == 248 ? 769 : 779);
+				}
 				hurt_unit(u, u->damage_later);
 			}
 			if (u->wish && !--u->wish) {
@@ -2488,6 +2608,9 @@ static void arena_residual(void) {
 				}
 			}
 			if (u->bind) {
+				if (alive(i)) {
+					queue_effect(u->binding_move, u->binding_source, 1 << i, 88);
+				}
 				hurt_unit(u, hp / 8);
 				u->bind--;
 			}

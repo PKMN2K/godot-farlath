@@ -78,7 +78,30 @@ static func regular(serial: int, routine: int) -> bool:
 const RUBY := 0x3146524f
 const RELEASE := {13:760,19:761,76:762,91:763,130:765,143:766,291:772,340:777,467:780,507:781,553:786,554:787,566:790,601:791}
 
-static func valid_presentation(b: PackedByteArray, serial: int = -1, alternate: bool = false) -> bool:
+# Indexed by the source move number, independent of project IDs.
+const VARIANTS := {
+	117:[764],
+	120:[109],
+	153:[767],
+	174:[768],
+	248:[769],
+	266:[974],
+	280:[770],
+	289:[771],
+	311:[773, 774, 775, 776],
+	343:[778],
+	353:[779],
+	509:[102],
+	525:[103],
+	546:[782, 783, 784, 785],
+	558:[788],
+	559:[789],
+	607:[975],
+	611:[88],
+	620:[792]
+}
+
+static func valid_presentation(b: PackedByteArray, serial: int = -1, alternate: bool = false, variant: int = 0) -> bool:
 	if b.size()<32800 or b.size()>393216 or b.decode_u32(0)!=0x3158464d: return false
 	var frames:=b.decode_u32(4)
 	var count:=b.decode_u32(8)
@@ -88,7 +111,7 @@ static func valid_presentation(b: PackedByteArray, serial: int = -1, alternate: 
 	if frames<2 or frames>360 or count>512 or verts>65535 or indices>65535 or samples>144000: return false
 	if b.decode_u32(24)<1 or b.decode_u32(24)>=frames: return false
 	var ruby:=b.decode_u32(28)==RUBY
-	if not ruby and not count: return false
+	if not ruby and (variant or not count): return false
 	var at:=131104 if ruby else 32800
 	var tiles:=16
 	var keys:=0
@@ -105,7 +128,9 @@ static func valid_presentation(b: PackedByteArray, serial: int = -1, alternate: 
 			var move:=b.decode_u32(stop+12)
 			if move<1 or move>621 or (serial!=-1 and serial!=move): return false
 			if alternate and not RELEASE.has(move): return false
-			if sequence!=(119+move if alternate else RELEASE.get(move,119+move)): return false
+			if variant:
+				if alternate or variant!=sequence or not variant in VARIANTS.get(move,[]): return false
+			elif sequence!=(119+move if alternate else RELEASE.get(move,119+move)): return false
 			if grid not in [4,8,16] or stop+16+8*frames+20*keys!=b.size(): return false
 			tiles=grid*grid
 		0x31465450:
@@ -136,26 +161,250 @@ const BEAM_UPDATES := {
 	76:["4f8a493629ec180fd20e6a31b57a28cbf92ee482e4bd4f6aeebefe231ee5ac02","6937e74071ccd9f2439d5d35025d6836d6dbd165093f1843017a92e5319ba322"],
 }
 
-static func beam_upgrade(old: Dictionary, row: Dictionary) -> bool:
+# SHA-256 of the concatenated old and new page digests. Negative IDs
+# identify charge pages. Restrict replacements to known version pairs.
+const SOUND_UPDATES := {
+	5:"a556395c827f9778de0cb66805849fa24d81f3c68fb54b2062f2721e514b983c",
+	-13:"eb3422a9f6d77a2144d3015356a58e89868fbaa9e5d4b040f092aeeb872a8975",
+	16:"472bb8dd514162dfaa6db2cce87ec5d3525f4447d44dab8368fd9c6710528a8f",
+	18:"bdbc0b1c6d65e5020cb0ebb28962288ec8afb316dafcf20e8636575c74803c00",
+	25:"50b3a294fbe2ea24a4b9b52f7fbdee84e798339d2a93dbc4c4a215e000e3c7dd",
+	37:"79671410dbeff2535e25e951a0239ffdd513692e9fda9f49bea87eba9ff54972",
+	53:"73463cd6a15001a62ffa9b773cb7f67d28e40a8cc8df21c65a020b3cced6e722",
+	56:"efd6b159251b165b03192b474187e56e35b0e3292ca7311dcbff8cbac33bcc65",
+	57:"674f5b8058344b2af052998ae301e8534bc390c95b3bdcd2f124bf05f027e5f6",
+	63:"72583eed7d6fd04dbffa8c1ea756dad3be079459ebd2eee76dddaabe6f2917fa",
+	69:"a8f058f4dfbd8d392c4218068084858dde52ce50a4d7f7503e0bdac89f2fdda2",
+	70:"baddd16a69936a2e76b4dda437a04785ddb0b96aeb9683383ff6241d6d74debc",
+	71:"9665c8e39f88466153b4468a327ff21e67e7631ae255cfc5afb33b23b81896e2",
+	75:"9087e8467ade37d6f3a33dc14e5413f1acd3db44834d22641944852d3acfb003",
+	89:"721f23f0399b0519b3b65a94ae70816203d53aee6c4329dac02858fac985e58f",
+	91:"2228ee6155590a614cf4e242743acc18623cec0bfe0c1f381e178f963eefb083",
+	-91:"736725255ce9b9d30bc775adc9ecd2f532c35b0ea7b462b107da1a29744c85ec",
+	96:"194bcb4997d63dc61aa9933450ff1355ad585248101f3608e71fef438a7acc97",
+	127:"2f8ca1ba05f37e0202ae74c3ee7f6f7097c245a3cc2b1a380d2e7ef3f70303e2",
+	129:"e6c198e201c483aa7b577a6ede290fbf3e6c23b7eba0237b993c130c934b4a92",
+	130:"9c3c5c75df9b33120b62a3ede9f43d90d22fb4e447951146e1d5a4862f83f9bd",
+	136:"154d42b80622bda7b8f1b339fdd753bec33e95248623fe8819d22d0e8a4efa4b",
+	143:"5f53eda0d292fb14b42fdbce625b96061ada3ae57dfd109d08ce17d7e2ff5826",
+	148:"67d9f11f6f0123c5dcf0468e1ff60196abdcae4b0dd1a1c1694be3a2fb1696bf",
+	151:"4540e6d7bcab6dc228bfa7902fd94e75785b7b8f1e61d248ce4903f6a292d9d6",
+	153:"244c8cd892ce0fa0eb80bd5d8a67fc96966ec1accd149ffe1641064f810887a5",
+	157:"f1d7e65a30dfa513ca23343653911c8c4dbdbdff3a9e3a0c405115e08e21a2ab",
+	159:"13db8a701099b5a337ae67d7b6bce120812aa7375d31d6571fcdc4feaec7efc9",
+	161:"e05253e2395d83483723f3d8fbc9ff2dbea69176c537b900d6f6ab7b539386b9",
+	166:"88b2f9b4950088216ffb42b13f74c893a15332dfd310cfe23b45e727e910701e",
+	169:"bb56af3b16a547dece84a02674ce05c5bb68f5055a0dac52d3261a9fda270f26",
+	174:"957b4fe1a07f109124b6f705d56cec45b0897818243e57c89f41dd0223b1f86e",
+	175:"586aad14b0e9d8c31f5287e9a30f135376897ca99c7a912ead0c08eab6a438b0",
+	177:"b2016a54b288d48ffff37779b365d2f19839a92cc137eb3dfebf7c1d995533bd",
+	178:"722a947b5004543f14b9a362da82bf337945cfd7c0441c59fadde5a0c0797567",
+	186:"bb2e610fe11db63524953c48a48654a1638dc75f71d012c775772bbe4c64a1c5",
+	187:"90e6f530a870ac8c0dfa601b5f31ebdacf2ca443dba0af1e6101cb2d8a03ea49",
+	188:"34a2bb4a9af4375072373791740cbcffb7bec1a72811bd9b34573044ea4db61c",
+	192:"668e8fe2569bd6ce8b693951775a7249b41612d864e2b1f94d22b992f23ba851",
+	195:"df59c7bad7fece465c57b1d4882a1424856ed2da6ffdeedf558cff8dfb3e77c3",
+	199:"d1e0bebacebdb5f6181855c242015f2b98617532f371da88b9b4582ee93f8528",
+	200:"2bde1e8a88480f52a9c36135dad8a4ee3e54e09f4556bb1805de09ebdc518451",
+	201:"1e83270369d0e5e8af1ec712ac6ba08795d8e85247201fa62d3d775feae403b9",
+	202:"3f22cb8c1e3307da7dc3ced07da3c66e5182e139173bf0a48d33c9335915c9c4",
+	204:"2f4164328ca9a764f36d9d36ccd5f55fb77acab6ed7613272d0e41c51c82a1fd",
+	213:"c362735d5076f5e822e5d386c23c0aef6b7ea6851f940114eb4f51e0fbd62aeb",
+	215:"5cc897455eecb4312c71fc12e96f17f2d822bf8f1134fb8e9b8930436315b14c",
+	218:"98ff117477199c4c8c4efceaa3c166c0188daad44b755538ca8971943b5274bb",
+	220:"d2c9cdfc94037b79945e53701b18852a401511236701146536b55e2cb6d55ff8",
+	221:"ca232cd9c6a09dfa59008713a3a1f7e399226b7a02eee8bdc3af6b2eb9fee4ac",
+	223:"ca07c80865142179f135ee85fc7712cced06452f11f9b7a826639f38f1f84743",
+	225:"2ce8f30a88fb407860d6a96bbe515eaf9317a3a2e3b6a319872877db2ddd5c2c",
+	228:"6759ce2275fef3e52eea57002efadeaa536a8bb6e4ec1062b54203863ed07348",
+	230:"8ea536bed9751a44c9692364887b1a67e329b59135ffaf3cb33885b6a9866aed",
+	234:"8e47e7ed0b6b6ef0e8a8b8d8ced57af4f6a114cf9fb459514f09c5c65746936e",
+	235:"9edaf4016df6127a0e0ec661d146a0a7619427df60e92b4bc7e579222288d541",
+	236:"6bcff031a7f4b522495e53e4ed27e2417dc0a6691b2fc81d672e9e92b8eb9c3d",
+	237:"310d01f1374c6d2577cf002334e4b020a50859fc223621dccac2d511a7de5466",
+	238:"6525786a88159eaefd3ac26985f2539835610171d1c7d2100af1edd3becc6527",
+	239:"de22f8e4edd748a8a00afc00b7ab6027464132bef00f728f9ea4916c2903f87a",
+	240:"b4356ea9bbb5053a2083114ffd9c2d83b0cb600940138699b47df00350094f43",
+	241:"2dd960aebd7633074848218ddbbb61a96e88e4792bd29a1a5bc078d2f7f5da9a",
+	244:"f8192ecbcc57141112df488c674e2ad7c6ce7cac1057dd3fd89a76a3834df0a8",
+	245:"26e63decc55240eb59ab1cb5f9d6b28bf381f1feec7235378a3483bbc0b95bb0",
+	250:"e00d84408e37fdecac37a6709fea4b1bde50fb0a670be54183efae596dfbb4e1",
+	253:"4cedc1aa69db13f255b4df4148faddd1449d3e46e04996463577893605977212",
+	258:"58dfe13ba6c88cae26a81f542ff04b355b578d247264bc7197694a43adbff3f9",
+	263:"186c760fd09d595255a5f3f5193ec3e019557357c88a0467e1beca294e3b8ce9",
+	264:"b6f742cce5f5c27533e763d630f0caaf60bb274d4fd9b2c269497e5b97e3be14",
+	268:"46d301b6bebb7810b7f0f17c8aca30d46a61a8f2908876994f0cee13dbdfe4c4",
+	283:"685ebbdc33de63a3ad9bf87ac30c8654d7c153b1a0b8ae6d43ac921a5333cbc5",
+	284:"54a0ab8219470c7721e7688afb887f487c7073033c68b052d2d8d5f5403561a3",
+	295:"e1ff8efc2b4d252c042d649eb7f0c9a73948e1351f4a811798e070a22e1432b2",
+	304:"76a6d685fdba32dfd8c2072eb9636aa75cf705138413d0c0790b8d6ed045a6fd",
+	308:"5355330c0fc73243bd0c931e43b273929316f1fad8f018c9de83975452e211ee",
+	309:"2943fdef68316a64d310acb1a0b41171876d31a82c556e3bbafa83481fe37f31",
+	310:"5e9d590cb469521a1b7fba1db1a92209f0e4ef2e20c10b204fef1cd2dee42cea",
+	313:"348cac7ffbf64ef0b8ee6753b555aa7eaf663cdf8365722b1236d6b469575992",
+	314:"be75551eb8e0dc5af34bf523c0dca85fb0528f4adfcc80efc08dbc1da3a60461",
+	318:"e5000aa4db858cdaa356c3f76000c5aee0d72df4172c65ece96b760195799fc7",
+	320:"8af748e02d17c45c3529d00d001bc7a918507d298e3034ae9556307fc866b81f",
+	322:"7b0fea547080f37bec9ad07176af30b338ab765ac8acb6206137c27bd551622c",
+	323:"2b57876e9a8bb9b645c4ab4eaa9438eedca647f4720a882beaee469e8ba94018",
+	327:"432a7be3ecd34dd9df04e6444a461f9e34d259e99650a49dd72d222414a5e724",
+	328:"e1ca47724667d40be8ff3636332c61f06cd329308238b07d40595b5bd581ab1c",
+	330:"e1462b2ba7a63a66bddec84e806dbedd65c057df95bec2abb7ed16e7af5ff40c",
+	336:"35700e10f3ecc86b4123d35a3302fc23e7cb0a0d8450f4c57ef2e012064c115f",
+	346:"79128c6e9810fb301c7b2f5ae312a40dca7cea9b9150a977061b3c994b6062bf",
+	352:"31aa470f94a9b8fb8b5ca54615b23aa0c4a4f04430aaa5084f03c57a39318a5a",
+	354:"921c549dad853bc7408c916c3d72442a10ba1b0e36206ca4cf6898fe9d4f8c9b",
+	355:"6548ba5ad531dec82cc3d628a926f246fb8e4925ec8562043b49c40f385132a8",
+	360:"adb1a71380443bba6fb74549a1f7cc92705ee41cce3f0b546ed56f7217324332",
+	361:"3e3fb47dd3d3d5e6136d044b06a54143bbdfec146b1c40b08440d936ee5f3693",
+	365:"f562fe6e636b417d4aa528a93c6ab019e79bc77399dc2beb683639870a24a64d",
+	366:"eadb9045ff4e133739930f9d34a8ed82dd9aa0e395c99c2d259bb37ecb40013a",
+	367:"d351909df6fbdf8b12473c2b267f757c23b9fdf48217e0ce3f386dacbcb9fad9",
+	369:"a816f1524a2d117bfab4c39a839b701bf5b84bfec6d1ff70b6135d592805ae79",
+	370:"c41474fa5e9c9caf83ff829543da69e22ee540b54f7954baffa56be45d23629a",
+	371:"7bcdc87549b1c49e0fa4664d396aba21a3aa8f474536b633ef6a4ff6e9f32ea7",
+	375:"dd40ba67de5eaeaf8d9f1d2945f62ea0fb6de4d2fb166944f1a7eee65cedd2c9",
+	377:"ce490300065ba6c893cd06208cdad1cccbcf0987e30e650a89f04021efc5edf0",
+	381:"6678650809dfc83a7c220b4de85fb0e66bd42bcd2e5775033e05d1893da26237",
+	386:"a2966c7481c4ce22231ddebe57b8583c174df0f81ed531e773985a2a7184784e",
+	392:"c23531dc9e1e37f0ef2521398cbdae16408003e8da1ab63838ba544f6568d763",
+	394:"4f1b21e48d052f145c15f6b0e8cdb8569a0ad2e44a68488f34e75b1d60e5fe75",
+	396:"ac0750aa1374dc645ab815bb38733579ee33521434d3754d5fc585fafa5c0039",
+	398:"c240b01edec826f718e587b15764f6f49bfc6827cfc634b1b0294b0591c3b6a7",
+	399:"411de509bcfb4614d67bbb385883e572869b5bfef66a059d14fe7e32a3be5913",
+	402:"ffcaca5803b2a4ad2efdfde521412dfb5c125fcdae8a19676ec54eee5bddf98a",
+	403:"e6c9bb939085e744f59b1db950d8f4ee2b40969065037021f100c8b0323afc57",
+	405:"c2f15e219b7e686ec0f52160ab026df63c06cfc79ef18ef7f3a628594f652c69",
+	406:"6107e0edb5b93e6ae3d89c1fcdec2d6d82f0cc446558cede6b57174c8e647084",
+	407:"4f62902f683be5fcf62f95eea58d3511b2fedd411faa3bf3856ffb198eb2f5b4",
+	412:"491b6ec11dd7d54a30dbb7eb2a1d269fe06614756b5fd1bca78f62baa69a7abc",
+	413:"1be7ff7a36b04e8c4553284e71337481a3e93de4c0194f65347b7360fe0f4799",
+	414:"f983451fdf458aa3bf638bdfc3e1503a8e4afc0d2bbcda42d832f22f4b6bf858",
+	418:"9474f7b80b8d894b597c7ee19eaaa07727080951a01eaa2b72144461981b7056",
+	419:"2247b2d5e3836c8cd0eea57694ff4d909b1e390c01a0db2efe62024891e13b6b",
+	428:"498c183113cf21247858851af4e005de099d4e0028b95a96d990f7c5a725d613",
+	429:"ccc8c04ebc6e033ff0c30fabb952e88b95f6effa759ed5b054f2f3ae341703de",
+	432:"2eec40f959b9ee816a5605b7c803ab63dbf40e34975c82125e73f5821b208a23",
+	434:"5d0be69d4069e50d12b384ad6b93f8433d14000b40aea9dc4bd9b356772d1a67",
+	438:"9199d20c8538c5a0e8a5e82e44cb4a4f0f73b78b3331e12ca9ac334aaad8dd53",
+	439:"64c1c89fdc4e7d7ffb3f630a6335e66b6f28d873579e2311234abf21772e98f9",
+	445:"bb1776490d03ada0fa39460bdf2ff6c8185c8bdbcbcea103b292e7095da0874f",
+	447:"1ce3bcc16e7592e8235385799e0f8be643df71ae9a57ba6b8b3d8555de84b736",
+	449:"454b404dfc2b1a6907de0effd913ab6965169fd6e874021c33757e6f66c2b198",
+	450:"ee8d0e1929c714aee04143d96eb22c1fd676a1779466dca9355daee16a1bd3bd",
+	451:"cb68bd46d19d479e2b08a52a74856a4fa9b06ef266224dcc126e069d39350de0",
+	453:"e48a5fac6b18e9ac244a00d5101b23be8a8c47771758aab575819eca1df46722",
+	454:"3a2fd3bab2a2cb3579519c65f5b4b0d010457241dec54da28ae33fd6b8b1b989",
+	457:"2ed2ff8366e87cd48167702d17143ed266398ba444def558535683edbb30a91e",
+	460:"043f0b8c6ca57f05eceab69003601b90407d54ff03cfcd71c888e108af63101a",
+	461:"24109bb98b7e80de43185db764c5de7d22ba8da7f151315efd4363d63c289b77",
+	463:"eda43a2aea0b16f845d671f00a7dcb1ba7c9d2f06f9c936436f8b0cca8c04f9f",
+	465:"653caf30e0538a53b9687b1bf1bd12d510eb531afab7aeef8ff62d9091e630df",
+	466:"d321676246e2620c2ab4f9b0c5f4d98a8da4230e881fd735aa4c7d9e6cb3efc2",
+	467:"dd5e19fece6229c287a519f387cde61312df9d7b0f5fe01b403918187c769146",
+	474:"725a238a9dca4366d08fbff5ac92dfe72583d3398212966ff6bb82066cb52b05",
+	476:"c808d707efc96c2a931c484dc9b36283f091bac65315088f8e27a951f38ef5c3",
+	482:"383c94a8364ec63da185e7c91a28aff7b0073e1a3a4b0a2bfba108d13f4df4ca",
+	483:"3dab51a3bfde61d7fd3f9a4ae2735df1f6b1665d1a71f8634840831fe6a65a9d",
+	486:"8dc8e5c720ee2d225e5a67b5046c0b6be2b8ac072d703337e7637f7eb9dc880b",
+	487:"1d6569c3fece02a69326508b1dad0071fe56376524cc3f26b2cdc2b69e5b4a7e",
+	488:"1d6160af05699ba7998a9ac82fffbbea0e1e4f03e2a3aec239de13bcfc1c829c",
+	489:"f263e4f6544c2855514f1a7684d9d0908f17f38ded53c7bbc4010990f987888b",
+	497:"903313d6607b0403cb79ac2ea0842f3dc389fa21857c91dae4f7c0a05fa9fe13",
+	502:"c2e4487118b034c331b37a3e572879cc5c60a761b7a4385060ded5f50d53acde",
+	503:"d2de6ee2fb4d2ce864406be6f2e44990a11f7da2bf6356a4d88f447d80d912a2",
+	505:"df2a96fbd21bee23debe3b68663d09f4f6fd39191dc4fe906b516e3d70eeda35",
+	507:"135fb8e6731ab209d0aee49f4c784f01cb06c314719482746e8c0def06cb2b28",
+	508:"9cb8da08975c580acfbd32afb766b20a078afcd56fbdb8c46d34c0107b164aff",
+	512:"122d9a8de04a16040afc8dcf90801fffcae42239970c21ab368a0c5034b1446d",
+	517:"0f2b3b5aea59743677696c7da470cdd0c6042cc94717b258ceee25294879054f",
+	522:"e10a7a546278601b8654ed3e07ab09b1409274a7dd999553ed38bd1baa4b0c94",
+	529:"23e914e47d71d54762fe122e2bda22d5a025f85394008c929a0442ef5ee7ea8f",
+	535:"a2f90534b32b3673bf1743a6c666caa72e90a0c08171fb615497a21568143e3d",
+	539:"bb7ba00ea71cc8b2e8735959f2d8fdb3fcead7ba2b520458f71e715dd077bf36",
+	540:"9a9c1fb04291f7795b9cb88199a9bd43e3a65791c65fdea536fe2dd4a8e1edf9",
+	542:"c2aaa6351438f52c42dc588851a9b178c43011c11e83fdf4d01bded022512b61",
+	543:"0f3ccd3ecaa89bb2b82624fd35e154fb493fc745f83e6cd9b7394cb9219d7ad4",
+	544:"a820ce4b24405cae0c02c44af3681e5b1a9a59b31f35e5429891f3c6d884d166",
+	545:"0a9654dc4788beb368a874679a19abab641237a655aa699d8e0ae948235b658f",
+	546:"e820677e3e7e35a7aec172707b49341a52b91080dbd7e19a3143394181c7e293",
+	547:"991ab4f0781419e3fc5a6852b5996e68a3fc27ef0fe89c135a6a1718285098ab",
+	550:"1f5554d966acd7703fe741dbf282b0888391efe50734473c46c6a9a38e1d4712",
+	551:"d9446d2d86666855667a974164d4656f13f03cce6ba12225cde9b7b66967c2ef",
+	552:"59c7431228c54a06defeea401b807b24fb5730b2606825541edb5ffed85ff259",
+	555:"037c4e1a1125c60262ee38561d6ef671268812884aad9b483cbc031326a28747",
+	557:"54aca2176628f7d7f2e7678e8fd623d58d19918466ba67abc0c2d692f2837735",
+	558:"af3f8a73d9a52467cc050dfa1a854810f87d150977e65bed0cd1e7733cb174e5",
+	563:"821ca7db21f0ee014dbd192d34742e3c32b5a356800f35991a00ebfde044539c",
+	568:"6c694d7c06b64eb097b10dfa54b94dde27dc4924f05ecf67214abac736d076ee",
+	569:"e35d9962042403aaca24966bbc44c7c92d208cedab7b960d58dcb5996a02e975",
+	571:"7277d20578032f50fdd2406ad68c91f05d0fa3068db4c28652e775f3e1c83f39",
+	572:"2e0ff38edd6dd86325c7250f47b320cffea6bf0e69602e9294bf171656481eac",
+	574:"c3da6302dda64eb5b3527236c9f6356d4cef72a85ad2e7c5951a31e30fb47432",
+	579:"e0ad531baaf70bf7f6be07f51c67526d7260f6431629ac3679ee1db6350de862",
+	580:"6969b191cb8a12d970c027aa4eb3bec425b7272d23e188ab64b08289f6c5396c",
+	583:"08e3d587ab0c52b34735c7026673667400552da858d219b593fb4d116070cd53",
+	584:"8d26345422ff92ae116509a491fa5d590187591676b47f6363d1c3f8905a6fc2",
+	585:"82e767811846e525eca376a5707f09148ec59ace4e4a9c463c76e4689c691762",
+	586:"77b1a179eb42438e98cfb97a0b6881675d6992608f161426272e68a105b26377",
+	587:"d49421894503786da1e2eb6b9b640756e51fc6cf1909886d8d76f77f1c407d47",
+	590:"30d4fa2e120d537adb7379909c4b03d51ba4296cc936956e87f5bfbbd74643b5",
+	591:"645e4b53d142200ae028ea4082771ea81ee5cbf3f80ba2dc53497edc9d76a856",
+	592:"7b7435dda84f14a12ff31a92ec68cc187f2f278fdbfac4a343b77e4edbd9636d",
+	594:"f2812bf26db388bb6972e23e86bf2be160a4d55d37c28abe39c7d7da6dc9bbbd",
+	595:"885a571407d71ff6ec63869f94a924a62659b6a15ab157befe7ce7a0d802084b",
+	598:"d37425e6b7eb34fccd3baeb4ac516072b9084f06a0871b93ce42a736dfe596be",
+	599:"cef79282ff6463752eb378f9b4ca5f88c6fdd19435ddfa41f5268017a720098f",
+	601:"d17f3269c715c6dbf94d84a6b9c38b6c9b14148dca2d88fe6062fdfaa2016bcb",
+	-601:"07744180bc3dc71cce8d274c192af25f2ed7d43dc4deaca5099d12bb1d60f94d",
+	603:"03eac75aac38c99bb780642da8b4e22fc8012d2f4c742fc3a8f9407f2b6f986b",
+	604:"16bfdd22be4ba11ee871deaaad4e0c158ebac886c08e07f94989e2c2dcb00006",
+	605:"d46ed476e28996e0759cee2ab8779deaa3261fcf1b05a4c240df36bbabfe3080",
+	606:"c278b0f5e537247f540e7b4ffd9089efff8f4405aa2710503f97676180bf5c17",
+	607:"8c99bfff7f6b339617ea54b903e53a82b7d3e8c01cefaeed545b1d685100300e",
+	611:"535a57e6c286d71cc6b45523aae33e249b541a467ce3a8c3d9efaa2ec195e688",
+	613:"74d940f248b49377031ceb22676bc2d0674b3265d27db9d40dd9ee2b2a4bf0d6",
+	614:"5379193739a7ac348b108ced0b3a0b4b741debaf425bcdbec6ac5195638f6772",
+	615:"58b6e4e4a103db183c6fe156a497888f6161645dc2529d9881f18558aded93cf",
+	616:"84858e6a7a29ff588870963b56c3842b0b5372370b4c6030439d495345e84d7d",
+	617:"fa3bca755a27065a38da2c41c8bdef866f90afea501e9f1efd94da862fa0f218",
+	618:"243f2b2f9dfcb4c3693531c851db5031baab931673dcca8a0fa525843667d69b",
+	619:"593f75309831211b22e71e07fe6098d232e76817a26010e82c8bd6ac286f1c77",
+	620:"dd1908575a73c05df7650a140671c7e122cf6a1982339eed5aa8bf1dc2ec2fe8",
+	621:"1a81e5e2dcf7a03af39aa3f405d142443d1e45e5f17705bcbc9d7e9a9b2dca42"
+}
+
+static func page_upgrade(serial: int, part: String, previous, incoming) -> bool:
+	if not previous is String or not incoming is String: return false
+	var a: String=previous.sha256_text()
+	var b: String=incoming.sha256_text()
+	if part=="presentation" and BEAM_UPDATES.has(serial):
+		var beam: Array=BEAM_UPDATES[serial]
+		if a==beam[0]:
+			if b==beam[1]: return true
+			a=beam[1]
+	return SOUND_UPDATES.get(-serial if part=="alternate" else serial)==(a+b).sha256_text()
+
+# Never silently discard a user page or downgrade an imported variant.
+static func compatible_pages(old: Dictionary, row: Dictionary) -> bool:
 	var serial:=int(old.get("serial",0))
-	if not BEAM_UPDATES.has(serial) or int(row.get("serial",0))!=serial: return false
-	if not old.get("presentation") is String or not row.get("presentation") is String: return false
-	if old.get("alternate")!=row.get("alternate"): return false
-	return old.presentation.sha256_text()==BEAM_UPDATES[serial][0] and row.presentation.sha256_text()==BEAM_UPDATES[serial][1]
+	if serial<1 or serial>621 or serial!=int(row.get("serial",0)): return false
+	for key in ["presentation","alternate"]:
+		if old.has(key) and old[key]!=row.get(key) and not page_upgrade(serial,key,old[key],row.get(key)):
+			return false
+	if old.has("variants"):
+		if not old.variants is Dictionary or not row.get("variants") is Dictionary: return false
+		for key in old.variants:
+			if old.variants[key]!=row.variants.get(key): return false
+	return true
 
 # Existing gameplay data always wins, including user-defined IDs and stats.
 static func attach_effects(old: Dictionary, row: Dictionary) -> bool:
-	if not row.has("presentation"): return false
-	if old.has("presentation") or old.has("alternate"):
-		if not beam_upgrade(old,row): return false
-		var upgraded:=old.duplicate()
-		upgraded.presentation=row.presentation
-		return upgraded==row
-	var copy:=row.duplicate()
-	copy.erase("presentation")
-	copy.erase("alternate")
-	var serial:=int(old.get("serial",0))
-	return copy==old and serial>=1 and serial<=621
+	if not row.has("presentation") or not compatible_pages(old,row): return false
+	var upgraded:=old.duplicate()
+	for key in ["presentation","alternate","variants"]:
+		if row.has(key): upgraded[key]=row[key]
+	return upgraded==row
 
 # Only replace the original, unmodified presentation on an otherwise identical record.
 static func field_upgrade(key: String, old: Dictionary, row: Dictionary) -> bool:
@@ -167,7 +416,17 @@ static func field_upgrade(key: String, old: Dictionary, row: Dictionary) -> bool
 	return copy==row
 
 static func valid(row: Dictionary) -> bool:
-	if row.has("alternate") and not row.has("presentation"): return false
+	if (row.has("alternate") or row.has("variants")) and not row.has("presentation"): return false
+	if row.has("alternate_camera"):
+		if not row.alternate_camera is bool or not row.has("variants") or row.get("serial") not in [266,607]: return false
+	if row.has("variants"):
+		var choices=row.variants
+		if not choices is Dictionary or choices.is_empty() or choices.size()>4: return false
+		if not (row.get("serial") is int or row.get("serial") is float): return false
+		var allowed: Array=VARIANTS.get(int(row.get("serial",0)),[])
+		for key in choices:
+			if not key is String or str(int(key))!=key or not int(key) in allowed: return false
+			if not choices[key] is String or choices[key].length()>524288: return false
 	for key in ["presentation","alternate"]:
 		var payload = row.get(key,"")
 		if not payload is String or payload.length() > 524288: return false
@@ -264,14 +523,17 @@ static func from_pack(path: String,existing: Dictionary) -> Dictionary:
 			if not valid_presentation(bytes,n,part=="alternate"): return {"error":"Invalid animation in %s."%key}
 			if part=="presentation": ruby=bytes.decode_u32(28)==RUBY
 			elif ruby!=(bytes.decode_u32(28)==RUBY): return {"error":"Mismatched alternate in %s."%key}
+		for variant in row.get("variants",{}):
+			var page:=Marshalls.base64_to_raw(row.variants[variant]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
+			if not ruby or not valid_presentation(page,n,false,int(variant)): return {"error":"Invalid animation variant in %s."%key}
 		if ruby and RELEASE.has(n)!=row.has("alternate"): return {"error":"Incomplete two-turn animation in %s."%key}
 		var dest=serials.get(n,key)
 		if dest==null or (dest!=key and not ruby): return {"error":"Move %d has conflicting project IDs."%n}
 		if existing.has(dest) and existing[dest]!=row:
 			if ruby and int(existing[dest].get("serial",0))==n:
 				var merged: Dictionary=existing[dest].duplicate()
-				for part in ["presentation","alternate"]:
-					if merged.has(part) and merged[part]!=row.get(part) and not beam_upgrade(merged,row): return {"error":"Custom animation in %s. Resolve the conflict before importing."%dest}
+				if not compatible_pages(merged,row): return {"error":"Custom animation in %s. Resolve the conflict before importing."%dest}
+				for part in ["presentation","alternate","variants"]:
 					if row.has(part): merged[part]=row[part]
 				row=merged
 			elif not field_upgrade(key,existing[dest],row): return {"error":"Conflicting move entry %s."%dest}

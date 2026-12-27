@@ -1510,6 +1510,108 @@ static void exercise_ai_targets() {
 	trainers[0] = prior;
 	rng = seed;
 }
+// Run these trials only with the full private Omega Ruby pack. Projects
+// containing just the base profiles and the 54 additions remain valid.
+static void exercise_ruby_attacks() {
+	const int weather_move = serial_index(311);
+	if (!find_variant(weather_move, 776)) {
+		return;
+	}
+	const int previous_items = num_items;
+	int count = 0;
+	for (int serial = 1; serial <= 621; serial++) {
+		int id = serial_index(serial);
+		REQUIRE(id >= 0);
+		if (id < 0) {
+			return;
+		}
+		const MovePresentation *main = load_attack(id, false);
+		REQUIRE(main && main->matches(serial, false, attack_camera[id]));
+		count++;
+		if (attack_pages[id][1].length) {
+			const MovePresentation *charge = load_attack(id, true);
+			REQUIRE(charge && charge->matches(serial, true));
+			count++;
+		}
+		for (const auto &entry : attack_variants[id]) {
+			if (!entry.sequence) {
+				continue;
+			}
+			const MovePresentation *fx = load_attack(id, false, entry.sequence);
+			REQUIRE(fx && fx->matches(serial, false, entry.sequence));
+			count++;
+		}
+	}
+	REQUIRE(count == 660 && !stream_error);
+	auto showing = [](unsigned sequence) {
+		return active_presentation && active_presentation->ruby() && active_presentation->track()->sequence == sequence;
+	};
+	const int weather[] = { 430, 776, 773, 774, 775 };
+	for (int i = 0; i < 5; i++) {
+		fixture(0, 1);
+		battle_weather = i;
+		cast_move(0, 311, FOES);
+		REQUIRE(showing(weather[i]) && last_type == weather_ball_type(i));
+	}
+	const Text drives[] = { "Douse Drive", "Shock Drive", "Burn Drive", "Chill Drive" };
+	for (int i = 0; i < 4; i++) {
+		fixture(0, 1);
+		unit_at(0)->held = local_item(drives[i]);
+		cast_move(0, 546, FOES);
+		REQUIRE(showing(782 + i));
+	}
+	fixture(0, 1);
+	fight.side[1].reflect = 3;
+	cast_move(0, 280, FOES);
+	REQUIRE(showing(770) && !fight.side[1].reflect);
+	fixture(0, 1);
+	unit_at(0)->p.type_override[0] = 14;
+	cast_move(0, 174, FOES);
+	REQUIRE(showing(768) && unit_at(FOES)->curse);
+	fixture(0, 1);
+	unit_at(0)->held = 0;
+	unit_at(FOES)->held = local_item("Leftovers");
+	cast_move(0, 343, FOES);
+	REQUIRE(showing(778) && !unit_at(FOES)->held);
+	const int future[] = { 248, 353 };
+	for (int serial : future) {
+		fixture(0, 1);
+		Unit *target = unit_at(FOES);
+		int hp = target->p.hp;
+		cast_move(0, serial, FOES);
+		REQUIRE(showing(serial + 119) && target->delayed == 3 && target->p.hp == hp);
+		arena_residual();
+		arena_residual();
+		REQUIRE(target->delayed == 1 && !fight.effect_count);
+		arena_residual();
+		REQUIRE(!target->delayed && target->p.hp < hp && fight.effect_count == 1);
+		REQUIRE(fight.effects[0].sequence == unsigned(serial == 248 ? 769 : 779) && fight.effects[0].recipients == (1 << FOES));
+	}
+	fixture(0, 1);
+	cast_move(0, 153, FOES);
+	REQUIRE(showing(272) && fight.effect_count == 1 && fight.effects[0].sequence == 767);
+	fixture(0, 1);
+	cast_move(0, 611, FOES);
+	arena_residual();
+	REQUIRE(fight.effect_count == 1 && fight.effects[0].sequence == 88);
+	fixture(0, 1);
+	cast_move(0, 117, FOES);
+	REQUIRE(showing(236) && unit_at(0)->bide == 2);
+	unit_at(0)->taken = 8;
+	cast_move(0, 117, FOES);
+	cast_move(0, 117, FOES);
+	REQUIRE(showing(764));
+	fixture(0, 1);
+	fight.fusion = 336;
+	cast_move(0, 558, FOES);
+	REQUIRE(showing(788));
+	fixture(0, 1);
+	fight.fusion = 335;
+	cast_move(0, 559, FOES);
+	REQUIRE(showing(789));
+	num_items = previous_items;
+	active_presentation = nullptr;
+}
 static void verify_multi(void) {
 	REQUIRE(advanced && num_species >= 2 && num_moves == 675 && ruby_terrain);
 	if (!problem) {
@@ -1535,6 +1637,9 @@ static void verify_multi(void) {
 				exercise_triples();
 				exercise_called_priority();
 				exercise_ai_targets();
+				if (!problem) {
+					exercise_ruby_attacks();
+				}
 			}
 		}
 	}

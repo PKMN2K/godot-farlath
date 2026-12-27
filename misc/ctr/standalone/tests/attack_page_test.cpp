@@ -64,5 +64,31 @@ int main() {
 	fx.count = 0;
 	*const_cast<AttackTrack *>(fx.track()) = { 269, 4, 0, 150 };
 	assert(fx.valid(131136) && fx.matches(150, false));
+	// Physical directory entries and their footers must agree, including
+	// cases where the same move has four legal alternatives.
+	unsigned cases = 0;
+	for (unsigned serial = 1; serial <= 621; serial++) {
+		for (unsigned seq = 1; seq <= 975; seq++) {
+			if (!attack_variant(serial, seq)) {
+				continue;
+			}
+			cases++;
+			auto &track = *const_cast<AttackTrack *>(fx.track());
+			track.serial = serial;
+			track.sequence = seq;
+			assert(fx.valid(131136) && fx.matches(serial, false, seq));
+			assert(!fx.matches(serial, true, seq) && !fx.matches(serial, false));
+			assert(!fx.matches(serial + 1, false, seq) && !fx.matches(serial, false, seq + 1));
+		}
+	}
+	assert(cases == 25);
+	const unsigned weather[] = { 0, 776, 773, 774, 775, 0 };
+	for (int i = 0; i < 6; i++) {
+		assert(elemental_sequence(311, weather_ball_type(i)) == weather[i]);
+	}
+	assert(elemental_sequence(546, 2) == 782 && elemental_sequence(546, 3) == 783);
+	assert(elemental_sequence(546, 1) == 784 && elemental_sequence(546, 5) == 785);
+	assert(!elemental_sequence(546, 12) && !elemental_sequence(311, 3));
+	assert(!elemental_sequence(449, 1) && !weather_ball_type(-1));
 	return 0;
 }

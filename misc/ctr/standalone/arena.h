@@ -71,7 +71,7 @@ typedef struct {
 	int focus_pos, last, chosen, used, last_hit, source, received, physical, last_type, streak, guard, guard_streak, charge, charging, locked, lock_aim, turns;
 	int sleep_next, confusion, perish, heal_block, encore, encore_id, disabled, disable_id, taunt, bind, embargo, levitate, telekinesis, sub, focus, stock, seed, curse, attracted, trap;
 	int delayed, wish, heal, damage_later, rollout, bide, taken, rampage, uproar, charge_boost;
-	int silence, laser_focus;
+	int silence, laser_focus, binding_move, binding_source;
 	bool shell_hit, failed;
 	int old_move, old_pp, temporary, weight, carrier;
 	bool done, flinch, helping, endure, destiny, grudge, root, ring, nightmare, torment, imprison, identified, grounded, minimized, curled, consumed, transformed, rage, magic_coat, snatch, powder, electrified, roost, redirect_powder, spotlight, vanished;
@@ -85,6 +85,15 @@ typedef struct {
 } TeamSide;
 typedef struct {
 	Unit u[LANES];
+	// Future strikes follow the targeted position through switches and shifts.
+	int future_move[LANES], future_source[LANES], fusion;
+	struct Effect {
+		int move, user, recipients;
+		unsigned sequence;
+	};
+	// A future strike and a binding tick can both be due in every lane.
+	Effect effects[2 * LANES];
+	int effect_count, next_effect;
 	TeamSide side[2];
 	Choice order[LANES], plan[FOES];
 	int players, foes, next, owner, actor, hit, mega_slot, mega_form, mega_enemy, total, current, dead, replace, swap, selected_move, targets[6], count;
@@ -477,8 +486,9 @@ static void start_arena(int idx, int level, const WildPlan *plan) {
 	fight.horde = trainer_id < 0 && wild_group == 2;
 	fight.mega_slot = fight.mega_enemy = fight.last = fight.switch_after = -1;
 	fight.players = 1;
-	fight.foes = fight.horde ? 5 : (trainer_id >= 0 && trainers[trainer_id].triples) ? 3 : pairs ? 2
-										 : 1;
+	fight.foes = fight.horde ? 5 : (trainer_id >= 0 && trainers[trainer_id].triples) ? 3
+			: pairs																	 ? 2
+																					 : 1;
 	// Build each trainer member once. Reserve evaluation must never reroll
 	// natures, stats, gender or abilities when a switch is chosen.
 	if (trainer_id >= 0) {
@@ -686,7 +696,8 @@ static bool can_pick(int pos, int slot);
 // Shift is movement, not a withdrawal. Future attacks and wishes belong
 // to the position. Committed actors and battler-specific links move with them.
 static void exchange_positions(int pos, int mid) {
-	auto moved = [=](int slot) { return slot == pos ? mid : slot == mid ? pos : slot; };
+	auto moved = [=](int slot) { return slot == pos ? mid : slot == mid ? pos
+																		: slot; };
 	Unit *a = unit_at(pos), *b = unit_at(mid);
 	Unit tmp = *a;
 	*a = *b;
