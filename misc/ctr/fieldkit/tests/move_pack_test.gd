@@ -2,6 +2,42 @@ extends SceneTree
 ## Optional private fixture: pass the path to the extracted MTE/moves.json.
 const Profiles = preload("res://mte/move_profiles.gd")
 
+func _check_battle_fields(packet: PackedByteArray) -> void:
+	# Use a synthetic record so the round trip also runs without a game image.
+	var data := PackedByteArray()
+	data.resize(36)
+	data[2] = 1
+	data[3] = 73
+	data[4] = 95
+	data[5] = 15
+	data[8] = 4
+	data[10] = 30
+	data.encode_u16(16, 401)
+	data[21] = 2
+	data.encode_s8(24, -1)
+	data[27] = 20
+	data.encode_u16(32, 257)
+	var move := Profiles.decode(data, 659, "Test")
+	move.presentation = Marshalls.raw_to_base64(packet.compress(FileAccess.COMPRESSION_DEFLATE))
+	var path := "user://move-roundtrip-%d.json" % OS.get_process_id()
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	assert(file != null)
+	file.store_string(JSON.stringify({"move_659": move}))
+	file.close()
+	var imported := Profiles.from_pack(path, {})
+	assert(imported.has("move_659"), str(imported.get("error", "")))
+	var row: Dictionary = imported.move_659
+	assert(row.pp == 15 and row.power == 73 and row.accuracy == 95)
+	assert(row.status == "burn" and row.chance == 30 and row.contact)
+	var words := []
+	Profiles.write(row, func(value): words.append(int(value)))
+	assert(words == [401, 659, 0, 0, 0, 4, 257, 0, 0, 1, 2, -1, 20])
+	for field in ["pp", "power", "routine", "chance"]:
+		var edited := imported.duplicate(true)
+		edited.move_659[field] += 1
+		assert(Profiles.from_pack(path, edited).has("error"))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
 func _initialize() -> void:
 	var allowed := 0
 	for id in range(622, 729):
@@ -17,6 +53,7 @@ func _initialize() -> void:
 	packet.encode_u32(24, 20)
 	packet.encode_u16(32802, 30)
 	assert(Profiles.valid_presentation(packet))
+	_check_battle_fields(packet)
 	for offset in [0,4,8,12,16,20,24,28,32800,32804,32808]:
 		var broken := packet.duplicate()
 		broken.encode_u32(offset, 0xffffffff)
