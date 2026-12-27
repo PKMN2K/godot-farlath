@@ -51,6 +51,7 @@ class Callbacks(unittest.TestCase):
         self.variables = {2: 0, 3: 0, 4: 12, 5: 1, 6: 12, 18: 33, 22: 13, 49: 75}
         self.stats = {13: 40, 14: 101, 1: 6, 8: 90, 10: 80, 11: 120, 12: 35, 17: 1}
         self.abilities = {}
+        self.categories = {}
         self.positions = {0: 0, 1: 1, 12: 3, 13: 4}
         self.redirected = []
         self.cpu.mem_write(0x200004, struct.pack("<II", 0x201000, 0x202000))
@@ -89,6 +90,8 @@ class Callbacks(unittest.TestCase):
         elif addr == 0x59658:
             self.assertLess(b, 24)
             result = mon(b)
+        elif addr == 0x840:
+            result = self.categories.get(a, self.responses[addr])
         elif addr == 0x7A594:
             result = self.abilities.get(a, self.stats[b]) if b == 17 else self.stats[b]
         elif addr == 0x7A51C:
@@ -429,6 +432,37 @@ class Callbacks(unittest.TestCase):
         self.stats[13] = 101
         self.event(678, 46)
         self.assertEqual(self.variables[65], 1)
+
+    def test_prankster_called_attacks(self):
+        self.stats[17] = 158
+        self.variables[18] = 94
+        self.responses[0x4A8] = 0
+        self.cpu.mem_write(0x20108C, bytes([2]))
+        self.cpu.mem_write(0x2010BC, struct.pack("<II", mon(1), (267 << 8) | 1))
+        for selection in (118, 119, 214, 267, 274, 382, 383):
+            self.categories[selection] = 0
+            self.cpu.mem_write(0x2010CC, struct.pack("<II", mon(0), (selection << 8) | 1))
+            self.event(678, 46)
+            self.assertEqual(self.variables.pop(65, 0), 1)
+            for airborne in (0x5086C, 0x4F94C):
+                self.responses[airborne] = 1
+                self.event(678, 46)
+                self.assertNotIn(65, self.variables)
+                self.responses[airborne] = 0
+            self.stats[17] = 1
+            self.event(678, 46)
+            self.assertNotIn(65, self.variables)
+            self.stats[17] = 158
+        # No inheritance from an old turn, an ally, a switch or Instruct.
+        self.cpu.mem_write(mon(0) + 0x162, struct.pack("<H", 267))
+        self.categories[689] = 0
+        for cmd in (0, (267 << 8) | 2, (689 << 8) | 1, (94 << 8) | 1):
+            self.cpu.mem_write(0x2010CC, struct.pack("<II", mon(0), cmd))
+            self.event(678, 46)
+            self.assertNotIn(65, self.variables)
+        self.cpu.mem_write(0x20108C, bytes([7]))
+        self.event(678, 46)
+        self.assertNotIn(65, self.variables)
 
     def test_order_matches_terrain(self):
         self.variables.update({18: 202, 25: 0})

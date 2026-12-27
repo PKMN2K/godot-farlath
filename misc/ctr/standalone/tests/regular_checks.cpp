@@ -1389,6 +1389,78 @@ static void exercise_triples() {
 	trainer_id = -1;
 }
 
+// A called attack still owes its priority to the original action. Instruct
+// starts a fresh action by the recipient and must not transfer Prankster.
+static void exercise_called_priority() {
+	const int was = num_abilities;
+	const int prankster = local_ability("Prankster"), levitate = local_ability("Levitate");
+	const int queen = local_ability("Queenly Majesty"), dazzling = local_ability("Dazzling");
+	struct Trial {
+		int serial, user, terrain, type, ability, guard;
+		bool quick, hit;
+	};
+	// Nature Power calls Psychic on Psychic Terrain and Thunderbolt on
+	// Electric Terrain. Copycat repeats Leafage, including against Dark.
+	const Trial cases[] = {
+		{ 267, -1, 10, 0, -1, 0, false, true },
+		{ 267, prankster, 10, 0, -1, 0, false, false },
+		{ 267, prankster, 10, 0, levitate, 0, false, true },
+		{ 267, prankster, 7, 15, -1, 0, false, false },
+		{ 267, -1, 7, 15, -1, 0, false, true },
+		{ 383, prankster, 0, 15, -1, 0, false, false },
+		{ 383, prankster, 0, 0, -1, queen, false, false },
+		{ 383, prankster, 0, 0, -1, dazzling, false, false },
+		{ 383, prankster, 0, 0, -1, 0, true, false },
+		{ 383, -1, 0, 15, -1, 0, false, true },
+		{ 383, prankster, 0, 0, -1, 0, false, true },
+		{ 383, prankster, 10, 0, -1, 0, false, false },
+	};
+	for (int format = 1; format <= 3; ++format) {
+		for (const Trial &test : cases) {
+			if (format == 3) {
+				triple_fixture();
+			} else {
+				fixture(format - 1);
+			}
+			const int pos = format == 3 ? 1 : 0, dst = FOES + pos;
+			Unit *a = unit_at(pos), *b = unit_at(dst);
+			a->p.changed_ability = test.user;
+			b->p.changed_ability = test.ability;
+			set_type(b, test.type);
+			battle_terrain = test.terrain;
+			if (test.guard) {
+				unit_at(format == 1 ? dst : FOES + 1 - pos)->p.changed_ability = test.guard;
+			}
+			fight.side[1].quick = test.quick;
+			fight.last = serial_index(670);
+			const int serial = test.serial;
+			cast_move(pos, serial, dst);
+			REQUIRE((b->p.hp < b->before) == test.hit);
+			REQUIRE(bool(fight.hit & (1 << dst)) == test.hit);
+			REQUIRE(a->p.pp[0] == moves[serial_index(serial)].pp - 1);
+		}
+		if (format > 1) {
+			if (format == 3) {
+				triple_fixture();
+			} else {
+				fixture(1);
+			}
+			unit_at(0)->p.changed_ability = prankster;
+			Unit *ally = unit_at(1), *b = unit_at(FOES + 1);
+			ally->p.changed_ability = -1;
+			set_type(b, 15);
+			battle_terrain = 10;
+			ally->last = serial_index(670);
+			ally->lock_aim = FOES + 1;
+			ally->turns = 0;
+			teach(&ally->p, 0, ally->last);
+			cast_move(0, 689, 1);
+			REQUIRE(b->p.hp < b->before && ally->p.pp[0] == moves[serial_index(670)].pp - 1);
+		}
+	}
+	num_abilities = was;
+}
+
 static void verify_multi(void) {
 	REQUIRE(advanced && num_species >= 2 && num_moves == 675 && ruby_terrain);
 	if (!problem) {
@@ -1412,6 +1484,7 @@ static void verify_multi(void) {
 				exercise_stat_transfer();
 				exercise_trap_switching();
 				exercise_triples();
+				exercise_called_priority();
 			}
 		}
 	}
@@ -1447,6 +1520,15 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 			}
 		}
 		interactive = true;
+	}
+	// Start at the command menu plays the opponent's Pollen Puff with
+	// the ordinary turn renderer. This does not run in production games.
+	if (interactive && arena_active && phase == READY && (held & KEY_START) && alive(FOES) && alive(0)) {
+		fight.post = false;
+		fight.total = fight.current = 0;
+		unit_at(FOES)->done = false;
+		queue_action(Choice{ .actor = FOES, .kind = STRIKE, .slot = 1, .target = 0 });
+		arena_next();
 	}
 	// Visual probes are restricted to the gameplay-check application.
 	if (interactive && (held & KEY_X) && battle_terrain != 10) {

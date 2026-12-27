@@ -195,7 +195,7 @@ func glb_bytes(data: PackedByteArray, rig = null, preview := "", painted := fals
 			else:
 				tex.fill_rect(cell,color)
 			if shiny:
-				if alternate.has(index):
+				if alternate.has(index) and not Battler.portrait_mask(materials.data,index):
 					var image2: Image = alternate[index].duplicate()
 					image2.convert(Image.FORMAT_RGBA8)
 					image2.resize(cell.size.x,cell.size.y,Image.INTERPOLATE_LANCZOS if painted else Image.INTERPOLATE_BILINEAR)

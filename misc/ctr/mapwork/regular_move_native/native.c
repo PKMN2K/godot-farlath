@@ -596,6 +596,36 @@ HANDLER(priority_order) {
 		}
 	}
 }
+// A move selector can resolve to a different move before the terrain
+// event. Use the attacker's command, never the previous turn's move alone.
+static uint selected_move(Battle b, Mon user) {
+	u8 *order = (u8 *)b + 0x10bc;
+	uint count = *((u8 *)b + 0x108c);
+	if (count > 6) {
+		return ~0u;
+	}
+	for (uint i = 0; i < count; i++, order += 16) {
+		if (*(Mon *)order == user && (order[4] & 15) == 1) {
+			return order[5] | (order[6] << 8);
+		}
+	}
+	return 0;
+}
+static uint terrain_action(Battle b, Mon actor, uint resolved) {
+	uint move = selected_move(b, actor);
+	switch (move) {
+		case 118: // Metronome
+		case 119: // Mirror Move
+		case 214: // Sleep Talk
+		case 267: // Nature Power
+		case 274: // Assist
+		case 382: // Me First
+		case 383: // Copycat
+			return move;
+		default:
+			return resolved;
+	}
+}
 EXT(psychic_guard) {
 	if (var(3) >= 24 || var(4) >= 24 || same_side(var(3), var(4))) {
 		return;
@@ -606,8 +636,10 @@ EXT(psychic_guard) {
 	if (aim == 10 || aim == 11 || aim == 12 || (aim == 8 && m != 195 && m != 563 && m != 579)) {
 		return;
 	}
+	Mon actor = pokemon(b, var(3));
+	m = terrain_action(b, actor, m);
 	int priority = (signed char)read_field(m, 6);
-	uint ability = stat(pokemon(b, var(3)), 17);
+	uint ability = stat(actor, 17);
 	if (ability == 158 && category(m) == 0) {
 		priority++;
 	}
@@ -629,18 +661,8 @@ static int preselected(Battle b, Mon t) {
 	if (moved(t, 1)) {
 		return 0;
 	}
-	u8 *order = (u8 *)b + 0x10bc;
-	uint count = *((u8 *)b + 0x108c);
-	if (count > 6) {
-		return 1;
-	}
-	for (uint i = 0; i < count; i++, order += 16) {
-		if (*(Mon *)order == t && (order[4] & 15) == 1) {
-			uint move = order[5] | (order[6] << 8);
-			return move == 117 || move == 264 || move == 690 || move == 704;
-		}
-	}
-	return 0;
+	uint move = selected_move(b, t);
+	return move == ~0u || move == 117 || move == 264 || move == 690 || move == 704;
 }
 static uint repeat_move(Battle b, Mon t) {
 	// Native forced-action slots 25 and 26 cover multi-turn attacks.

@@ -33,7 +33,7 @@
 
 #include <stdint.h>
 
-// BMT1 is little-endian. Offsets into the pixel bank and curve samples are
+// BMT1/BMT2 data is little-endian. Offsets into the pixel bank and curve samples are
 // relative to their respective tables. No native pointers appear on disk.
 namespace Battler {
 enum { MAX_TEXTURES = 48,
@@ -45,7 +45,10 @@ enum { EFFECT = 1,
 	IRIS = 8,
 	CULL = 16,
 	BIND_NORMAL = 32,
-	REFLECTION = 64 };
+	REFLECTION = 64,
+	HIDDEN = 128 };
+enum : uint32_t { BMT1 = 0x31544d42,
+	BMT2 = 0x32544d42 };
 
 // Signed red, green and blue PICA lookup tables precede the image data.
 constexpr unsigned TABLE_BYTES = 3 * 256 * sizeof(uint32_t);
@@ -83,10 +86,10 @@ static_assert(sizeof(Header) == 32 && sizeof(Surface) == 216 && sizeof(Image) ==
 		sizeof(Track) == 16 && sizeof(Corner) == 8 && sizeof(Offset) == 8);
 
 inline bool header_ok(const Header &h, unsigned bytes, unsigned vertices) {
-	if (h.magic != 0x31544d42 || h.bytes != bytes || bytes > MAX_PACKET ||
+	if ((h.magic != BMT1 && h.magic != BMT2) || h.bytes != bytes || bytes > MAX_PACKET ||
 			!vertices || h.vertices != vertices || vertices > 3 * 12288 ||
 			!h.surfaces || h.surfaces > MAX_SURFACES || !h.textures ||
-			h.textures > MAX_TEXTURES || h.tracks > 18 * 3 * MAX_SURFACES) {
+			h.textures > MAX_TEXTURES || h.tracks > 18 * (h.magic == BMT2 ? 4 : 3) * h.surfaces) {
 		return false;
 	}
 	unsigned first = sizeof(Header) + h.surfaces * sizeof(Surface) + 2 * h.textures * sizeof(Image) + h.tracks * sizeof(Track);
@@ -143,7 +146,7 @@ struct View {
 		unsigned prefix = 0;
 		for (unsigned i = 0; i < h->surfaces; ++i) {
 			const Surface &s = surfaces[i];
-			if (!s.count || s.count > remaining || s.count % 3 || s.flags > 127 || !valid_stages(s)) {
+			if (!s.count || s.count > remaining || s.count % 3 || s.flags > (h->magic == BMT2 ? 255u : 127u) || !valid_stages(s)) {
 				return false;
 			}
 			if (s.flags & REFLECTION) {
@@ -180,15 +183,26 @@ struct View {
 			}
 		}
 		unsigned count = 0;
-		uint32_t seen[3 * MAX_SURFACES] = {};
+		const unsigned uv_keys = h->surfaces * 3;
+		const unsigned keys = uv_keys + (h->magic == BMT2 ? h->surfaces : 0);
+		const unsigned capacity = (h->corners - (reinterpret_cast<const uint8_t *>(values) - static_cast<const uint8_t *>(data))) / sizeof(Offset);
+		uint32_t seen[4 * MAX_SURFACES] = {};
 		for (unsigned i = 0; i < h->tracks; ++i) {
 			const Track &t = tracks[i];
-			if (!t.slot || t.slot > 18 || t.key >= h->surfaces * 3 ||
-					!t.samples || t.samples > 301 || t.offset != count * sizeof(Offset) ||
+			if (!t.slot || t.slot > 18 || t.key >= keys ||
+					!t.samples || t.samples > 301 || t.samples > capacity - count || t.offset != count * sizeof(Offset) ||
 					(seen[t.key] & (1u << t.slot))) {
 				return false;
 			}
 			seen[t.key] |= 1u << t.slot;
+			if (t.key >= uv_keys) {
+				for (unsigned k = 0; k < t.samples; ++k) {
+					const Offset &v = values[count + k];
+					if ((v.u != 0.f && v.u != 1.f) || v.v != 0.f) {
+						return false;
+					}
+				}
+			}
 			count += t.samples;
 		}
 		if (reinterpret_cast<const uint8_t *>(values) - static_cast<const uint8_t *>(data) + count * sizeof(Offset) != h->corners) {
@@ -205,8 +219,14 @@ struct View {
 
 	// Matrix interpolation must never smear two expression cells together.
 	// Sample the last authored 30 Hz key, holding the final frame on a hit.
-	void evaluate(unsigned slot, float sample, Offset *out) const {
+	// BMT2 appends one discrete visibility key per surface after all UV keys.
+	// Recompute the mask on every pose so an interrupted action cannot leak.
+	uint32_t evaluate(unsigned slot, float sample, Offset *out) const {
+		uint32_t visible = 0;
 		for (unsigned i = 0; i < h->surfaces; ++i) {
+			if (!(surfaces[i].flags & HIDDEN)) {
+				visible |= 1u << i;
+			}
 			for (int j = 0; j < 3; ++j) {
 				const Unit &u = surfaces[i].unit[j];
 				out[3 * i + j] = { u.tx, u.ty };
@@ -217,9 +237,16 @@ struct View {
 			if (t.slot == slot) {
 				unsigned frame = !(sample > 0) ? 0 : sample >= t.samples ? t.samples - 1
 																		 : (unsigned)sample;
-				out[t.key] = values[t.offset / sizeof(Offset) + frame];
+				const Offset &v = values[t.offset / sizeof(Offset) + frame];
+				if (t.key < 3 * h->surfaces) {
+					out[t.key] = v;
+				} else {
+					uint32_t bit = 1u << (t.key - 3 * h->surfaces);
+					visible = v.u == 1.f ? visible | bit : visible & ~bit;
+				}
 			}
 		}
+		return visible;
 	}
 };
 } // namespace Battler

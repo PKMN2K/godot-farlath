@@ -3,6 +3,8 @@ extends RefCounted
 ## GLB mesh, rest atlas and animation channels remain usable independently.
 const KEY := "MTE_battler_materials"
 const MAGIC := 0x31544d42 # BMT1
+const WITH_VISIBILITY := 0x32544d42 # BMT2
+const HIDDEN := 128
 const LIMIT := 8 * 1024 * 1024
 const BPP := [32,24,16,16,16,16,16,8,8,8,4,4,4,8]
 const SURFACE := 216
@@ -18,7 +20,7 @@ static func extract(data: PackedByteArray, doc: Dictionary, parts: Array) -> Dic
 	if not extensions.has(KEY): return {}
 	var ext = extensions[KEY]
 	var section := 20 + data.decode_u32(12)
-	if not ext is Dictionary or ext.get("version") != 1 or ext.get("fps") != 30 or not ext.get("surfaces") is Array or not ext.get("textures") is Array:
+	if not ext is Dictionary or (ext.get("version")!=1 and ext.get("version")!=2) or ext.get("fps") != 30 or not ext.get("surfaces") is Array or not ext.get("textures") is Array:
 		return {"error":"Unsupported battler material version."}
 	var id := int(ext.get("bufferView",-1))
 	if id < 0 or id >= doc.get("bufferViews",[]).size() or section+8 > data.size() or data.decode_u32(section+4) != 0x004e4942:
@@ -29,6 +31,7 @@ static func extract(data: PackedByteArray, doc: Dictionary, parts: Array) -> Dic
 	if view.get("buffer") != 0 or start < 0 or start%4 or length < HEADER or length > LIMIT or length%4 or start > mini(data.decode_u32(section),data.size()-section-8)-length:
 		return {"error":"Invalid battler material range."}
 	var bytes := data.slice(section+8+start,section+8+start+length)
+	if bytes.decode_u32(0)!=(WITH_VISIBILITY if ext.version==2 else MAGIC): return {"error":"Battler packet version mismatch."}
 	var sha := HashingContext.new()
 	sha.start(HashingContext.HASH_SHA256)
 	sha.update(bytes)
@@ -61,14 +64,16 @@ static func valid_stages(b: PackedByteArray, at: int) -> bool:
 
 # Return the peak cost of one palette. Shared texture records count only once.
 static func validate(b: PackedByteArray, counts: PackedInt32Array) -> int:
-	if b.size()<HEADER or b.size()>LIMIT or b.decode_u32(0)!=MAGIC or b.decode_u32(4)!=b.size(): return -1
+	if b.size()<HEADER or b.size()>LIMIT or b.decode_u32(0) not in [MAGIC,WITH_VISIBILITY] or b.decode_u32(4)!=b.size(): return -1
 	var pixels := b.decode_u32(8)
 	var vertices := b.decode_u32(12)
 	var parts := b.decode_u32(16)
 	var textures := b.decode_u32(20)
 	var curves := b.decode_u32(24)
 	var uv := b.decode_u32(28)
-	if vertices<3 or vertices>3*12288 or parts<1 or parts>16 or parts!=counts.size() or textures<1 or textures>48 or curves>864: return -1
+	var visibility := b.decode_u32(0)==WITH_VISIBILITY
+	var keys := parts*(4 if visibility else UNITS)
+	if vertices<3 or vertices>3*12288 or parts<1 or parts>16 or parts!=counts.size() or textures<1 or textures>48 or curves>18*keys: return -1
 	var images := HEADER + parts*SURFACE
 	var tracks := images + textures*32
 	var samples := tracks + curves*16
@@ -77,7 +82,7 @@ static func validate(b: PackedByteArray, counts: PackedInt32Array) -> int:
 	var prefix := 0
 	for i in parts:
 		var p := HEADER + i*SURFACE
-		if counts[i]<=0 or counts[i]%3 or b.decode_u32(p)!=counts[i] or b.decode_u32(p+4)>127 or not valid_stages(b,p): return -1
+		if counts[i]<=0 or counts[i]%3 or b.decode_u32(p)!=counts[i] or b.decode_u32(p+4)>(255 if visibility else 127) or not valid_stages(b,p): return -1
 		if b.decode_u32(p+4)&REFLECTION:
 			prefix=parts*TABLE_BYTES
 			if not b.decode_u32(p+4)&BIND_NORMAL or pixels+prefix>b.size(): return -1
@@ -114,8 +119,12 @@ static func validate(b: PackedByteArray, counts: PackedInt32Array) -> int:
 		var slot := b.decode_u32(p)
 		var key := b.decode_u32(p+4)
 		var n := b.decode_u32(p+8)
-		if slot<1 or slot>18 or key>=parts*UNITS or n<1 or n>301 or b.decode_u32(p+12)!=next or seen.has(slot*48+key): return -1
-		seen[slot*48+key]=true
+		if slot<1 or slot>18 or key>=keys or n<1 or n>301 or b.decode_u32(p+12)!=next or seen.has(slot*keys+key): return -1
+		seen[slot*keys+key]=true
+		if samples+next+n*8>uv: return -1
+		if key>=parts*UNITS:
+			for j in range(samples+next,samples+next+n*8,8):
+				if b.decode_float(j) not in [0.0,1.0] or b.decode_float(j+4)!=0.0: return -1
 		next+=n*8
 	if samples+next!=uv: return -1
 	for j in range(samples,uv,4):
@@ -136,7 +145,7 @@ static func timing(packet: PackedByteArray, actions: Dictionary) -> bool:
 static func portrait_mask(packet: PackedByteArray, index: int) -> bool:
 	if packet.is_empty(): return false
 	var at := HEADER + index*SURFACE
-	if packet.decode_u32(at+16)==0: return true
+	if packet.decode_u32(at+4)&HIDDEN or packet.decode_u32(at+16)==0: return true
 	if not (packet.decode_u32(at+4)&1): return false
 	# Omit the stencil volumes and point emitters from CPU thumbnails.
 	# A textured flame core is the only effect with its own silhouette.

@@ -74,6 +74,13 @@ static void check_fixture() {
 	assert(!view.open(&lit, sizeof(lit), lit.header.bytes, 3));
 	lit.banks[0].start = lit.banks[1].start = TABLE_BYTES;
 	assert(view.open(&lit, sizeof(lit), lit.header.bytes, 3));
+	lit.surface.flags |= HIDDEN;
+	assert(!view.open(&lit, sizeof(lit), lit.header.bytes, 3));
+	lit.header.magic = BMT2;
+	assert(view.open(&lit, sizeof(lit), lit.header.bytes, 3));
+	Offset mapped_uv[3] = {};
+	assert(view.evaluate(1, 0, mapped_uv) == 0);
+	lit.header.magic = BMT1;
 	lit.surface.flags = REFLECTION;
 	assert(!view.open(&lit, sizeof(lit), lit.header.bytes, 3));
 	lit.surface.flags |= BIND_NORMAL;
@@ -106,6 +113,25 @@ static void check_fixture() {
 	assert(valid());
 	f.track.key = 3;
 	assert(!valid());
+	f.header.magic = BMT2;
+	f.surface.flags = HIDDEN;
+	assert(!valid()); // Reject fractional visibility.
+	f.keys[1] = { 1, 0 };
+	f.keys[2] = { 0, 0 };
+	assert(valid());
+	assert(view.evaluate(9, .99f, uv) == 0);
+	assert(view.evaluate(9, 1.f, uv) == 1);
+	assert(view.evaluate(9, 1.99f, uv) == 1);
+	assert(view.evaluate(1, 1.5f, uv) == 0);
+	assert(view.evaluate(9, 51, uv) == 0);
+	f.track.key = 4;
+	assert(!valid());
+	f.track.key = 3;
+	f.track.samples = 4;
+	assert(!valid());
+	f.track.samples = 3;
+	f.surface.flags = 0;
+	f.header.magic = BMT1;
 	f.track.key = 0;
 	f.track.offset = 8;
 	assert(!valid());
@@ -137,9 +163,13 @@ int main(int argc, char **argv) {
 		for (unsigned t = 0; t < h.tracks; ++t) {
 			const Track &track = view.tracks[t];
 			for (unsigned j = 0; j < track.samples; ++j) {
-				view.evaluate(track.slot, j + .5f, uv);
+				const uint32_t mask = view.evaluate(track.slot, j + .5f, uv);
 				const Offset &key = view.values[track.offset / sizeof(Offset) + j];
-				assert(key.u == uv[track.key].u && key.v == uv[track.key].v);
+				if (track.key < 3 * h.surfaces) {
+					assert(key.u == uv[track.key].u && key.v == uv[track.key].v);
+				} else {
+					assert(((mask >> (track.key - 3 * h.surfaces)) & 1u) == (unsigned)key.u);
+				}
 			}
 		}
 	}

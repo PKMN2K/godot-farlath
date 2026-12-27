@@ -1481,13 +1481,16 @@ static void apply_secondary(int pos, int target, int rule, const Move *m, int sl
 	}
 }
 static bool draws_element(const Unit *u, int type);
-static bool can_connect(int pos, int target, int rule, const Move *m) {
+static bool can_connect(int pos, int target, int rule, const Move *m, const Move *caller = nullptr) {
 	Unit *a = unit_at(pos), *b = unit_at(target);
 	if (pos == target) {
 		return true;
 	}
 	TeamSide *def = &fight.side[team_of(target)];
-	int priority = move_priority(a, m);
+	// Nature Power and Copycat inherit the calling action's priority.
+	// Aim, type and contact still belong to the move being executed.
+	const Move *action = caller ? caller : m;
+	int priority = move_priority(a, action);
 	bool enemy = team_of(pos) != team_of(target);
 	bool ignore = ignores_defender(a) || bypasses_ability(m);
 	bool direct = m->aim != WHOLE_FIELD && m->aim != FOE_FIELD && m->aim != OWN_FIELD && (m->aim != EVERYONE || rule == 339 || rule == 350 || rule == 114);
@@ -1495,7 +1498,7 @@ static bool can_connect(int pos, int target, int rule, const Move *m) {
 		announce("Psychic Terrain blocked it.");
 		return false;
 	}
-	if (enemy && direct && named_ability(a, "Prankster") && m->category == 2 && has_type(&b->p, 15) && !(m->flags & 16 && (b->magic_coat || (!ignore && named_ability(b, "Magic Bounce"))))) {
+	if (enemy && direct && named_ability(a, "Prankster") && action->category == 2 && has_type(&b->p, 15) && !(m->flags & 16 && (b->magic_coat || (!ignore && named_ability(b, "Magic Bounce"))))) {
 		return false;
 	}
 	if (enemy && direct && priority > 0 && !ignore) {
@@ -1964,13 +1967,13 @@ static void cancel_sequence(Unit *a) {
 	a->locked = a->charging = a->rampage = a->bide = a->rollout = a->uproar = 0;
 	a->vanished = false;
 }
-static void perform_arena_move(int pos, int slot, int target, int id, int depth, bool called = false) {
+static void perform_arena_move(int pos, int slot, int target, int id, int depth, const Move *caller = nullptr) {
 	Unit *a = unit_at(pos);
 	Partner *p = &a->p;
 	Move m = id < 0 ? fallback : moves[id];
 	// Instruct starts a separate action. Only a move invoked in place of
 	// its caller loses its move-specific ability bypass.
-	m.called = called;
+	m.called = caller != nullptr;
 	int rule = id < 0 ? 254 : move_rule(moves + id);
 	if (!alive(target)) {
 		if (fight.foes == 3 && (m.aim == SELECT_ONE || m.aim == ONE_FOE)) {
@@ -2025,7 +2028,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 			announce("The move failed.");
 			return;
 		}
-		perform_arena_move(pos, slot, target, call_id, depth + 1, true);
+		perform_arena_move(pos, slot, target, call_id, depth + 1, caller ? caller : &m);
 		return;
 	}
 	if (depth && id != a->last && a->last >= 0 && moves[a->last].routine == 241) {
@@ -2210,7 +2213,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 		if (rule == 292 && !has_type(&d->p, type_at(p, 0)) && (type_at(p, 1) < 0 || !has_type(&d->p, type_at(p, 1)))) {
 			continue;
 		}
-		if (!can_connect(pos, j, rule, &m)) {
+		if (!can_connect(pos, j, rule, &m, caller)) {
 			if (!detail_line[0]) {
 				announce("It missed!");
 			}
@@ -2284,7 +2287,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 		int hits = hit_total(pos, &m, rule), landed = 0;
 		bool sub = d->sub != 0;
 		for (int k = 0; k < hits && alive(pos) && alive(j); k++) {
-			if (rule == 104 && k && !can_connect(pos, j, rule, &m)) {
+			if (rule == 104 && k && !can_connect(pos, j, rule, &m, caller)) {
 				break;
 			}
 			int loss = one_hit(pos, j, m, rule, k, spread, slot);

@@ -294,11 +294,11 @@ static bool render(int id, int start, unsigned slot, float sample, bool shiny,
 		float x, float y, float z, float angle, float size) {
 	const View &view = active[id]->view;
 	Offset offset[3 * MAX_SURFACES];
-	view.evaluate(slot ? slot : PET_IDLE, sample, offset);
+	const uint32_t visible = view.evaluate(slot ? slot : PET_IDLE, sample, offset);
 	bool painted = art[id].custom == ART_PAINTED;
 	bool haze = false;
 	for (unsigned i = 0; i < view.h->surfaces; ++i) {
-		if ((view.surfaces[i].flags & (BLEND | EFFECT)) == (BLEND | EFFECT)) {
+		if ((visible & (1u << i)) && (view.surfaces[i].flags & (BLEND | EFFECT)) == (BLEND | EFFECT)) {
 			haze = true;
 		}
 	}
@@ -316,7 +316,7 @@ static bool render(int id, int start, unsigned slot, float sample, bool shiny,
 			base += s.count;
 			bool effect = s.flags & EFFECT;
 			// Do not paint an untextured clipping volume as a white box.
-			if (!s.unit[0].image) {
+			if (!(visible & (1u << i)) || !s.unit[0].image) {
 				continue;
 			}
 			bool overlay_pass = s.flags & (EFFECT | BLEND | IRIS);

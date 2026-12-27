@@ -96,6 +96,8 @@ Terrain Extender increases the duration when the holder creates terrain. Eject B
 
 For the private ARM tests, run `make -C misc/ctr/standalone regular-checks`. Put makerom, bannertool and mte-lua next to the diagnostic mte.elf in build/regular-checks. Set MTE_CTR_HOME to that directory, then run the private gameplay check below using a separate trainer project containing all 675 moves. Use a test copy without the optional field notebook program so the builder selects the diagnostic ELF. Retain the assigned terrain, characters, party artwork and UI images. Open both outputs in separate Azahar profiles. The on-screen total includes catalog checks, stat bounds and interaction assertions. The count includes each assertion in each scenario.
 
+The diagnostics check the priority of moves called by Nature Power and Copycat in singles, doubles and triples. The original action supplies priority while the called move supplies its targets and damage. Instruct starts a separate action for the instructed battler. After the checks pass, press R for a single, A for a double or Y for a triple. At the command menu, press Start to run the opponent’s Pollen Puff through the turn renderer.
+
 For production, switch MTE_CTR_HOME back to build and use the regular mte.elf. For a project combining the notebook with regular move presentations, install the updated mte-notebook-icons.elf in the same directory. The builder prefers that program over the embedded field program when it is available. An older embedded program can otherwise omit these fixes.
 
 ### Private UI gameplay checks
@@ -546,9 +548,11 @@ python tools/battler_materials.py "/path/to/pack" updated.glb --reader "/path/to
 
 The exporter reads the matching GLB in `MTE/`, the working BCH in `ORAS/` and the original model and both texture banks in `ORAS/Source/`. Preserve the mesh, material and triangle order across the GLB and the working BCH. The exporter checks the source positions. A model with changed topology needs a matching base export first.
 
-The editor verifies the payload digest, surface names, triangle counts and clip lengths. In both MTEZ modes the partner flags indicate skeletal data (1), a BMT1 packet (2) and an alternate portrait atlas (4). Flags 0 and 1 retain their previous layout. The packet follows the portrait data and precedes joint weights. Only the active battlers need resident material tables. Texture banks load on demand.
+The editor verifies the payload digest, surface names, triangle counts and clip lengths. In both MTEZ modes the partner flags indicate skeletal data (1), a BMT1 or BMT2 packet (2) and an alternate portrait atlas (4). Flags 0 and 1 retain their previous layout. The packet follows the portrait data and precedes joint weights. Only the active battlers need resident material tables. Texture banks load on demand.
 
 BMT1 stores per-corner coordinates and color, three texture units per surface, native texture data, render state and sampled UV offsets. The game uses the pose clock and holds each 30 Hz expression key until the next sample. A missing track keeps the material's base offset. Slot 8 is preserved for editing and excluded from battle playback. The renderer uses the project's lighting and ink, the exported texture stages and stencil volumes, and camera-facing quads for smoke emitters. Special geometry, particle motion and lighting can differ from the original game.
+
+For a model that changes visible meshes during a clip, add `--battle original.pb` with the matching original battle archive. BMT2 records the visibility of each animated surface separately from UV offsets. Meshes that share a material can have different visibility. Each clip starts with the model’s default visibility and the renderer holds the latest key on the pose clock. The portrait uses the default visibility for both texture banks. Save the original PB for later exports. Re-exporting a BMT2 file requires that input. Install the matching editor and runtime together before using these models. Older BMT1 packets still load.
 
 Run the public checks from the repository root. For a private storage comparison, pass `-- /path/to/check-project` to the Godot command with only regenerated battler GLBs in its `models/` folder. The test compares the descriptors and payload bytes written in both modes.
 

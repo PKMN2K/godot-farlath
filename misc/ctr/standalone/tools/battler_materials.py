@@ -121,6 +121,91 @@ def coords(model, name, binary, doc, primitive):
     return np.concatenate([st.view("u1"), rgb], axis=-1).tobytes()
 
 
+def visibility_tracks(source, reader, actions, model):
+    """Read PB companions without renumbering missing movement slots."""
+    if source is None:
+        return {}
+    ra = reader[0]
+    data = ra.decompress(source)
+    require(data[:2] == b"PB", "Expected the battle PB archive")
+    slots = {int(name.partition("_")[0]) for name in actions}
+    mesh_names = {mesh.name for mesh in model.meshes}
+    tracks = {}
+    for blob, number in ra.sections(data):
+        slot = number - 1  # PB directory entry 0 holds the skeleton.
+        if slot not in slots or blob[:4] != b"BCH\0":
+            continue
+        h = ra.H3D(blob)
+        for pos in h.entries(10):
+            end = struct.unpack_from("<f", h.data, pos + 8)[0]
+            require(0 <= end <= 300 and end.is_integer(), "Bad visibility clip length")
+            for ref in h.array(pos + 12, 4, 4096):
+                at = h.uint(ref)
+                name = h.name(at)
+                if name not in mesh_names:
+                    continue
+                kind, start, last, _, ptr, count = struct.unpack_from("<IffIII", h.data, at + 4)
+                require(
+                    kind == 0x8002F and start == 0 and last == count - 1 and 1 <= count <= end + 1,
+                    "Unsupported visibility curve on " + name,
+                )
+                size = (count + 7) // 8
+                require(h.root <= ptr <= len(h.data) - size, "Missing visibility keys")
+                keys = np.unpackbits(np.frombuffer(h.data, "u1", size, ptr), bitorder="little")[:count]
+                values = np.pad(keys, (0, int(end) + 1 - count), mode="edge")
+                curves = tracks.setdefault(name, {})
+                require(slot not in curves, "Repeated visibility track")
+                curves[slot] = values
+    return {name: curves for name, curves in tracks.items() if any(not v.all() for v in curves.values())}
+
+
+def split_surfaces(doc, model, binary, visibility):
+    """Keep one draw per contiguous run of triangles controlled by the same node."""
+    result = []
+    for primitive in doc["meshes"][0]["primitives"]:
+        material = doc["materials"][primitive["material"]]
+        name = material["name"]
+        raw = coords(model, name, binary, doc, primitive)
+        runs = []
+        for mesh in model.meshes:
+            if model.materials[mesh.material].name != name:
+                continue
+            node = mesh.name if mesh.name in visibility else None
+            count = sum(tris.size for tris, _, _ in mesh.parts)
+            if runs and runs[-1][0] == node:
+                runs[-1][1] += count
+            else:
+                runs.append([node, count])
+        first = 0
+        for node, count in runs:
+            curves = visibility.get(node, {})
+            hidden = 1 in curves and not curves[1][0]
+            part = primitive
+            if len(runs) > 1 or hidden:
+                part = copy.deepcopy(primitive)
+                accessor = doc["accessors"][primitive["indices"]].copy()
+                require("sparse" not in accessor and primitive.get("mode", 4) == 4, "Need indexed triangles")
+                width = {5121: 1, 5123: 2, 5125: 4}[accessor["componentType"]]
+                accessor.update(byteOffset=accessor.get("byteOffset", 0) + width * first, count=count)
+                for k in ("min", "max"):
+                    accessor.pop(k, None)
+                part["indices"] = len(doc["accessors"])
+                doc["accessors"].append(accessor)
+                mat = copy.deepcopy(material)
+                mat["name"] += f"_Part{len(result)}"
+                if hidden:
+                    # A basic glTF viewer shows only the rest expression.
+                    mat.update(alphaMode="MASK", alphaCutoff=0.5)
+                    pbr = mat["pbrMetallicRoughness"]
+                    pbr.setdefault("baseColorFactor", [1, 1, 1, 1])[3] = 0
+                part["material"] = len(doc["materials"])
+                doc["materials"].append(mat)
+            result.append((part, name, raw[first * 8 : (first + count) * 8], curves, hidden))
+            first += count
+        require(first * 8 == len(raw), "Bad triangle partition on " + name)
+    return result
+
+
 def battle_record(source, reader):
     """Read a Rev 2 model group's final PC member, with or without LZ."""
     raw = source if source[:2] == b"PC" else reader[0].decompress(source)
@@ -134,7 +219,7 @@ def battle_record(source, reader):
     return dict(cm_per_unit=1, cm_height=height or 100, cm_adjust_height=adjusted, camera_class=camera if height else 1)
 
 
-def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle_config=None):
+def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle_config=None, battle=None):
     ra, rp, ma = reader
     json_size = struct.unpack_from("<I", glb, 12)[0]
     doc = json.loads(glb[20 : 20 + json_size])
@@ -145,7 +230,7 @@ def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle
     if EXT in doc.get("extensions", {}):
         previous = doc["extensions"][EXT]
         require(
-            previous["version"] == 1 and previous["bufferView"] == len(doc["bufferViews"]) - 1,
+            previous["version"] in (1, 2) and previous["bufferView"] == len(doc["bufferViews"]) - 1,
             "Use the unmodified fallback GLB",
         )
         for key in (EXT, VARIANT):
@@ -155,8 +240,11 @@ def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle
         for primitive in doc["meshes"][0]["primitives"]:
             if VARIANT in primitive.get("extensions", {}):
                 del primitive["extensions"][VARIANT]
+        if previous["version"] == 2:
+            require(battle is not None, "Supply the original battle PB for this GLB")
+            doc["meshes"][0]["primitives"] = previous["originalPrimitives"]
         for key, count in previous["originalCounts"].items():
-            require(key in ("images", "textures", "materials", "bufferViews"), "Invalid saved sizes")
+            require(key in ("images", "textures", "materials", "bufferViews", "accessors"), "Invalid saved sizes")
             del doc[key][count:]
         del binary[previous["originalBytes"] :]
     require(VARIANT not in doc.get("extensions", {}), "Input already defines material variants")
@@ -171,7 +259,15 @@ def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle
         materials = {name.removeprefix("GJ_"): data for name, data in materials.items()}
     banks = [textures(src, reader) for src in (regular, shiny)]
     clips = list(ma.clips(model_file))
-    primitives = doc["meshes"][0]["primitives"]
+    actions = {a["name"] for a in doc["animations"]}
+    visibility = visibility_tracks(battle, reader, actions, model)
+    original_parts = doc["meshes"][0]["primitives"]
+    if visibility:
+        original_parts = copy.deepcopy(original_parts)
+        sizes["accessors"] = len(doc["accessors"])
+    parts = split_surfaces(doc, model, binary, visibility)
+    primitives = [x[0] for x in parts]
+    doc["meshes"][0]["primitives"] = primitives
     names = [doc["materials"][p["material"]]["name"] for p in primitives]
     require(0 < len(names) <= 16 and len(names) == len(set(names)), "Unexpected material layout")
     views, pixels, uv, surfaces = {}, bytearray(), bytearray(), bytearray()
@@ -181,7 +277,7 @@ def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle
         references = states(lighting_reference, reader)
         # One fixed-size record per surface keeps image offsets unambiguous
         # for mixed materials. No table prefix is added to legacy packets.
-        for name in names:
+        for _, name, _, _, _ in parts:
             target = materials[name][0]
             src = references.get("GJ_" + name) or references.get(name)
             if not target.textures[2].lower().endswith("nor"):
@@ -220,9 +316,8 @@ def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle
     animated = {(t.material, (t.target - 21) // 3) for c in clips for t in c.tracks}
     cache = {}
     variant_count = 0
-    for name, primitive in zip(names, primitives):
+    for primitive, name, raw, _, hidden in parts:
         mat, reg = materials[name]
-        raw = coords(model, name, binary, doc, primitive)
         uv.extend(raw)
         effect = name.lower().startswith("fire") or "PokeFire" in mat.shader
         flags = int(effect) | (2 if reg.get(0x101, 0) == 0x76760000 else 0)
@@ -237,6 +332,7 @@ def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle
             flags |= 32
             if name in lit:
                 flags |= 64
+        flags |= 128 if hidden else 0
         surfaces.extend(words(len(raw) // 8, flags, reg.get(0x104, 0), reg.get(0x105, 0)))
         for i in range(3):
             mode, x, y, rot, s, t = mat.uv[6 * i : 6 * i + 6]
@@ -279,7 +375,12 @@ def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle
 
     # Fixed-rate offsets are sampled on the same endpoints as the pose.
     tracks, samples, dynamic = bytearray(), bytearray(), set()
-    actions = {a["name"] for a in doc["animations"]}
+
+    def append_track(slot, key, pair):
+        require(1 <= slot <= 18 and 1 <= len(pair) <= 301, "Invalid action range")
+        tracks.extend(words(slot, key, len(pair), len(samples)))
+        samples.extend(pair.tobytes())
+
     for clip in clips:
         require(clip.name in actions, "Material action has no pose " + clip.name)
         slot = int(clip.name.split("_", 1)[0])
@@ -288,9 +389,9 @@ def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle
                 # BMT1 supports UV offsets only. Keep constant emission.
                 continue
             require(track.target in (21, 24, 27), "Unsupported track type")
-            if track.material not in names:
+            indices = [i for i, part in enumerate(parts) if part[1] == track.material]
+            if not indices:
                 continue
-            part = names.index(track.material)
             unit = (track.target - 21) // 3
             start = materials[track.material][0].uv[unit * 6 + 4 : unit * 6 + 6]
             pair = np.empty((clip.samples, 2), dtype="<f4")
@@ -303,15 +404,38 @@ def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle
                 pair = pair[:1]
             else:
                 dynamic.add(track.material)
-            tracks.extend(words(slot, part * 3 + unit, len(pair), len(samples)))
-            samples.extend(pair.tobytes())
+            for part in indices:
+                append_track(slot, part * 3 + unit, pair)
+    for i, (_, _, _, curves, hidden) in enumerate(parts):
+        for slot, keys in sorted(curves.items()):
+            if (keys == keys[0]).all():
+                if bool(keys[0]) != hidden:
+                    continue
+                keys = keys[:1]
+            pair = np.zeros((len(keys), 2), dtype="<f4")
+            pair[:, 0] = keys
+            append_track(slot, 3 * len(parts) + i, pair)
     require(len(surfaces) == len(names) * 216, "Bad surface stride")
     meta = surfaces + b"".join(views.values()) + tracks + samples
     offset = 32 + len(meta)
     total = offset + len(uv) + len(pixels)
-    header = words(0x31544D42, total, offset + len(uv), len(uv) // 8, len(names), len(views), len(tracks) // 16, offset)
+    header = words(
+        0x32544D42 if visibility else 0x31544D42,
+        total,
+        offset + len(uv),
+        len(uv) // 8,
+        len(names),
+        len(views),
+        len(tracks) // 16,
+        offset,
+    )
     packet = header + meta + uv + pixels
-    require(total <= 8 * 1024 * 1024 and len(views) <= 48 and len(tracks) // 16 <= 864, "Material packet too large")
+    require(
+        total <= 8 * 1024 * 1024
+        and len(views) <= 48
+        and len(tracks) // 16 <= 18 * len(parts) * (4 if visibility else 3),
+        "Material packet too large",
+    )
     ext = {
         "version": 1,
         "bufferView": add_view(packet),
@@ -322,6 +446,8 @@ def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle
         "originalCounts": sizes,
         "originalBytes": original,
     }
+    if visibility:
+        ext.update(version=2, originalPrimitives=original_parts)
     doc.setdefault("extensions", {})[EXT] = ext
     doc.setdefault("extensionsUsed", []).append(EXT)
     if variant_count:
@@ -361,6 +487,7 @@ if __name__ == "__main__":
     args.add_argument("--reader", required=True, type=Path)
     args.add_argument("--lighting-reference", type=Path, help="Matching PC or BCH with PokePack reflection tables")
     args.add_argument("--battle-config", type=Path, help="ORAS model group's eighth PC member (raw or LZ)")
+    args.add_argument("--battle", type=Path, help="Original battle PB with mesh visibility curves")
     options = args.parse_args()
 
     def one(pattern):
@@ -377,6 +504,7 @@ if __name__ == "__main__":
         load_reader(options.reader),
         options.lighting_reference.read_bytes() if options.lighting_reference else None,
         options.battle_config.read_bytes() if options.battle_config else None,
+        options.battle.read_bytes() if options.battle else None,
     )
     with options.output.open("xb") as output:
         output.write(result)
