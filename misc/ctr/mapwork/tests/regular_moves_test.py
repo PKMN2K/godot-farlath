@@ -38,6 +38,39 @@ class RegularMovesTest(unittest.TestCase):
             else:
                 self.assertEqual(bg[i : i + 8], template[i : i + 8])
 
+    def test_field_geometry(self):
+        # Only synthetic headers, public engine dimensions and sentinel colors.
+        template = bytearray(0x13980)
+        struct.pack_into("<4s5I", template, 0, b"BG\x04\0", 128, 0x12F00, 0x13180, 0x13700, 0x13980)
+        struct.pack_into("<III", template, 128 + 20, 0x3B80, 0x12480, 0x12480)
+        struct.pack_into("<I", template, 128 + 52, 0x9DC)
+        for cmd in (0x39C0, 0x39F0, 0x3A20):
+            struct.pack_into("<I", template, 128 + cmd, 0x1800)
+        for i, cmd in enumerate((0x30C0, 0x3280, 0x3440, 0x35F0, 0x37A0)):
+            ref = ((39 if i == 1 else 40) << 25) | ((cmd - 0x2240) // 4)
+            struct.pack_into("<I", template, 128 + 0x12480 + 4 * i, ref)
+        for i in range(8):
+            struct.pack_into("<f", template, 0x13180 + 0x254 + 60 * i, 600)
+        field = bytearray(84844)
+        struct.pack_into("<4sIII", field, 0, b"PTF1", 750, 6, 7)
+        field[17024:21120] = b"x" * 4096
+        rows = [b"original"] * 158
+        rows[154] = moves.framed(template)
+        raw = moves.rebuild(b"CRAG" + bytes(24), rows)
+        result = moves.members(moves.psychic_field(raw, field))
+        self.assertEqual(result[:-1], rows)
+        bg = moves.inflate_field(result[-1])
+        self.assertEqual(moves.word(bg, 20), len(bg))
+        self.assertEqual(bg[0x3C00:0x4C00], field[17024:21120])
+        self.assertEqual(moves.word(bg, 128 + 0x3288), 1680)
+        self.assertEqual(moves.word(bg, 128 + 0x3448), 900)
+        for bad in (field[:-4], bytearray(len(field))):
+            with self.assertRaises(ValueError):
+                moves.psychic_field(raw, bad)
+        struct.pack_into("<H", field, 29312 + 261 * 40, 261)
+        with self.assertRaises(ValueError):
+            moves.psychic_field(raw, field)
+
     def test_psychic_transition(self):
         rows = {113: bytearray(530), 1001: bytearray(312)}
         struct.pack_into("<I", rows[113], 458, 5)

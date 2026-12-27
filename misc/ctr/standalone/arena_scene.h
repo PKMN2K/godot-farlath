@@ -34,7 +34,7 @@
 #include "move_drawing.h"
 
 // Stagger wild groups so all five targets stay visible behind the player.
-static void arena_scene(int start, float t, uint32_t ground) {
+static void arena_scene(int start, float t, bool field, uint32_t ground) {
 	float angle[LANES], x[LANES], y[LANES] = { 0 }, z[LANES], scale[LANES] = { 0 }, u = progress();
 	BattlePose poses[LANES] = { 0 };
 	float hit = 0;
@@ -70,9 +70,10 @@ static void arena_scene(int start, float t, uint32_t ground) {
 		if (!lane_on_stage(k) || (!foe && phase == ARRIVE_FOE) || (foe && caught_rewards())) {
 			continue;
 		}
-		float r = n == 5 ? .65f : n == 3 ? .78f : n == 2 ? 1.07f
+		float r = n == 5 ? .65f : n == 3 ? .78f
+				: n == 2				 ? 1.07f
 										 : 1.27f;
-		if (!ruby_terrain) {
+		if (!ruby_terrain && !field) {
 			disc(x[k], .006f, z[k], r, r * .86f, ink(0xc5e580));
 			disc(x[k], .009f, z[k], r * .93f, r * .79f, ink(ground));
 		}

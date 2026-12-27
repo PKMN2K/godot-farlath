@@ -169,14 +169,14 @@ func _import_moves() -> void:
 		var prompt:=ConfirmationDialog.new()
 		prompt.title="Import standalone moves"
 		prompt.dialog_text="Append missing records from move_001 through move_621? Existing IDs stay unchanged.\nThe new moves will be available in the level-up and egg move lists."
-		if pack: prompt.dialog_text="Append missing records from this %d-move pack? Existing IDs and move assignments stay unchanged."%rows.size()
+		if pack: prompt.dialog_text="Import missing records and compatible animation updates from this %d-move pack? Existing IDs and move assignments stay unchanged."%rows.size()
 		prompt.confirmed.connect(func():
 			prompt.queue_free()
 			var issue:=append_moves(rows)
 			if issue: message.text=issue
 			else:
 				_load_table(rows.keys()[0] if pack else "move_001")
-				message.text="Imported missing move profiles. Existing records were preserved."
+				message.text="Imported move profiles and compatible animation updates. Custom edits were preserved."
 		)
 		prompt.canceled.connect(prompt.queue_free)
 		add_child(prompt)
@@ -192,7 +192,7 @@ func append_moves(rows: Dictionary) -> String:
 	var all:=Context.read_table("moves")
 	var types:=Records.Battle.current_types()
 	for key in rows:
-		if all.has(key): continue
+		if all.has(key) and not preload("move_profiles.gd").field_upgrade(key,all[key],rows[key]): continue
 		var issue:=Records.validate("moves",rows[key],types)
 		if issue: return key+" • "+issue
 		all[key]=rows[key]

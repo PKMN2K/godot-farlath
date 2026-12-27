@@ -1383,6 +1383,14 @@ static void verify_multi(void) {
 	REQUIRE(advanced && num_species >= 2 && num_moves == 675 && ruby_terrain);
 	if (!problem) {
 		rng = 304831;
+		if (psychic_art) {
+			const MovePresentation *packet = moves[serial_index(678)].presentation;
+			REQUIRE(packet && packet->terrain() == psychic_art);
+			REQUIRE(MovePresentation::valid_field(psychic_art));
+			const unsigned length = psychic_art - reinterpret_cast<const uint8_t *>(packet) + MovePresentation::FIELD_BYTES;
+			REQUIRE(packet->valid(length));
+			REQUIRE(!packet->valid(length - 4) && !packet->valid(length + 4));
+		}
 		exercise_new();
 		if (!problem) {
 			exercise_interactions();
@@ -1408,12 +1416,19 @@ static void verify_multi(void) {
 	say(problem ? "Move check failed" : "Move checks passed", line, FIELD);
 }
 extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
-	// After the report, Y opens an interactive triple for screen and controller checks.
+	// A opens a double, Y a triple and R a single for screen and controller checks.
 	static bool interactive;
 	int r = application_play(upper, lower, interactive ? held : 0, tx, ty);
-	if (frame > 30 && !problem && !interactive && (held & KEY_Y)) {
-		triple_fixture();
+	if (frame > 30 && !problem && !interactive && (held & (KEY_Y | KEY_R | KEY_A))) {
+		if (held & KEY_Y) {
+			triple_fixture();
+		} else {
+			fixture(held & KEY_R ? 0 : 1);
+		}
 		for (int k = 0; k < 6; ++k) {
+			if (!alive(k)) {
+				continue;
+			}
 			Unit *u = unit_at(k);
 			u->p.id = u->base = team_of(k);
 			for (int i = 0; i < 4; ++i) {
@@ -1421,6 +1436,13 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 			}
 		}
 		interactive = true;
+	}
+	// Visual probes are restricted to the gameplay-check application.
+	if (interactive && (held & KEY_X) && battle_terrain != 10) {
+		cast_move(0, 678, 0);
+	}
+	if (interactive && (held & KEY_L) && battle_terrain != 7) {
+		cast_move(0, 604, 0);
 	}
 	if (frame == 6) {
 		verify_multi();

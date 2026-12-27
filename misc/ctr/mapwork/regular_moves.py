@@ -417,7 +417,7 @@ def extend_messages(data, extra):
 
 
 def inflate_field(blob):
-    require(blob[:4] == b"\x11\x80\x39\x01", "Unexpected compressed terrain")
+    require(blob[:4] in (b"\x11\x80\x39\x01", b"\x11\x80\x72\x01"), "Unexpected compressed terrain")
     size = int.from_bytes(blob[1:4], "little")
     out = bytearray()
     pos = 4
@@ -443,7 +443,112 @@ def inflate_field(blob):
     return out
 
 
-def psychic_field(raw):
+def psychic_model(bg, field):
+    """Repack the seven field meshes into the five compatible 3DS draw groups."""
+    require(len(field) == 84844 and field[:4] == b"PTF1" and word(field, 4) == 750, "Invalid field packet")
+    require(len(bg) == 80256 and bg[:4] == b"BG\x04\0", "Expected Rev 2 field container")
+    mdl = bytearray(bg[128:0x12F00])
+    raw, end = struct.unpack_from("<II", mdl, 20)
+    require(raw == 0x3B80 and end == 0x12480, "Unexpected BCH layout")
+    commands = bytearray(mdl[:raw])
+    reloc = bytearray(mdl[end : end + word(mdl, 52)])
+    # Original ETC blocks for ground, wall, glow and haze. Convert the narrow
+    # halo to ETC1A4 with opaque coverage, retaining the color blocks.
+    data = bytearray(field[17024:21120] + field[25216:27264])
+    halo = field[27264:29312]
+    for i in range(256):
+        data += b"\xff" * 8 + halo[i * 8 : i * 8 + 8]
+    data += field[21120:25216] + field[128:16512]
+    require(len(data) == 0x7800, "Incorrect field texture layout")
+    for cmd in [0x39C0, 0x39F0, 0x3A20]:
+        require(word(commands, cmd) == 0x1800, "Incorrect halo address")
+        struct.pack_into("<HH", commands, cmd - 16, 128, 32)
+
+    # Each vertex contains position, three UV pairs and the original color.
+    # The Ruby materials have a single animated UV set. Preserve native vertex
+    # formats and use normals facing the center on the two curved walls.
+    meshes = [
+        (29312, 261, 900),
+        (41552, 301, 1140),
+        (55872, 151, 540),
+        (62992, 122, 240),
+        (68352, 41, 180),
+        (70352, 301, 1140),
+        (84672, 4, 6),
+    ]
+    vb = [0x3020, 0x31E0, 0x33A0, 0x3560, 0x3700]
+    ib = [0x30C0, 0x3280, 0x3440, 0x35F0, 0x37A0]
+    elements = []
+    for slot, group in enumerate([(3,), (1, 2), (0,), (5,), (4, 6)]):
+        struct.pack_into("<I", commands, vb[slot], len(data))
+        indices = []
+        count = 0
+        for i in group:
+            pos, n, num = meshes[i]
+            for j in range(n):
+                at = pos + 40 * j
+                x, y, z, u, v = struct.unpack_from("<5f", field, at)
+                red, green, blue, alpha = field[at + 36 : at + 40]
+                data += struct.pack("<3f", x, y + 0.5, z)
+                if slot in (1, 3):
+                    height = max(y, 0)
+                    length = (x * x + z * z + height * height) ** 0.5
+                    normal = (0.0, 1.0, 0.0) if i == 2 or not length else (-x / length, -height / length, -z / length)
+                    data += struct.pack("<3f", *normal)
+                data += struct.pack("<ff", u, v)
+                if slot != 1:
+                    if i == 3:
+                        red = green = blue = 255
+                    data += bytes([red, green, blue, alpha])
+            for index in struct.unpack_from("<%dH" % num, field, pos + 40 * n):
+                require(index < n, "Invalid field triangle")
+                indices.append(index + count)
+            count += n
+        elements.append((count, indices))
+    for slot, (count, indices) in enumerate(elements):
+        cmd = ib[slot]
+        wide = count > 255
+        struct.pack_into("<I", commands, cmd, len(data))
+        struct.pack_into("<I", commands, cmd + 8, len(indices))
+        data += struct.pack("<%d%s" % (len(indices), "H" if wide else "B"), *indices)
+        data += bytes(-len(data) % 4)
+        ref = (cmd - 0x2240) // 4
+        old = struct.pack("<I", ((39 if slot == 1 else 40) << 25) | ref)
+        require(reloc.count(old) == 1, "Field index relocation not found")
+        offset = reloc.index(old)
+        reloc[offset : offset + 4] = struct.pack("<I", ((39 if wide else 40) << 25) | ref)
+    struct.pack_into("<I", commands, 44, len(data))
+    data += bytes(-len(data) % 128)
+    struct.pack_into("<II", commands, 24, raw + len(data), raw + len(data))
+    model = commands + data + reloc
+    model += bytes(-len(model) % 128)
+    start = 128 + len(model)
+    head = bytearray(bg[:128])
+    for at in (8, 12, 16, 20):
+        struct.pack_into("<I", head, at, word(head, at) + start - 0x12F00)
+    tail = bytearray(bg[0x12F00:])
+    # Material animation. Map the first source track of each material to
+    # Ruby's linear float keys. Keep the secondary and mask tracks in PTF1.
+    period = word(field, 4)
+    tracks = struct.unpack_from("<18i", field, 16)
+    anim = 0x280
+    struct.pack_into("<f", tail, anim + 0x1C4, period)
+    for j, delta in enumerate([tracks[0], tracks[1], tracks[17], 0, tracks[12], tracks[13], tracks[6], tracks[7]]):
+        curve = anim + 0x250 + j * 60
+        require(word(tail, curve + 4) == 0x44160000, "Unexpected UV curve")
+        struct.pack_into("<f", tail, curve + 4, period)
+        struct.pack_into("<f", tail, curve + 28, 1 / period)
+        struct.pack_into("<6f", tail, curve + 36, 0, 0, delta / period, period, delta, delta / period)
+    return bytes(head + model + tail)
+
+
+def psychic_field(raw, field=None):
+    if field is not None:
+        blocks = members(raw)
+        require(len(blocks) == 158, "Unexpected terrain slots")
+        blocks.append(framed(psychic_model(inflate_field(blocks[154]), field)))
+        return rebuild(raw, blocks)
+    # Legacy packs do not carry the new scene.
     # Preserve the animation, geometry, ETC alpha, selector bits and mip layout
     # of the verified mist field. Only the base color pairs change.
     blocks = members(raw)
@@ -501,7 +606,13 @@ def resources(source, folder):
     models = {v["slot"]: folder / v["file"] for group in load("models").values() for v in group.values()}
     sequences = {v["slot"]: stage / "SESD" / ("{}.sesd".format(v["slot"])) for v in load("sequences").values()}
     additions = {"a/0/3/1": particles, "a/0/3/2": models, "a/0/3/4": sequences}
-    yield FIELDS, psychic_field(source[FIELDS])
+    field_path = folder / "Native" / "psychic.ptf"
+    field = None
+    if field_path.exists():
+        field = verified(
+            read(field_path), "af5e64706c57f421fdaa3ad72378eadf4e1cec970130a18107a5eac6f12b016c", "Native/psychic.ptf"
+        )
+    yield FIELDS, psychic_field(source[FIELDS], field)
     yield ITEMS, terrain_items(source[ITEMS])
     for key, (_, _, digest) in FILES.items():
         blocks = members(source[key])

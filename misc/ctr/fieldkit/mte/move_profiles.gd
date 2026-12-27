@@ -81,10 +81,21 @@ static func valid_presentation(b: PackedByteArray) -> bool:
 	var indices:=b.decode_u32(16)
 	var samples:=b.decode_u32(20)
 	if frames<2 or frames>360 or count<1 or count>512 or verts>65535 or indices>65535 or samples>144000: return false
-	if b.decode_u32(24)<1 or b.decode_u32(24)>=frames or b.decode_u32(28)!=0: return false
+	if b.decode_u32(24)<1 or b.decode_u32(24)>=frames: return false
 	var at:=32800
 	var faces:=at+count*20+verts*8
-	if faces+((indices*2+3)&~3)+((samples+3)&~3)!=b.size(): return false
+	var stop:=faces+((indices*2+3)&~3)+((samples+3)&~3)
+	match b.decode_u32(28):
+		0:
+			if stop!=b.size(): return false
+		0x31465450:
+			if stop+84844!=b.size(): return false
+			var digest:=HashingContext.new()
+			digest.start(HashingContext.HASH_SHA256)
+			digest.update(b.slice(stop))
+			if digest.finish().hex_encode()!="af5e64706c57f421fdaa3ad72378eadf4e1cec970130a18107a5eac6f12b016c": return false
+		_:
+			return false
 	for k in count:
 		var length:=b.decode_u16(at+10)
 		if b.decode_u16(at)>=b.decode_u16(at+2) or b.decode_u16(at+2)>frames: return false
@@ -94,6 +105,15 @@ static func valid_presentation(b: PackedByteArray) -> bool:
 	for k in indices:
 		if b.decode_u16(faces+k*2)>=verts: return false
 	return true
+
+# Only replace the original, unmodified presentation on an otherwise identical record.
+static func field_upgrade(key: String, old: Dictionary, row: Dictionary) -> bool:
+	if key!="move_678" or not old.get("presentation") is String or not row.get("presentation") is String: return false
+	if old.presentation.sha256_text()!="9cd05b2320e7621037cfee92bb6e4d3f8cc3ef3a50a408688a48224738bdb2b1": return false
+	if row.presentation.sha256_text()!="c487b0acef8ab426b4d996e4a6108938977aeb7ae18527d6abe0a944a1249a18": return false
+	var copy:=old.duplicate()
+	copy.presentation=row.presentation
+	return copy==row
 
 static func valid(row: Dictionary) -> bool:
 	if row.has("alternate") and not row.has("presentation"): return false
@@ -186,7 +206,7 @@ static func from_pack(path: String,existing: Dictionary) -> Dictionary:
 		var n:=int(row.get("serial",0))
 		if n<1 or key!="move_%03d"%n: return {"error":"Invalid move ID in pack."}
 		if serials.has(n) and serials[n]!=key: return {"error":"Move %d already uses another project ID."%n}
-		if existing.has(key) and existing[key]!=row: return {"error":"Conflicting move entry %s."%key}
+		if existing.has(key) and existing[key]!=row and not field_upgrade(key,existing[key],row): return {"error":"Conflicting move entry %s."%key}
 		for part in ["presentation","alternate"]:
 			if not row.has(part): continue
 			var bytes:=Marshalls.base64_to_raw(row[part]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)

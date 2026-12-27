@@ -66,11 +66,54 @@ struct MovePresentation {
 		}
 		return true;
 	}
-	bool valid(unsigned size) const {
-		if (size < 32800 || size > 393216 || magic != 0x3158464d || frames < 2 || frames > 360 || !count || count > 512 || vertices > 65535 || indices > 65535 || samples > 144000 || !impact || impact >= frames || reserved) {
+	static constexpr uint32_t FIELD = 0x31465450;
+	static constexpr unsigned FIELD_BYTES = 84844;
+	const uint8_t *terrain() const {
+		return reserved == FIELD ? reinterpret_cast<const uint8_t *>(audio()) + ((samples + 3) & ~3u) : nullptr;
+	}
+	// PTF1 is an optional fixed-layout appendix to the existing animation.
+	// The texture pages precede seven independent indexed triangle lists.
+	static bool valid_field(const uint8_t *data) {
+		const uint32_t *h = reinterpret_cast<const uint32_t *>(data);
+		if (h[0] != FIELD || h[1] != 750 || h[2] != 6 || h[3] != 7) {
 			return false;
 		}
-		if (size != 32800 + count * 20 + vertices * 8 + ((indices * 2 + 3) & ~3u) + ((samples + 3) & ~3u)) {
+		for (int i = 4; i < 22; ++i) {
+			if (int32_t(h[i]) < -32 || int32_t(h[i]) > 32) {
+				return false;
+			}
+		}
+		const uint8_t *mesh = data + 29312;
+		for (int k = 0; k < 7; ++k) {
+			static const int points[] = { 261, 301, 151, 122, 41, 301, 4 };
+			static const int faces[] = { 900, 1140, 540, 240, 180, 1140, 6 };
+			for (int j = 0; j < points[k]; ++j, mesh += 40) {
+				const uint32_t *v = reinterpret_cast<const uint32_t *>(mesh);
+				for (int c = 0; c < 9; ++c) {
+					// Reject infinities, NaNs and values beyond the field volume.
+					if ((v[c] & 0x7fffffffu) > (c < 3 ? 0x45000000u : 0x42000000u)) {
+						return false;
+					}
+				}
+			}
+			const uint16_t *index = reinterpret_cast<const uint16_t *>(mesh);
+			for (int j = 0; j < faces[k]; ++j) {
+				if (index[j] >= points[k]) {
+					return false;
+				}
+			}
+			mesh += 2 * faces[k];
+		}
+		return mesh == data + FIELD_BYTES;
+	}
+	bool valid(unsigned size) const {
+		if (size < 32800 || size > 393216 || magic != 0x3158464d || frames < 2 || frames > 360 || !count || count > 512 || vertices > 65535 || indices > 65535 || samples > 144000 || !impact || impact >= frames || (reserved && reserved != FIELD)) {
+			return false;
+		}
+		if (size != 32800 + count * 20 + vertices * 8 + ((indices * 2 + 3) & ~3u) + ((samples + 3) & ~3u) + (reserved ? FIELD_BYTES : 0)) {
+			return false;
+		}
+		if (reserved && !valid_field(terrain())) {
 			return false;
 		}
 		for (unsigned k = 0; k < count; k++) {

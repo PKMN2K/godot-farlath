@@ -71,6 +71,7 @@ static int event_stride(void) {
 #define PRESENTATION_MAGIC 0x5845544d
 #include "move_presentation.h"
 static const MovePresentation *active_presentation, *mind_blown_heads;
+static const uint8_t *psychic_art;
 static bool shiny_move_user;
 static bool has_move_sound;
 #define MULTI_MAGIC 0x4145544d
@@ -548,6 +549,7 @@ static int load_world(void) {
 	has_move_sound = false;
 	active_presentation = nullptr;
 	mind_blown_heads = nullptr;
+	psychic_art = nullptr;
 	advanced = presentations || format == MULTI_MAGIC;
 	bool modern = advanced || format == FIELD_MAGIC;
 	if (!modern && format != WORLD_MAGIC && format != RULES_MAGIC && format != MOTION_MAGIC) {
@@ -706,6 +708,9 @@ static int load_world(void) {
 				}
 				if (k == 0) {
 					m->presentation = fx;
+					if (m->serial == 678) {
+						psychic_art = fx->terrain();
+					}
 					if (m->serial == 720 && fx->paired_heads()) {
 						mind_blown_heads = fx;
 					}

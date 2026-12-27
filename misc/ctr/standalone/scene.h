@@ -162,6 +162,9 @@ static int prepare_meshes(void);
 static int visible_map = -1;
 static int previous[LANES];
 static void drop_partners(void);
+namespace PsychicField {
+static void clear();
+}
 static int graphics_init(void) {
 	if (!C3D_Init(0x80000)) {
 		return 0;
@@ -269,6 +272,9 @@ static void sendBatch(int first, C3D_Tex *tex) {
 static void begin_scene(void) {
 	C3D_FrameBegin(0);
 	// FrameBegin waits for the previous draw before recycling GPU textures.
+	if (mode != BATTLE || battle_terrain != 10 || terrain_left <= 0) {
+		PsychicField::clear();
+	}
 	if (mode != BATTLE && partners_ready) {
 		drop_partners();
 	}
@@ -2004,6 +2010,113 @@ static bool prepare_partners(bool group, int near_id, int far_id) {
 // props between the orbiting camera and either side of the battle.
 // Draw in world space so the terrain stays fixed under orbiting cameras.
 // Leave the model and shadow passes above the surface.
+// The seven draw lists use the original local coordinates, UV channels,
+// vertex colors and index order. PTF1 is validated once at book load.
+namespace PsychicField {
+struct Vertex {
+	float pos[3], uv[6];
+	uint32_t rgba;
+};
+static_assert(sizeof(Vertex) == 40, "PTF1 vertex size");
+static C3D_Tex page[6];
+static uint32_t started;
+static void clear() {
+	if (!page[0].data) {
+		return;
+	}
+	for (C3D_Tex &tex : page) {
+		C3D_TexDelete(&tex);
+		tex = {};
+	}
+}
+static bool prepare() {
+	if (page[0].data) {
+		return true;
+	}
+	started = clock_ms;
+	const uint8_t *pixels = psychic_art + 128;
+	static const unsigned widths[] = { 128, 32, 64, 64, 64, 32 };
+	static const unsigned heights[] = { 128, 32, 64, 64, 64, 128 };
+	for (int i = 0; i < 6; ++i) {
+		bool alpha = i == 0 || i == 2 || i == 3;
+		if (!textureInit(page + i, widths[i], heights[i], 1, alpha ? GPU_ETC1A4 : GPU_ETC1) ||
+				page[i].size != widths[i] * heights[i] / (alpha ? 1 : 2)) {
+			for (int j = 0; j <= i; ++j) {
+				if (page[j].data) {
+					C3D_TexDelete(page + j);
+					page[j] = {};
+				}
+			}
+			return false;
+		}
+		memcpy(page[i].data, pixels, page[i].size);
+		C3D_TexSetWrap(page + i, GPU_REPEAT, GPU_REPEAT);
+		C3D_TexFlush(page + i);
+		pixels += page[i].size;
+	}
+	return true;
+}
+struct Surface {
+	int offset, verts, n, tex, track;
+};
+static void render() {
+	static const Surface layers[] = {
+		{ 41552, 301, 1140, 4, 6 }, // Wall
+		{ 55872, 151, 540, 4, 6 }, // Floor
+		{ 29312, 261, 900, 2, 3 }, // Low clouds
+		{ 68352, 41, 180, 3, -1 }, // Upper light
+		{ 84672, 4, 6, 3, -1 }, // Center light
+		{ 70352, 301, 1140, 5, 8 }, // Horizon
+		{ 62992, 122, 240, 0, 0 }, // Mist
+	};
+	const int32_t *scroll = reinterpret_cast<const int32_t *>(psychic_art + 16);
+	const float t = float((clock_ms - started) % 25000) / 25000.f;
+	Battler::reset();
+	for (const Surface &s : layers) {
+		const Vertex *points = reinterpret_cast<const Vertex *>(psychic_art + s.offset);
+		const uint16_t *indices = reinterpret_cast<const uint16_t *>(points + s.verts);
+		const bool cloud = s.tex == 2 || s.tex == 0;
+		const int passes = cloud || s.tex == 4 ? 2 : 1;
+		for (int pass = 0; pass < passes; ++pass) {
+			if (cursor3d + s.n > vertexLimit) {
+				Battler::reset();
+				return;
+			}
+			C3D_DepthTest(true, GPU_GEQUAL, (s.tex == 4 && !pass) ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
+			int uv = pass * 2;
+			float u = s.track < 0 ? 0 : scroll[(s.track + pass) * 2] * t;
+			float v = s.track < 0 ? 0 : scroll[(s.track + pass) * 2 + 1] * t;
+			C3D_SetTexEnv(1, nullptr);
+			if (cloud) {
+				C3D_TexBind(1, page + 1);
+				C3D_TexEnv *mask = C3D_GetTexEnv(1);
+				C3D_TexEnvSrc(mask, C3D_Alpha, GPU_PREVIOUS, GPU_TEXTURE1);
+				C3D_TexEnvOpAlpha(mask, GPU_TEVOP_A_SRC_ALPHA, GPU_TEVOP_A_SRC_R);
+				C3D_TexEnvFunc(mask, C3D_Alpha, GPU_MODULATE);
+				// These UV sets differ by a fixed translation from the selected layer.
+				uniform(locUV + 1, 1, 1, points[0].uv[4] - points[0].uv[uv] + u - scroll[(s.track + 2) * 2] * t,
+						points[0].uv[5] - points[0].uv[uv + 1] + v - scroll[(s.track + 2) * 2 + 1] * t);
+			}
+			if (s.tex == 5 || s.tex == 0) {
+				C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
+			}
+			int start = cursor3d;
+			for (int k = 0; k < s.n; k++) {
+				const Vertex &a = points[indices[k]];
+				uint32_t color = a.rgba;
+				if (s.tex == 4 && pass) {
+					color = (color & 0xffffffu) | 0x60000000u;
+				}
+				const float scale = .01f;
+				vertex(pt(a.pos[0] * scale, (a.pos[1] + .5f) * scale, a.pos[2] * scale), a.uv[uv] - u, a.uv[uv + 1] - v, color);
+			}
+			sendBatch(start, page + s.tex);
+		}
+	}
+	Battler::reset();
+}
+} // namespace PsychicField
+
 static void psychic_surface(float t) {
 	disc(0, .001f, 0, 5.8f, 5.8f, ink(0x782ad7) & 0x99ffffff);
 	for (int i = 0; i < 4; i++) {
@@ -2148,14 +2261,19 @@ static void duel_scene(void) {
 	}
 	static const uint32_t floors[] = { 0x8cca66, 0xeac47d, 0x727688, 0x9b714b, 0xc9edfc };
 	static const uint32_t pads[] = { 0x78c762, 0xf4da90, 0x8990a1, 0xd7b674, 0xf1fbff };
-	if (scene != 2 && scene != 3) {
+	bool psychic = battle_terrain == 10 && terrain_left > 0;
+	bool field = psychic && psychic_art && PsychicField::prepare();
+	if (!field && scene != 2 && scene != 3) {
 		sky();
 		if (!ruby_terrain) {
 			ocean();
 		}
 	}
 	int start = cursor3d;
-	if (ruby_terrain) {
+	if (field) {
+		PsychicField::render();
+		start = cursor3d;
+	} else if (ruby_terrain) {
 		ruby_stage(scene, water);
 		start = cursor3d;
 	} else {
@@ -2188,16 +2306,15 @@ static void duel_scene(void) {
 			}
 		}
 	}
-	bool psychic = battle_terrain == 10 && terrain_left > 0;
-	if (psychic) {
+	if (psychic && !field) {
 		psychic_surface(t);
 	}
 	if (show_group) {
-		arena_scene(start, t, psychic ? 0xab83df : water ? 0x74cbe2
-														 : pads[scene]);
+		arena_scene(start, t, field, psychic ? 0xab83df : water ? 0x74cbe2
+																: pads[scene]);
 		return;
 	}
-	for (int k = 0; !ruby_terrain && k < 2; k++) {
+	for (int k = 0; !field && !ruby_terrain && k < 2; k++) {
 		float x = 0, z = k ? -2.2f : 2.f;
 		disc(x, .003f, z, 1.41f, 1.17f, ink(0xc5e580));
 		disc(x, .006f, z, 1.33f, 1.11f, ink(0x68b65e));
