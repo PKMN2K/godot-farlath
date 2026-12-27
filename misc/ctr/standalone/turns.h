@@ -361,7 +361,7 @@ static void arena_next(void) {
 						continue;
 					case CHANGE:
 						if (team_of(c.actor)) {
-							if (c.target < 0 || c.target >= trainers[trainer_id].n || !fight.bench[c.target].hp || trapped(c.actor)) {
+							if (c.target < 0 || c.target >= trainers[trainer_id].n || !fight.bench[c.target].hp || switch_blocked(c.actor)) {
 								continue;
 							}
 							deploy_index(c.actor, c.target);
@@ -663,7 +663,7 @@ static void arena_commands(uint32_t keys, int tx, int ty) {
 			return;
 		}
 		if (menu == SWITCH) {
-			if (trapped(i)) {
+			if (switch_blocked(i)) {
 				feedback_line("It cannot switch out.");
 				return;
 			}

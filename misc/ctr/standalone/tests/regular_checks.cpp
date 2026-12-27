@@ -999,6 +999,75 @@ static void exercise_stat_transfer() {
 	num_abilities = prior_abilities;
 }
 
+static void exercise_trap_switching() {
+	const int prior_items = num_items, prior_abilities = num_abilities;
+	int shell = local_item("Shed Shell"), klutz = local_ability("Klutz");
+	Unit *a = unit_at(0);
+	for (int serial : (int[]){ 662, 677 }) {
+		for (int mode = 0; mode < 6; ++mode) {
+			fixture(1);
+			set_type(a, FIRE_TYPE);
+			a->p.changed_ability = mode == 2 ? klutz : -1;
+			a->held = mode ? shell : 0;
+			cast_move(FOES, serial, 0);
+			REQUIRE(a->trap == FOES + 1 && a->p.hp > 0);
+			if (mode == 3) {
+				a->embargo = 2;
+			} else if (mode == 4) {
+				fight.magic = 2;
+			} else if (mode == 5) {
+				set_type(a, 13);
+				a->held = 0;
+			}
+			// The item only permits a change of party member. Running and
+			// Teleport must still see the trap, including while it is held.
+			REQUIRE(trapped(0) == (mode != 5));
+			fight.owner = 0;
+			phase = READY;
+			menu = SWITCH;
+			option = 2;
+			fight.plan[0].kind = PASS;
+			arena_commands(KEY_A, -1, -1);
+			bool change = mode == 1 || mode == 5;
+			REQUIRE((fight.plan[0].kind == CHANGE) == change);
+			if (change) {
+				REQUIRE(fight.plan[0].target == 2);
+			}
+			REQUIRE(a->held == (mode && mode != 5 ? shell : 0));
+		}
+	}
+	// Trading a Shell changes the right to switch immediately. It does
+	// not remove the underlying effect or consume the item.
+	for (int serial : (int[]){ 662, 677 }) {
+		fixture(1);
+		set_type(a, FIRE_TYPE);
+		a->p.changed_ability = -1;
+		Unit *b = unit_at(FOES);
+		b->p.changed_ability = -1;
+		b->held = shell;
+		cast_move(FOES, serial, 0);
+		REQUIRE(switch_blocked(0));
+		cast_move(0, 271, FOES);
+		REQUIRE(trapped(0) && !switch_blocked(0) && a->held == shell && !b->held);
+		cast_move(0, 415, FOES);
+		REQUIRE(switch_blocked(0) && !a->held && b->held == shell);
+		cast_move(0, 369, FOES);
+		REQUIRE(fight.switch_after == 0);
+	}
+	fixture(1);
+	Unit *foe = unit_at(FOES);
+	foe->p.changed_ability = -1;
+	set_type(foe, FIRE_TYPE);
+	cast_move(0, 677, FOES);
+	REQUIRE(switch_blocked(FOES));
+	foe->held = shell;
+	REQUIRE(trapped(FOES) && !switch_blocked(FOES));
+	switch_to(0, 2, false);
+	REQUIRE(!trapped(FOES) && foe->held == shell);
+	num_items = prior_items;
+	num_abilities = prior_abilities;
+}
+
 static void verify_multi(void) {
 	REQUIRE(advanced && num_species >= 2 && num_moves == 675 && ruby_terrain);
 	if (!problem) {
@@ -1012,6 +1081,7 @@ static void verify_multi(void) {
 			if (!problem) {
 				exercise_prerequisites();
 				exercise_stat_transfer();
+				exercise_trap_switching();
 			}
 		}
 	}

@@ -659,6 +659,11 @@ static bool trapped(int pos) {
 	Unit *u = unit_at(pos);
 	return !has_type(&u->p, 13) && (u->bind || u->trap || u->root || fight.lock);
 }
+// Shed Shell permits a party switch without removing the trap. Escape
+// attempts such as running or Teleport still check trapped() directly.
+static bool switch_blocked(int pos) {
+	return trapped(pos) && !active_item(unit_at(pos), "Shed Shell");
+}
 static void announce(const char *text) {
 	snprintf(detail_line, sizeof detail_line, "%s", text);
 }

@@ -389,7 +389,9 @@ def code_patch():
 
 # Native event registrations are keyed by move, independently of the WD routine field.
 # Route shared mechanisms via existing registrations, retaining the incoming move ID.
-EVENTS = {660: 252, 662: 335, 663: 498, 669: 76, 674: 602, 677: 335, 681: 500, 706: 280, 717: 162}
+# Spirit Shackle and Anchor Shot require the post-damage trap from Thousand
+# Waves (615). Block (335) only applies its trap during a status action.
+EVENTS = {660: 252, 662: 615, 663: 498, 669: 76, 674: 602, 677: 615, 681: 500, 706: 280, 717: 162}
 
 
 # KCE1 only contains this project's ARMv6K callbacks and the per-move event

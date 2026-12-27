@@ -93,6 +93,10 @@ class RegularMovesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             moves.terrain_items(moves.rebuild(data, original[:-1]))
 
+    def test_damage_traps_share_thousand_waves(self):
+        for move in (662, 677):
+            self.assertEqual(moves.EVENTS[move], 615)
+
     def test_extension_descriptor_boundaries(self):
         code = bytes(32)
         descriptor = struct.pack("<HHI", 659, 153, moves.NATIVE_START + 4)

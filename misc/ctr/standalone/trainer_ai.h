@@ -99,7 +99,7 @@ static int coverage(const Partner *p, const Partner *threat, int minimum) {
 
 static int trainer_switch(int pos) {
 	const Unit *u = unit_at(pos);
-	if (trapped(pos) || u->charging || opponent_reserve() < 0) {
+	if (switch_blocked(pos) || u->charging || opponent_reserve() < 0) {
 		return -1;
 	}
 	int other = choose_live(0, living(0) > 1);
