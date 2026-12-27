@@ -20,7 +20,56 @@ public final class UiTextureTest {
 		}
 		throw new AssertionError("Invalid replacement accepted");
 	}
+	// Verify the same indexed-word expansion performed by the Rev 2 client.
+	private static void wideParty() throws IOException {
+		byte[] bank = new byte[MenuIcons.WIDE_SIZE];
+		ByteBuffer k = MapCard.le(bank);
+		k.putInt(0x31494d4b).putInt(151).putInt(48).putInt(8);
+		java.util.Random rng = new java.util.Random(7);
+		for (int frame = 0; frame < 8; ++frame) {
+			for (int i = 0; i < 48 * 48; ++i) {
+				k.put((byte)rng.nextInt()).put((byte)rng.nextInt()).put((byte)rng.nextInt());
+				k.put((byte)(i == 0 || i == 2303 || rng.nextBoolean() ? 255 : 0));
+			}
+		}
+		byte[] original = new byte[4136];
+		ByteBuffer b = MapCard.le(original);
+		b.putShort((short)2).putShort((short)16).putShort((short)0);
+		for (int i = 1; i < 16; ++i)
+			b.putShort((short)(rng.nextInt() | 1));
+		b.putInt(4096, 0x4d494c43).putInt(4100, 0x0014feff).putInt(4108, 4136).putInt(4116, 0x67616d69);
+		b.putShort(4124, (short)40).putShort(4126, (short)30).putInt(4128, 7).putInt(4132, 4096);
+		MenuIcons icons = new MenuIcons(bank);
+		byte[] card = icons.write(1, original.clone());
+		check(card.length == original.length, "Rev 2 icon exceeded its texture budget.");
+		ByteBuffer packed = MapCard.le(card);
+		int size = packed.getShort(2) & 65535;
+		check(size > 16 && size <= 256, "Invalid dictionary size.");
+		byte[] expanded = card.clone();
+		ByteBuffer result = MapCard.le(expanded);
+		for (int i = 0; i < 2048; ++i) {
+			int index = card[4 + size * 2 + i] & 255;
+			check(index < size, "Invalid dictionary reference.");
+			result.putShort(2 * i, packed.getShort(4 + index * 2));
+		}
+		UiTexture view = new UiTexture(expanded, 0, expanded.length);
+		check(view.w == 48 && view.h == 48 && view.fmt == 11, "Wrong party canvas.");
+		BufferedImage output = view.decode();
+		for (int i = 0; i < 2304; ++i)
+			check((output.getRGB(i % 48, i / 48) >>> 24) == (bank[19 + 4 * i] & 255), "Lost party alpha.");
+		new MenuIcons(bank).match(1, original);
+		check(Arrays.equals(card, new MenuIcons(bank).write(1, original.clone())), "Palette matching should be idempotent.");
+		k.putInt(8, 30);
+		try {
+			new MenuIcons(bank);
+			throw new AssertionError("Accepted a contradictory icon header.");
+		} catch (IOException expected) {
+			// Payload length and declared side must agree.
+		}
+		System.out.println("48-pixel party texture, transparency and palette checks passed.");
+	}
 	public static void main(String[] args) throws Exception {
+		wideParty();
 		int[] bits = { 8, 8, 8, 16, 0, 16, 24, 16, 16, 32, 4, 8, 4, 4 };
 		for (int fmt = 0; fmt < bits.length; fmt++) {
 			if (bits[fmt] == 0)

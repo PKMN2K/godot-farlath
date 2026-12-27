@@ -47,6 +47,37 @@ func check_menu_icons(dir: String) -> void:
 	check(back.read_theme(rev,true) and back.icons==src.icons,"Import Rev 2 icons into standalone")
 	src.icons.encode_u32(12,7)
 	check(not Art.Icons.valid(src.icons),"Reject truncated animation")
+	var still := Image.create(48,48,false,Image.FORMAT_RGBA8)
+	var wide := Image.create(192,96,false,Image.FORMAT_RGBA8)
+	for n in range(1,152):
+		var path := folder.path_join("%03d-test.png"%n)
+		if n==151:
+			for phase in 8:
+				wide.set_pixel(47+48*(phase%4),47+48*(phase>>2),Color8(n,phase,199,255))
+			check(wide.save_png(path)==OK,"Write wide sheet")
+		else:
+			still.set_pixel(47,47,Color8(n,0,199,255))
+			check(still.save_png(path)==OK,"Write wide still")
+		if n==1: check(Art.Icons.pack(folder).is_empty(),"Reject mixed legacy and wide banks")
+	src.icons = Art.Icons.pack(folder)
+	check(Art.Icons.valid(src.icons) and src.icons.size()==16+Art.Icons.WIDE_LENGTH,"Wide menu bank")
+	if not Art.Icons.valid(src.icons): return
+	for n in range(1,152):
+		for phase in 8:
+			var end := 16+((n-1)*8+phase+1)*9216
+			check(src.icons.slice(end-4,end)==PackedByteArray([n,phase if n==151 else 0,199,255]),"Wide bottom-right pixel")
+	theme = dir.path_join("wide.mteui")
+	rev = dir.path_join("wide-rev.mteui")
+	check(src.write_theme(theme) and native.read_theme(theme,true) and native.icons==src.icons,"Wide bank to Rev 2")
+	check(native.write_theme(rev) and back.read_theme(rev,true) and back.icons==src.icons,"Wide bank to standalone")
+	src.icons.encode_u32(8,30)
+	check(not Art.Icons.valid(src.icons),"Reject mismatched payload length")
+	var oversize := Image.create(56,48,false,Image.FORMAT_RGBA8)
+	oversize.set_pixel(1,1,Color.WHITE)
+	oversize.set_pixel(49,1,Color.WHITE)
+	check(oversize.save_png(folder.path_join("001-test.png"))==OK and Art.Icons.pack(folder).is_empty(),"Reject clipped still")
+	oversize.set_pixel(49,1,Color.TRANSPARENT)
+	check(oversize.save_png(folder.path_join("001-test.png"))==OK and Art.Icons.valid(Art.Icons.pack(folder)),"Trim transparent margin")
 	check(sheet.save_png(folder.path_join("151-duplicate.png"))==OK and Art.Icons.pack(folder).is_empty(),"Reject ambiguous numbering")
 	var rows := {"a":{"name":"Nidoran♀"},"b":{"name":"Mew","regional":{}},"c":{"name":"Mr. Mime"}}
 	check(Art.Icons.number("a",rows,{})==29 and Art.Icons.number("c",rows,{})==122,"Name fallback")

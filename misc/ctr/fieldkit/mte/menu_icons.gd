@@ -1,5 +1,5 @@
 extends RefCounted
-## Optional 30-pixel party icon sheets. Store the cells in playback order
+## Optional 30- or 48-pixel party icon sheets. Store the cells in playback order
 ## so an ARM client can load one species with a single stream read.
 const ENTRY := "party-icons.kmi"
 const PORTRAIT_ENTRY := "party-portraits.rgba"
@@ -8,9 +8,12 @@ const PORTRAIT_BYTES := 4 * PORTRAIT * PORTRAIT * 151
 const MAGIC := 0x31494d4b # KMI1
 const COUNT := 151
 const SIDE := 30
+const WIDE := 48
 const FRAMES := 8
 const CELL := SIDE * SIDE * 4
 const LENGTH := COUNT * FRAMES * CELL
+const WIDE_LENGTH := COUNT * FRAMES * WIDE * WIDE * 4
+const INSTRUCTIONS := "Choose 151 transparent PNGs numbered 001-name through 151-name. Use stills fitting 48 × 48 or 192 × 96 sheets. Legacy 120 × 60 sheets are also supported."
 
 # Project row order is independent of National Pokédex order.
 const NAMES := [
@@ -34,7 +37,9 @@ const NAMES := [
 ]
 
 static func valid(bytes: PackedByteArray) -> bool:
-	return bytes.size()==16+LENGTH and bytes.decode_u32(0)==MAGIC and bytes.decode_u32(4)==COUNT and bytes.decode_u32(8)==SIDE and bytes.decode_u32(12)==FRAMES
+	if bytes.size() not in [16+LENGTH,16+WIDE_LENGTH]: return false
+	var side := WIDE if bytes.size()==16+WIDE_LENGTH else SIDE
+	return bytes.decode_u32(0)==MAGIC and bytes.decode_u32(4)==COUNT and bytes.decode_u32(8)==side and bytes.decode_u32(12)==FRAMES
 
 static func pack(folder: String) -> PackedByteArray:
 	var paths := {}
@@ -48,17 +53,37 @@ static func pack(folder: String) -> PackedByteArray:
 		paths[number] = folder.path_join(name)
 	if paths.size()!=COUNT: return PackedByteArray()
 	var output := StreamPeerBuffer.new()
-	for n in [MAGIC,COUNT,SIDE,FRAMES]: output.put_u32(n)
+	var side := 0
 	for n in range(1,COUNT+1):
 		var f := FileAccess.open(paths[n],FileAccess.READ)
 		if not f or f.get_length()<33 or f.get_length()>524288: return PackedByteArray()
 		var png := f.get_buffer(f.get_length())
-		if png.slice(16,24).hex_encode()!="000000780000003c": return PackedByteArray()
+		# Bound the decoded image before allocating. Accept transparent
+		# margins on stills without resampling any of the visible pixels.
+		if png.slice(0,16).hex_encode()!="89504e470d0a1a0a0000000d49484452": return PackedByteArray()
+		var dims := png.slice(16,24)
+		dims.reverse()
+		var size := Vector2i(dims.decode_u32(4),dims.decode_u32(0))
+		var old := size==Vector2i(4*SIDE,2*SIDE)
+		var still := not old and size!=Vector2i(4*WIDE,2*WIDE)
+		if still and (size.x<1 or size.y<1 or size.x>256 or size.y>256): return PackedByteArray()
+		var width := SIDE if old else WIDE
+		if not side:
+			side = width
+			for value in [MAGIC,COUNT,side,FRAMES]: output.put_u32(value)
+		if width!=side: return PackedByteArray()
 		var sheet := Image.new()
-		if sheet.load_png_from_buffer(png)!=OK or sheet.get_size()!=Vector2i(4*SIDE,2*SIDE): return PackedByteArray()
+		if sheet.load_png_from_buffer(png)!=OK or sheet.get_size()!=size: return PackedByteArray()
 		sheet.convert(Image.FORMAT_RGBA8)
+		if still and size!=Vector2i(side,side):
+			var box := sheet.get_used_rect()
+			if not box.has_area() or maxi(box.size.x,box.size.y)>side or sheet.detect_alpha()==Image.ALPHA_NONE:
+				return PackedByteArray()
+			var padded := Image.create(side,side,false,Image.FORMAT_RGBA8)
+			padded.blit_rect(sheet,box,Vector2i((side-box.size.x)>>1,(side-box.size.y)>>1))
+			sheet = padded
 		for frame in FRAMES:
-			var cell := sheet.get_region(Rect2i((frame%4)*SIDE,(frame>>2)*SIDE,SIDE,SIDE))
+			var cell := sheet if still else sheet.get_region(Rect2i((frame%4)*side,(frame>>2)*side,side,side))
 			if not cell.get_used_rect().has_area() or cell.detect_alpha()==Image.ALPHA_NONE:
 				return PackedByteArray()
 			output.put_data(cell.get_data())

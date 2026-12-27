@@ -95,6 +95,7 @@ var ruby_terrain := false
 var buffer := StreamPeerBuffer.new()
 var field_program := PackedByteArray()
 var notebook_icons := false
+var wide_icons := false
 var asset_ids := {}
 var world_triangles := 0
 var battle := Battle.defaults({})
@@ -833,14 +834,15 @@ func _compile_world(stream: Large) -> bool:
 		_account("Lua scripts and IDs")
 	var ui := preload("ui_art.gd").new()
 	if not ui.open_project(Context.root,false): return _fail(ui.error)
-	notebook_icons = not ui.icons.is_empty() and not ui.field_program.is_empty() and ui.program_digest(ui.field_program)!=ui.ICON_PROGRAM_SHA256
+	wide_icons = ui.icons.size()==16+ui.Icons.WIDE_LENGTH
+	notebook_icons = not ui.icons.is_empty() and not ui.field_program.is_empty() and (wide_icons or ui.program_digest(ui.field_program)!=ui.ICON_PROGRAM_SHA256)
 	if not ui.icons.is_empty():
 		if not large: return _fail("Use a streamed CIA build for party icons.")
 		if large.size!=audio.bytes: return _fail("Unexpected menu icon stream position.")
 		if not large.append(ui.icons.slice(16)): return _fail(large.error)
 		if not ui.portraits.is_empty() and not large.append(ui.portraits): return _fail(large.error)
 		_word(ui.Icons.MAGIC)
-		_word(ui.Icons.LENGTH+ui.portraits.size())
+		_word(ui.icons.size()-16+ui.portraits.size())
 		_word(species.size())
 		var bindings := PackedByteArray()
 		for key in species:
@@ -1035,6 +1037,8 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 		if not preload("ui_art.gd").approved_program(field_program) or not store._write(elf,field_program):
 			return _fail("Cannot verify and stage the project field runtime.")
 		if report.is_valid(): report.call("Using approved project field runtime")
+	if wide_icons and not FileAccess.get_file_as_bytes(elf).hex_encode().contains("KMI1/48".to_ascii_buffer().hex_encode()):
+		return _fail("Install the 48-pixel version of the CTR runtime before building this theme.")
 	if not store._write(root.path_join("world.bin"),buffer.data_array):
 		return _fail("Could not stage the native project.")
 	if not big and not large.attach(root.path_join("world.bin")):

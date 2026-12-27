@@ -151,8 +151,14 @@ static func _limits(path: String) -> bool:
 		f.seek(pos+24)
 		var bytes := f.get_32()
 		total += bytes
-		if bytes<1 or bytes>MAX_PNG or total>MAX: return false
-		pos += 46+f.get_16()+f.get_16()+f.get_16()
+		if bytes<1 or total>MAX: return false
+		var name_length := f.get_16()
+		var extra := f.get_16()+f.get_16()
+		if bytes>MAX_PNG:
+			if bytes!=16+Icons.WIDE_LENGTH or name_length!=Icons.ENTRY.length(): return false
+			f.seek(pos+46)
+			if f.get_buffer(name_length)!=Icons.ENTRY.to_ascii_buffer(): return false
+		pos += 46+name_length+extra
 		if pos>end: return false
 	return pos==end
 
@@ -271,6 +277,28 @@ func open_project(root: String, ctr: bool) -> bool:
 	if card and not slots.is_empty() and slots.values()[0].has("id"): slots = {}
 	if not card: slots=Slots.profile()
 	return not FileAccess.file_exists(path) or read_theme(path)
+
+func match_palettes(image_path: String) -> bool:
+	if not Icons.valid(icons) or icons.decode_u32(8)!=Icons.WIDE:
+		return _fail("Load a complete set of 48 × 48 icons before matching colours.")
+	var path := ProjectSettings.globalize_path("user://party-"+Crypto.new().generate_random_bytes(16).hex_encode())
+	var out := path+".rgba"
+	var file := FileAccess.open(path,FileAccess.WRITE)
+	if not file: return _fail("Cannot stage the menu icons.")
+	file.store_buffer(icons)
+	file.close()
+	var result := preload("map_tools.gd").run("menu-palettes",[image_path,path,out])
+	DirAccess.remove_absolute(path)
+	var bank := PackedByteArray()
+	if result.ok:
+		file = FileAccess.open(out,FileAccess.READ)
+		if file and file.get_length()==icons.size(): bank = file.get_buffer(icons.size())
+		file = null
+	if FileAccess.file_exists(out): DirAccess.remove_absolute(out)
+	if not result.ok: return _fail(result.message)
+	if not Icons.valid(bank): return _fail("Could not verify the palette-matched icons.")
+	icons = bank
+	return true
 
 static func add_file(z: ZIPPacker, name: String, data: PackedByteArray) -> bool:
 	return z.start_file(name)==OK and z.write_file(data)==OK and z.close_file()==OK

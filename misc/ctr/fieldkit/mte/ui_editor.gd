@@ -176,6 +176,7 @@ func _ready() -> void:
 	status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	status.max_lines_visible=2
 	_button(foot,"Party icons…",_choose.bind("icons"))
+	if not source: _button(foot,"Icon colours…",_choose.bind("palette"))
 	save=_button(foot,"Save artwork",_save)
 	save.custom_minimum_size.x=140
 	save.add_theme_color_override("font_color",ACCENT)
@@ -346,14 +347,14 @@ func _choose(action: String) -> void:
 		browse.file_mode=FileDialog.FILE_MODE_OPEN_DIR
 		browse.clear_filters()
 		browse.current_file=""
-		browse.title="Choose the Party30 folder with 151 menu sheets"
+		browse.title="Choose the folder with 151 numbered icons or sheets"
 		browse.popup_centered_ratio(0.8)
 		return
-	var ext: String={"png":"png","template":"png","theme":"mteui","export":"mteui","all":"zip","ruby":"3ds"}[action]
+	var ext: String={"png":"png","template":"png","theme":"mteui","export":"mteui","all":"zip","palette":"3ds","ruby":"3ds"}[action]
 	browse.file_mode=FileDialog.FILE_MODE_SAVE_FILE if action in ["template","export","all"] else FileDialog.FILE_MODE_OPEN_FILE
 	browse.filters=PackedStringArray(["*."+ext+" ; "+ext.to_upper()])
 	browse.current_file={"template":_filename(key) if key else "","export":"My-artwork.mteui","all":"UI-templates.zip"}.get(action,"")
-	browse.title={"png":"Import a replacement PNG","template":"Export original template","all":"Export all original templates","theme":"Merge a theme","export":"Export replacements","ruby":"Read templates from your Omega Ruby .3ds"}[action]
+	browse.title={"png":"Import a replacement PNG","template":"Export original template","all":"Export all original templates","theme":"Merge a theme","export":"Export replacements","palette":"Match 48 × 48 icons to your Omega Ruby .3ds","ruby":"Read templates from your Omega Ruby .3ds"}[action]
 	browse.popup_centered_ratio(0.8)
 
 func _drop(files: PackedStringArray) -> void:
@@ -400,11 +401,16 @@ func _file(path: String) -> void:
 		"icons":
 			var bank := Art.Icons.pack(path)
 			if not Art.Icons.valid(bank):
-				_message("Choose the complete Party30 folder with 151 numbered 120 × 60 PNG sheets.",true)
+				_message(Art.Icons.INSTRUCTIONS,true)
 				return
 			art.icons=bank
 			art.portraits=PackedByteArray() if art.card else Art.Icons.portraits(path)
-			_changed("Loaded 151 menu icons. Save artwork to keep them in this project.")
+			_changed("Loaded 151 menu icons at %d × %d. Save artwork to keep them in this project." % [bank.decode_u32(8),bank.decode_u32(8)])
+		"palette":
+			if art.match_palettes(path):
+				_changed("Matched 151 icons to their Omega Ruby colours. Save artwork to keep them.")
+			else:
+				_message(art.error,true)
 		"ruby": _scan(path)
 		"png":
 			if not key: return

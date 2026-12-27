@@ -500,8 +500,7 @@ static int load_world(void) {
 	uint64_t partner_start = sound_size;
 	if (format == MenuIcons::BANK_MAGIC) {
 		unsigned length = word();
-		MenuIcons::portraits = length == MenuIcons::LENGTH + MenuIcons::COUNT * MenuIcons::STILL;
-		if (!paged_world || (!MenuIcons::portraits && length != MenuIcons::LENGTH) || partner_start > stream_size || length > stream_size - partner_start) {
+		if (!paged_world || !MenuIcons::configure(length) || partner_start > stream_size || length > stream_size - partner_start) {
 			return 0;
 		}
 		MenuIcons::base = partner_start;
@@ -1276,7 +1275,7 @@ static bool menu_icon(Pixel *dst, int id, int x, int y, int side, int row, bool 
 	}
 	unsigned phase = selected ? MenuIcons::cursor.sample(mode, row, id, menu_present, clock_ms) : 0;
 	const uint8_t *src = MenuIcons::cell(dex, phase);
-	return src && ui_blit(dst, src, MenuIcons::SIDE, MenuIcons::SIDE, x, y, side, side, false);
+	return src && ui_blit(dst, src, MenuIcons::side, MenuIcons::side, x, y, side, side, false);
 }
 static uint32_t prior, rng = 1453;
 static char note[2048], heading[128], feedback[100];
@@ -2324,14 +2323,15 @@ static void field_menu_page(void) {
 		return;
 	}
 	if (mode == PARTY_ACTIONS) {
-		menu_icon(bottom, roster.team[choice].id, 8, 2, 30, choice, true);
+		menu_icon(bottom, roster.team[choice].id, 8, 2, MenuIcons::side, choice, true);
 	}
-	center(bottom, 160, 12, mode == PARTY_ACTIONS ? species[roster.team[choice].id].name : mode == FIELD_MENU ? "Menu"
+	const int first = menu_first_row();
+	center(bottom, first > 34 ? 180 : 160, first / 2 - 5, mode == PARTY_ACTIONS ? species[roster.team[choice].id].name : mode == FIELD_MENU ? "Menu"
 																											  : "Registered items",
 			2, MINT, mode == PARTY_ACTIONS && MenuIcons::number(roster.team[choice].id) ? 20 : 22);
 	int n = menu_length();
 	for (int i = 0; i < n; i++) {
-		int y = 34 + i * 28;
+		int y = first + i * 28;
 		panel(bottom, 12, y, 296, 25, menu_cursor == i ? MINT : INK);
 		center(bottom, 160, y + 9, mode == PARTY_ACTIONS ? member_options[i].name : mode == FIELD_MENU ? field_options[i]
 																									   : action_name[shortcuts[i]],
@@ -2624,10 +2624,11 @@ static void inventory(void) {
 				if (!MenuIcons::number(id)) {
 					continue;
 				}
-				int left = 200 - 20 * team_size() + 40 * i;
-				rect(top, left + 2, 9, 36, 36, i == choice ? RGB(0xd34a3a) : RGB(0x91b9ca));
-				rect(top, left + 4, 11, 32, 32, i == choice ? RGB(0xffe9ae) : RGB(0xfffcf2));
-				menu_icon(top, id, left + 5, 12, 30, i, i == choice);
+				const int side = MenuIcons::side, pitch = side + 10;
+				int left = 200 - pitch * team_size() / 2 + pitch * i;
+				rect(top, left + 2, 9, side + 6, side + 6, i == choice ? RGB(0xd34a3a) : RGB(0x91b9ca));
+				rect(top, left + 4, 11, side + 2, side + 2, i == choice ? RGB(0xffe9ae) : RGB(0xfffcf2));
+				menu_icon(top, id, left + 5, 12, side, i, i == choice);
 			}
 		}
 		if (ui_put(bottom, UI_PARTY_BG, 0, 0)) {
@@ -2698,9 +2699,11 @@ static void inventory(void) {
 	center(bottom, 160, 18, mode == BOX ? "Storage" : mode == BAG ? "Bag"
 																  : "Shop",
 			2, GOLD, 20);
-	int start = bound(choice - 3, 0, max2(0, n - 6));
-	for (int i = start; i < min2(start + 6, n); i++) {
-		int y = 46 + (i - start) * 25;
+	const bool wide_box = mode == BOX && MenuIcons::side == MenuIcons::WIDE;
+	const int rows = wide_box ? 3 : 6, height = wide_box ? 50 : 22;
+	int start = bound(choice - rows / 2, 0, max2(0, n - rows));
+	for (int i = start; i < min2(start + rows, n); i++) {
+		int y = 46 + (i - start) * (height + 3);
 		if (mode == BOX) {
 			snprintf(s, sizeof s, "%s    Lv %d", species[roster.team[i].id].name, roster.team[i].level);
 		} else {
@@ -2708,14 +2711,14 @@ static void inventory(void) {
 		}
 		int row = ui_variant(UI_ROW, choice == i);
 		if (mode != BAG || !ui_draw(bottom, row, 12, y, 296, 22, false)) {
-			panel(bottom, 12, y, 296, 22, i == choice ? MINT : INK);
+			panel(bottom, 12, y, 296, height, i == choice ? MINT : INK);
 		}
 		if (mode == BOX && choice == i) {
-			ui_put(bottom, UI_HAND, 1, y - 4);
+			ui_put(bottom, UI_HAND, 1, y + height / 2 - 15);
 		}
 		Pixel fg = i == choice ? NIGHT : WHITE;
-		bool has_icon = mode == BOX && menu_icon(bottom, roster.team[i].id, 33, y, 22, i, choice == i);
-		label(bottom, has_icon ? 60 : 24, y + 7, s, 1, mode == BAG ? ui_text(row, fg) : fg, has_icon ? 40 : 45);
+		bool has_icon = mode == BOX && menu_icon(bottom, roster.team[i].id, 33, y + int(wide_box), wide_box ? 48 : 22, i, choice == i);
+		label(bottom, has_icon ? (wide_box ? 86 : 60) : 24, y + height / 2 - 4, s, 1, mode == BAG ? ui_text(row, fg) : fg, has_icon ? (wide_box ? 36 : 40) : 45);
 	}
 	if (mode == BAG) {
 		int held = journey.partners[0].held;

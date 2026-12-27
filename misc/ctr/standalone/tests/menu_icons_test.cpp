@@ -33,22 +33,23 @@
 #include <cstring>
 
 static int reads;
+static unsigned frame_size;
 static bool readable = true;
 
 static bool stream_read(uint64_t at, void *dst, unsigned size) {
 	if (size == 88 * 88 * 4) {
-		assert(at == 9000 + 4348800 + 150 * size);
+		assert(at == 9000 + 151 * 8 * frame_size + 150 * size);
 		memset(dst, 151, size);
 		return readable;
 	}
-	assert(at >= 9000 && size == 28800 && (at - 9000) % size == 0);
+	assert(at >= 9000 && size == 8 * frame_size && (at - 9000) % size == 0);
 	reads++;
 	if (!readable) {
 		return false;
 	}
 	for (unsigned i = 0; i < 8; ++i) {
-		auto *cell = static_cast<uint8_t *>(dst) + 3600 * i;
-		memset(cell, i, 3600);
+		auto *cell = static_cast<uint8_t *>(dst) + frame_size * i;
+		memset(cell, i, frame_size);
 		cell[0] = (at - 9000) / size + 1;
 	}
 	return true;
@@ -56,24 +57,28 @@ static bool stream_read(uint64_t at, void *dst, unsigned size) {
 
 #include "../menu_icons.h"
 
-int main() {
+static void check_bank(unsigned width) {
 	using namespace MenuIcons;
-	static_assert(LENGTH == 4348800);
+	reads = 0;
+	frame_size = width * width * 4;
+	const unsigned length = COUNT * CYCLE * frame_size;
 	clear();
 	assert(!number(0));
+	assert(!configure(length + 1));
+	assert(configure(length) && side == width && !portraits && bytes == length);
 	const uint8_t ids[] = { 151, 0, 1, 1 };
 	numbers = ids;
 	entries = 4;
 	base = 9000;
 	assert(!number(-1) && number(0) == 151 && !number(1) && number(2) == 1 && !number(4));
 	assert(!portrait(151));
-	portraits = true;
+	assert(configure(length + COUNT * STILL) && portraits && side == width && bytes == length);
 	assert(portrait(151)[STILL - 1] == 151 && !portrait(152));
 	assert(!cell(0, 0) && !cell(152, 0) && !cell(1, 8));
 	for (int dex = 1; dex <= 151; ++dex) {
 		for (unsigned phase = 0; phase < 8; ++phase) {
 			auto *p = cell(dex, phase);
-			assert(p && p[0] == dex && p[3599] == phase);
+			assert(p && p[0] == dex && p[frame_size - 1] == phase);
 		}
 	}
 	assert(reads == 151);
@@ -98,5 +103,14 @@ int main() {
 	assert(cursor.sample(4, 3, 2, 115, UINT32_MAX - 49) == 0);
 	assert(cursor.sample(4, 3, 2, 116, 50) == 1);
 	clear();
-	assert(!number(0) && cell(25, 0) && reads == 154);
+	assert(!number(0) && side == SIDE && !portraits);
+	assert(configure(length) && cell(25, 0) && reads == 154);
+}
+
+int main() {
+	static_assert(MenuIcons::LENGTH == 4348800);
+	static_assert(MenuIcons::WIDE_LENGTH == 11132928);
+	check_bank(30);
+	check_bank(48);
+	check_bank(30);
 }

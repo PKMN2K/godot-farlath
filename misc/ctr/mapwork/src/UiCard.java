@@ -34,6 +34,19 @@ final class UiCard {
 	private ZipOutputStream templates;
 	private MenuIcons icons;
 	private int count;
+	private boolean matchOnly;
+
+	static void matchPalettes(MapCard card, Path src, Path dest) throws IOException {
+		check(Files.size(src) == MenuIcons.WIDE_SIZE, "Expected 151 wide menu icons.");
+		UiCard ui = new UiCard();
+		byte[] bank = Files.readAllBytes(src);
+		ui.icons = new MenuIcons(bank);
+		ui.required.add(91);
+		ui.matchOnly = true;
+		ui.scan(card);
+		ui.icons.verify();
+		Files.write(dest, bank, StandardOpenOption.CREATE_NEW);
+	}
 
 	// Read-only test entry point. Produce exactly the archive that the full
 	// card writer would install, without writing to the source image.
@@ -86,11 +99,15 @@ final class UiCard {
 				ZipEntry e = it.nextElement();
 				String name = e.getName();
 				if (name.equals(MenuIcons.ENTRY)) {
-					check(icons == null && e.getSize() == MenuIcons.SIZE && (total += e.getSize()) <= 64 << 20, "Invalid icon bank.");
+					check(icons == null && (e.getSize() == MenuIcons.SIZE || e.getSize() == MenuIcons.WIDE_SIZE) && (total += e.getSize()) <= 64 << 20, "Invalid icon bank.");
 					try (InputStream in = z.getInputStream(e)) {
-						icons = new MenuIcons(in.readNBytes(MenuIcons.SIZE + 1));
+						icons = new MenuIcons(in.readNBytes((int)e.getSize() + 1));
 					}
 					required.add(91);
+					if (icons.wide()) {
+						required.add(2);
+						required.add(5);
+					}
 					continue;
 				}
 				if (name.equals("MTE-UI-1.ctr"))
@@ -152,17 +169,26 @@ final class UiCard {
 				String prefix = "or_" + id + "_" + i + "_" + sub + "_";
 				byte[] stored = Arrays.copyOfRange(original, base + start, base + start + len);
 				boolean icon = id == 91 && icons != null && sub == 0 && MenuIcons.species(i) != 0;
-				if (icon || templates != null || changes.keySet().stream().anyMatch(k -> k.startsWith(prefix))) {
+				boolean layout = icons != null && icons.wide() && !matchOnly && PartyLayout.target(id, i, sub);
+				if (icon || layout || templates != null || changes.keySet().stream().anyMatch(k -> k.startsWith(prefix))) {
 					int size = len >= 5 && stored[0] == 17 ? le(stored).getInt(0) >>> 8 : 0;
 					boolean compressed = size > 0 && size <= (16 << 20) && stored[4] == 0;
 					byte[] raw = compressed ? LZ11.decompress(stored) : stored;
 					check(raw != null && (!compressed || raw.length == size), "Invalid compressed subfile.");
 					int seen = count;
-					if (icon) {
-						icons.write(i, raw);
+					if (icon && matchOnly) {
+						icons.match(i, raw);
+					} else if (icon) {
+						raw = icons.write(i, raw);
+						if (!compressed)
+							stored = raw;
 						count++;
 					} else {
 						inspect(raw, prefix);
+						if (layout) {
+							new PartyLayout(raw, id, i);
+							count++;
+						}
 					}
 					if (data != null && count != seen && compressed) {
 						stored = LZ11.compress(raw);

@@ -35,10 +35,28 @@
 // resident so a selected frame never needs an extra RomFS read.
 namespace MenuIcons {
 constexpr unsigned BANK_MAGIC = 0x31494d4b;
-constexpr unsigned COUNT = 151, SIDE = 30, CYCLE = 8;
+constexpr unsigned COUNT = 151, SIDE = 30, WIDE = 48, CYCLE = 8;
 constexpr unsigned CELL = SIDE * SIDE * 4, SHEET = CYCLE * CELL, LENGTH = COUNT * SHEET;
 constexpr unsigned PORTRAIT = 88, STILL = PORTRAIT * PORTRAIT * 4;
+constexpr unsigned WIDE_CELL = WIDE * WIDE * 4, WIDE_SHEET = WIDE_CELL * CYCLE, WIDE_LENGTH = COUNT * WIDE_SHEET;
+// Link this capability marker with the reader, including in stripped builds.
+static const volatile char version[] = "KMI1/48";
+static unsigned side = SIDE, bytes = LENGTH;
 static bool portraits;
+
+// KMI1 uses the payload length as its discriminator. No change to old projects.
+static bool configure(unsigned length) {
+	constexpr unsigned poses = COUNT * STILL;
+	if (version[0] != 'K' || (length != LENGTH && length != LENGTH + poses && length != WIDE_LENGTH && length != WIDE_LENGTH + poses)) {
+		return false;
+	}
+	bool wide = length == WIDE_LENGTH || length == WIDE_LENGTH + poses;
+	side = wide ? WIDE : SIDE;
+	bytes = wide ? WIDE_LENGTH : LENGTH;
+	portraits = length != bytes;
+	return true;
+}
+
 static int pose_number;
 static uint8_t pose[STILL];
 static const uint8_t *numbers;
@@ -46,7 +64,7 @@ static int entries;
 static uint64_t base;
 struct Sheet {
 	int number;
-	uint8_t pixels[SHEET];
+	uint8_t pixels[WIDE_SHEET];
 };
 static Sheet cache[6];
 static int hand;
@@ -68,6 +86,8 @@ struct Cursor {
 static Cursor cursor;
 
 static void clear() {
+	side = SIDE;
+	bytes = LENGTH;
 	portraits = false;
 	pose_number = 0;
 	numbers = nullptr;
@@ -89,7 +109,7 @@ static const uint8_t *portrait(int dex) {
 	}
 	if (pose_number != dex) {
 		pose_number = 0;
-		if (!stream_read(base + LENGTH + (dex - 1) * STILL, pose, STILL)) {
+		if (!stream_read(base + bytes + (dex - 1) * STILL, pose, STILL)) {
 			return nullptr;
 		}
 		pose_number = dex;
@@ -101,19 +121,21 @@ static const uint8_t *cell(int dex, unsigned phase) {
 	if (dex < 1 || dex > (int)COUNT || phase >= CYCLE) {
 		return nullptr;
 	}
+	const unsigned frame_size = side * side * 4;
+	const unsigned sheet_size = frame_size * CYCLE;
 	for (const auto &s : cache) {
 		if (s.number == dex) {
-			return s.pixels + phase * CELL;
+			return s.pixels + phase * frame_size;
 		}
 	}
 	Sheet &s = cache[hand];
 	hand = (hand + 1) % 6;
 	s.number = 0;
-	if (!stream_read(base + (dex - 1) * SHEET, s.pixels, SHEET)) {
+	if (!stream_read(base + (dex - 1) * sheet_size, s.pixels, sheet_size)) {
 		return nullptr;
 	}
 	s.number = dex;
-	return s.pixels + phase * CELL;
+	return s.pixels + phase * frame_size;
 }
 } // namespace MenuIcons
 

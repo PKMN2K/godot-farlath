@@ -308,7 +308,12 @@ public final class MteMaps {
 		int rc = 0;
 		try {
 			String result;
-			if ("ruby-terrain".equals(args[0])) {
+			if ("menu-palettes".equals(args[0])) {
+				try (MapCard card = new MapCard(Path.of(args[2]), false)) {
+					UiCard.matchPalettes(card, Path.of(args[3]), Path.of(args[4]));
+				}
+				result = "Matched 151 menu icons to the Omega Ruby palettes.";
+			} else if ("ruby-terrain".equals(args[0])) {
 				try (MapCard card = new MapCard(Path.of(args[2]), false)) {
 					RubyTerrain.run(card, Path.of(args[3]));
 				}

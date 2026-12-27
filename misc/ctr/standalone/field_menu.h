@@ -95,6 +95,10 @@ enum { LEAD_PARTY = ACTION_COUNT,
 	USE_SCENT };
 static MemberOption member_options[5];
 static int member_count;
+// The hit boxes and rendered action rows move together for the taller icon.
+static int menu_first_row() {
+	return mode == PARTY_ACTIONS && MenuIcons::side == MenuIcons::WIDE && MenuIcons::number(roster.team[choice].id) ? 56 : 34;
+}
 static int menu_length() {
 	return mode == PARTY_ACTIONS ? member_count : mode == FIELD_MENU ? 6
 																	 : shortcut_count;
@@ -269,8 +273,9 @@ static void menu_input(uint32_t down, int tx, int ty) {
 		return;
 	}
 	int n = menu_length();
-	if (touch && ty >= 34 && ty < 34 + 28 * n) {
-		menu_cursor = (ty - 34) / 28;
+	int first = menu_first_row();
+	if (touch && ty >= first && ty < first + 28 * n) {
+		menu_cursor = (ty - first) / 28;
 		down |= KEY_A;
 	}
 	if (down & KEY_UP) {

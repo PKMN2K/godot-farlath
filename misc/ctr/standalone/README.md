@@ -44,6 +44,16 @@ The protected project pack is `CustomAssets/GFX/UI/Party/Kanto/KC-Notebook-151.z
 
 To keep a different UI, use **Party icons…** and choose the extracted `Party30` folder. The importer expects one numbered 120 × 60 transparent PNG sheet for each ID from 001 through 151. Standalone can also read the matching `Rest256` folder beside it for larger static portraits. Assign National Pokédex numbers in the project. Where a number is absent, the importer can match standard species names. Regional forms retain their own artwork. A shiny partner keeps its original large portrait.
 
+#### 48 × 48 party icons
+
+For the Gen 8 Kanto set, extract `CustomAssets/GFX/UI/Party/Kanto/KC-Menu-Icons-Gen8-48.zip` privately. In **UI Artwork → Import theme…**, choose the theme in `MTE/` ending in `-Rev2` for the ROM hack, `-Standalone` for palette-matched CIA builds or `-Original` for CIA builds with the source colours. Choose **Save artwork** and rebuild. The standalone themes include Garnet’s portraits. Export a backup before replacing custom portraits.
+
+**UI Artwork → Party icons…** also accepts a complete folder of 151 transparent stills or 192 × 96 sheets. Number each PNG from `001-name.png` to `151-name.png`. A still on a 48 × 48 canvas keeps its placement. For a different canvas up to 256 × 256 the importer trims transparent margins and centers the visible pixels. Visible art larger than 48 × 48 is rejected. A still repeats unchanged for eight frames. A sheet contains four columns and two rows in playback order. Keep 30-pixel and 48-pixel banks separate.
+
+On standalone, choose **Icon colours…** and select the source Omega Ruby Rev 2 image to match the 151 entries to their species palettes. This changes the small icons only. Save the artwork to keep the result. Standalone streams eight RGBA frames per species and keeps six sheets in memory. The native card builder matches frame zero automatically, keeps the game's selection motion, and reflows the field party list, battle party list and two battle dialogs. It uses ETC1A4 in the original 4,136-byte slots. Compression can shift colours. Other compact lists retain their own display sizes.
+
+Wide banks need a current `mte.elf`. Projects with the notebook also need the current `mte-notebook-icons.elf` in the installed CTR tools directory. Old builds ignore the wide bank size or reject the project. The new editor checks for a compatible installed runtime.
+
 The included standalone theme carries the reviewed ARM notebook component. To combine an older field notebook theme with a new bank, install the icon-aware notebook runtime separately. From a source checkout with a working 3DS toolchain and a private CTR tools folder, run the following command using the extracted `Runtime/field.patch` from `KC-Notebook-Layout.zip`.
 
 ```sh
@@ -57,9 +67,11 @@ To create an icons-only theme, run the command for the desired target with a new
 ```sh
 godot --headless --path misc/ctr/fieldkit --script res://mte/ctr_cli.gd -- menu-icons /private/Party30 /private/standalone.mteui
 godot --headless --path misc/ctr/fieldkit --script res://mte/ctr_cli.gd -- menu-icons-rev2 /private/Party30 /private/rev2.mteui
+godot --headless --path misc/ctr/fieldkit --script res://mte/ctr_cli.gd -- menu-icons /private/Party48 /private/standalone48.mteui /private/ruby.3ds
+godot --headless --path misc/ctr/fieldkit --script res://mte/ctr_cli.gd -- menu-icons-rev2 /private/Party48 /private/rev2-48.mteui
 ```
 
-The standalone builder writes a small species directory and streams the bank after audio in either CIA mode. The runtime caches six sheets and one optional resting portrait. Rev 2 converts the first frame to RGB5A1 with indexed transparency in `a/0/9/1`. The lookup preserves alternate members and updates 158 regular entries across 151 species. Keep the original game and modified images out of Git.
+The standalone builder writes a small species directory and streams the bank after audio in either CIA mode. The runtime caches six sheets and one optional resting portrait. For 30-pixel sheets Rev 2 converts the first frame to RGB5A1 with indexed transparency in `a/0/9/1`. The lookup preserves alternate members and updates 158 regular entries across 151 species. Keep the original game and modified images out of Git.
 
 Run `bash misc/ctr/mapwork/check_editor.sh` for archive, mapping, cache and timing tests. For a private Rev 2 overlay check, compile `mapwork/tests/MenuIconCheck.java` against the rebuilt MapWorkshop JAR and its dependencies. Run `ctrmap.setup.MenuIconCheck` with the original card, an icons-only Rev 2 theme and a new private mod directory. Compare the party list and action panel with the full card build. On both CIA modes use the private checks below and confirm that moving between duplicate species resets the loop, that unseen DexNav entries stay hidden and that party names and HP fit at native resolution.
 
