@@ -48,7 +48,7 @@ class Callbacks(unittest.TestCase):
         self.cpu.mem_write(BASE + builder.NATIVE_START, self.payload)
         self.cpu.hook_add(UC_HOOK_CODE, self.stub)
         self.variables = {2: 0, 3: 0, 4: 12, 5: 1, 6: 12, 18: 33, 22: 13, 49: 75}
-        self.stats = {13: 40, 14: 101, 1: 6, 8: 90, 10: 35, 11: 80, 17: 1}
+        self.stats = {13: 40, 14: 101, 1: 6, 8: 90, 10: 80, 11: 120, 12: 35, 17: 1}
         self.abilities = {}
         self.positions = {0: 0, 1: 1, 12: 3, 13: 4}
         self.redirected = []
@@ -91,6 +91,7 @@ class Callbacks(unittest.TestCase):
         elif addr == 0x7A594:
             result = self.abilities.get(a, self.stats[b]) if b == 17 else self.stats[b]
         elif addr == 0x7A51C:
+            self.assertEqual(b, 12)
             result = 40 if a == mon(0) else 100
         elif addr == 0x75A14:
             result = int(b in uc.mem_read(a + 256, 2))
@@ -115,6 +116,7 @@ class Callbacks(unittest.TestCase):
         elif addr == 0x51D08:
             result = self.items.get(b, 0) if a == 5 else RECORD
         elif addr == 0x1B9D8:
+            self.assertEqual(d, self.stats[12])
             self.command = (b, int.from_bytes(uc.mem_read(c, 4), "little"))
         elif addr == 0x5040C and c == 0:
             uc.mem_write(d, bytes([33, 0, 0, 0, 0, 12, 0, 0]))
@@ -271,7 +273,7 @@ class Callbacks(unittest.TestCase):
             self.assertEqual(self.variables[22], item - 903)
         self.event(722, 40)
         self.assertEqual(self.variables[27], 1)
-        self.stats[8] = self.stats[11]
+        self.stats[8] = self.stats[10]
         self.variables[27] = 2
         self.event(722, 40)
         self.assertEqual(self.variables[27], 2)
@@ -285,7 +287,7 @@ class Callbacks(unittest.TestCase):
 
     def test_stats(self):
         self.event(683, 172)
-        self.assertEqual([(e[8], e[14]) for e in self.actions], [(40, 12), (100, 0)])
+        self.assertEqual([(e[12], e[14], e[15]) for e in self.actions], [(40, 12, 16), (100, 0, 16)])
         self.cpu.mem_write(mon(12) + 260, bytes([8, 4, 7]))
         self.event(712, 60)
         self.assertEqual(self.actions[-2][5:8], bytes([8, 6, 7]))
@@ -295,6 +297,34 @@ class Callbacks(unittest.TestCase):
         self.cpu.mem_write(mon(0) + 0x160, bytes([1]))
         self.event(707, 60)
         self.assertEqual(self.variables[49], 150)
+
+    def test_photon_category(self):
+        for attack, special, defense in ((50, 40, 100), (49, 50, 10), (80, 80, 10)):
+            self.stats.update({8: attack, 10: special, 11: defense})
+            self.variables[27] = 2
+            self.event(722, 40)
+            self.assertEqual(self.variables[27], 1 if attack > special else 2)
+
+    def test_spectral_thief_ability_and_limits(self):
+        # The native stage fields use six for neutral. Only positive deltas
+        # transfer, including when the thief is already at a limit.
+        source = bytes([10, 1, 6, 12, 0, 9, 3])
+        target = bytes([8, 8, 5, 7, 11, 6, 9])
+        for ability, multiplier in ((1, 1), (86, 2), (126, -1)):
+            self.actions.clear()
+            self.abilities.update({mon(0): ability, mon(12): 29})
+            self.cpu.mem_write(mon(0) + 260, source)
+            self.cpu.mem_write(mon(12) + 260, target)
+            self.event(712, 60)
+            expect = bytes(min(12, max(0, a + max(0, b - 6) * multiplier)) for a, b in zip(source, target))
+            self.assertEqual(len(self.actions), 2)
+            self.assertEqual(self.actions[0][4:12], bytes([0]) + expect)
+            self.assertEqual(self.actions[1][4:12], bytes([12, 6, 6, 5, 6, 6, 6, 6]))
+
+    def test_spectral_thief_no_boosts(self):
+        self.cpu.mem_write(mon(12) + 260, bytes([0, 6, 2, 5, 6, 6, 6]))
+        self.event(712, 60)
+        self.assertEqual(self.actions, [])
 
     def test_spotlight_after_withdrawal(self):
         # Ally 1 draws the first Roar. It is still healthy on the bench.

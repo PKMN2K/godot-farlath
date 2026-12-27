@@ -932,6 +932,73 @@ static void exercise_prerequisites() {
 	REQUIRE(export_results());
 }
 
+static void exercise_stat_transfer() {
+	const int prior_abilities = num_abilities;
+	Unit *a = unit_at(0), *b = unit_at(FOES);
+	const int simple = local_ability("Simple"), contrary = local_ability("Contrary"), clear = local_ability("Clear Body"), wonder = local_ability("Wonder Guard"), breaker = local_ability("Mold Breaker");
+	for (int k = 0; k < 3; ++k) {
+		fixture(1);
+		a->p.changed_ability = (int[]){ -1, simple, contrary }[k];
+		b->p.changed_ability = clear;
+		set_type(b, 2);
+		b->sub = 32;
+		b->stage[1] = 2;
+		b->stage[2] = 1;
+		b->stage[3] = -2;
+		b->stage[4] = 3;
+		a->stage[2] = k == 2 ? -6 : 6;
+		a->stage[4] = k == 2 ? -5 : 4;
+		cast_move(0, 712, FOES);
+		const int multiplier = (int[]){ 1, 2, -1 }[k];
+		REQUIRE(b->p.hp < b->before && b->sub == 32);
+		REQUIRE(a->stage[1] == 2 * multiplier && a->stage[2] == (k == 2 ? -6 : 6));
+		REQUIRE(!a->stage[3] && a->stage[4] == (k == 2 ? -6 : 6));
+		REQUIRE(!b->stage[1] && !b->stage[2] && b->stage[3] == -2 && !b->stage[4]);
+	}
+	fixture(1);
+	set_type(b, 0);
+	b->stage[2] = 2;
+	cast_move(0, 712, FOES);
+	REQUIRE(!fight.hit && b->stage[2] == 2 && !a->stage[2]);
+	for (int serial : (int[]){ 713, 714, 722 }) {
+		fixture(1);
+		set_type(b, 2);
+		b->p.changed_ability = wonder;
+		cast_move(0, serial, FOES);
+		REQUIRE(b->p.hp < b->before && named_ability(b, "Wonder Guard"));
+		fixture(1);
+		set_type(b, 2);
+		b->p.changed_ability = wonder;
+		fight.last = serial_index(serial);
+		cast_move(0, 383, FOES);
+		REQUIRE(b->p.hp == b->before && !fight.hit && named_ability(b, "Wonder Guard"));
+		REQUIRE(a->p.pp[0] == moves[serial_index(383)].pp - 1);
+		fight.last = serial_index(serial);
+		a->p.changed_ability = breaker;
+		cast_move(0, 383, FOES);
+		REQUIRE(b->p.hp < b->before && named_ability(b, "Wonder Guard"));
+	}
+	// Photon Geyser compares the staged stats before any ability multiplier.
+	fixture(1);
+	int boost = local_ability("Test Attack boost");
+	if (boost) {
+		Ability saved = abilities[boost - 1];
+		abilities[boost - 1] = Ability{ .name = "Test Attack boost", .effect = STAT_BOOST, .argument = 1, .percent = 100 };
+		a->p.changed_ability = -1;
+		int atk = stat_value(&a->p, 1, 0);
+		a->p.battle_stats[3] = atk;
+		a->p.changed_ability = boost;
+		REQUIRE(stat_value(&a->p, 1, 0) > stat_value(&a->p, 3, 0));
+		cast_move(0, 722, FOES);
+		REQUIRE(last_category == 1);
+		a->stage[1] = 1;
+		cast_move(0, 722, FOES + 1);
+		REQUIRE(last_category == 0);
+		abilities[boost - 1] = saved;
+	}
+	num_abilities = prior_abilities;
+}
+
 static void verify_multi(void) {
 	REQUIRE(advanced && num_species >= 2 && num_moves == 675 && ruby_terrain);
 	if (!problem) {
@@ -944,6 +1011,7 @@ static void verify_multi(void) {
 			}
 			if (!problem) {
 				exercise_prerequisites();
+				exercise_stat_transfer();
 			}
 		}
 	}

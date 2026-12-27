@@ -50,7 +50,7 @@ extern void queue(Battle, u8 *);
 // Event variable 2 selects the acting slot in preflight and type events.
 // During damage and status processing 3 is the user and 4 is the current target.
 // Variables 5 and 6..11 describe the affected battlers after target selection.
-// HP uses fields 13 and 14. Stats 8..12 are ordered Atk, Def, Spe, SpA, SpD.
+// HP uses fields 13 and 14. Stats 8..12 are ordered Atk, Def, SpA, SpD, Spe.
 HANDLER(shore) {
 	if (var(3) == user) {
 		set(0x36, weather(b) == 4 ? 2730 : 2048);
@@ -85,16 +85,16 @@ HANDLER(speed) {
 		return;
 	}
 	Mon a = pokemon(b, user), t = pokemon(b, target);
-	uint x = raw_stat(a, 10), y = raw_stat(t, 10);
+	uint x = raw_stat(a, 12), y = raw_stat(t, 12);
 	u8 *e = effect(b, 16, user);
-	H(e, 8) = x;
+	H(e, 12) = x;
 	e[14] = target;
-	e[15] |= 4;
+	e[15] |= 16;
 	queue(b, e);
 	e = effect(b, 16, user);
-	H(e, 8) = y;
+	H(e, 12) = y;
 	e[14] = user;
-	e[15] |= 4;
+	e[15] |= 16;
 	queue(b, e);
 }
 HANDLER(blown) {
@@ -238,11 +238,16 @@ HANDLER(steal) {
 	if (!change) {
 		return;
 	}
+	// Effect 14 assigns absolute stages. Apply the thief's active ability
+	// to the incoming boosts only. The target loses all positive stages.
+	uint ability = stat(a, 17);
+	int multiplier = ability == 86 ? 2 : (ability == 126 ? -1 : 1);
 	u8 *e = effect(b, 14, user);
 	e[4] = user;
 	for (int i = 0; i < 7; i++) {
-		uint v = a[260 + i] + (t[260 + i] > 6 ? t[260 + i] - 6 : 0);
-		e[5 + i] = v < 12 ? v : 12;
+		int gain = t[260 + i] > 6 ? t[260 + i] - 6 : 0;
+		int v = a[260 + i] + gain * multiplier;
+		e[5 + i] = v < 0 ? 0 : (v > 12 ? 12 : v);
 	}
 	queue(b, e);
 	e = effect(b, 14, user);
@@ -543,7 +548,7 @@ HANDLER(photon) {
 		return;
 	}
 	Mon p = pokemon(b, user);
-	if (stat(p, 8) > stat(p, 11)) {
+	if (stat(p, 8) > stat(p, 10)) {
 		set(27, 1);
 	}
 }
@@ -712,7 +717,7 @@ void finish_instruct(Battle b, uint move, Mon actor) {
 		// The command addresses a position. Let the engine resolve
 		// replacements, absent foes and redirection at execution time.
 		uint command = 1 | (position << 4) | (m << 8);
-		perform_action(b, target, &command, stat(target, 10), (signed char)read_field(m, 6));
+		perform_action(b, target, &command, stat(target, 12), (signed char)read_field(m, 6));
 		return;
 	}
 }

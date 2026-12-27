@@ -102,6 +102,8 @@ typedef struct {
 	int extra[3][3];
 	int condition, chance, stage, change, self, recoil, drain, contact;
 	const MovePresentation *presentation, *alternate;
+	// Invocation only. No changes to the serialized move profile.
+	bool called;
 } Move;
 typedef struct {
 	uint32_t level, move;

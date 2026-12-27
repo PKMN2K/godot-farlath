@@ -57,6 +57,10 @@ def compile_events():
         "surge_descriptor": 0x220,
         "seed_descriptor": 0x230,
         "field_changed": 0x24C,
+        "resolved_category": 0x250,
+        "record_category_fp": 0x264,
+        "record_category_r5": 0x26C,
+        "previous_category": 0x28C,
     }
     if any(syms[name] != BASE + offset for name, offset in entries.items()):
         raise ValueError("Unexpected entry address")

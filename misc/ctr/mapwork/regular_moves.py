@@ -395,7 +395,7 @@ EVENTS = {660: 252, 662: 335, 663: 498, 669: 76, 674: 602, 677: 335, 681: 500, 7
 # KCE1 only contains this project's ARMv6K callbacks and the per-move event
 # descriptors. Build it with regular_move_native/compile_events.py. Never load
 # an unverified callback table from the selected pack.
-EVENT_SHA256 = "40b3868f45364ab4aaae5518eb22d9efcc0d7ddbf159645e7b5a046bac4bf965"
+EVENT_SHA256 = "6ffc51530aa46be0accfec7be4bd00630209d2b1a013ddaf4279fd9c1d1afb3b"
 NATIVE_START = 0xD78C8
 TEXT_GROWTH = 0x3000
 
@@ -563,6 +563,19 @@ def battle_module(original, timelines, blob):
     jump(start + 36, 0x5C350, 0x0A000000)  # unassigned ID
     variant = start + 0x280
     jump(start + 40, variant)
+    # Attack, defense and the damage event previously read a fixed category.
+    # Keep the solved category in the hit history for subsequent reactions.
+    for sites, original, entry in (
+        ((0x20E98, 0x22E84, 0x6FBB4), 0x840, 0x250),
+        ((0x1F6C0,), 0x75C30, 0x264),
+        ((0x260AC,), 0x75C30, 0x26C),
+        ((0x4FAD8, 0x4FCA0, 0x4FE38), 0x840, 0x28C),
+    ):
+        for site in sites:
+            expected = 0xEB000000 | (((original - site - 8) // 4) & 0xFFFFFF)
+            require(word(d, site) == expected, "Unexpected category or hit record reader")
+            jump(site, NATIVE_START + entry, 0xEB000000)
+
     # Solar Blade follows the same charge / attack cue as Solar Beam.
     require(timelines[669][1] == timelines[669][0] + 1, "Missing Solar Blade strike")
     put(variant, 0xE241CC02)  # sub ip,r1,512

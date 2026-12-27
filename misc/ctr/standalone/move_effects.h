@@ -307,7 +307,7 @@ static void berry(Unit *a, int held) {
 // These effects use the current turn, party positions or held item. None of
 // the transient state belongs in a saved party record.
 static bool bypasses_ability(const Move *m) {
-	return m->routine == 410 || m->serial == 722;
+	return !m->called && (m->routine == 410 || m->serial == 722);
 }
 static bool permanent_ability(const Partner *p) {
 	static const char *const names[] = { "Multitype", "Stance Change", "Schooling", "Shields Down", "Battle Bond", "Power Construct", "Comatose", "RKS System", "Disguise" };
@@ -1947,10 +1947,13 @@ static void cancel_sequence(Unit *a) {
 	a->locked = a->charging = a->rampage = a->bide = a->rollout = a->uproar = 0;
 	a->vanished = false;
 }
-static void perform_arena_move(int pos, int slot, int target, int id, int depth) {
+static void perform_arena_move(int pos, int slot, int target, int id, int depth, bool called = false) {
 	Unit *a = unit_at(pos);
 	Partner *p = &a->p;
 	Move m = id < 0 ? fallback : moves[id];
+	// Instruct starts a separate action. Only a move invoked in place of
+	// its caller loses its move-specific ability bypass.
+	m.called = called;
 	int rule = id < 0 ? 254 : move_rule(moves + id);
 	if (!alive(target)) {
 		target = choose_live(!team_of(pos), true);
@@ -2001,7 +2004,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 			announce("The move failed.");
 			return;
 		}
-		perform_arena_move(pos, slot, target, call_id, depth + 1);
+		perform_arena_move(pos, slot, target, call_id, depth + 1, true);
 		return;
 	}
 	if (depth && id != a->last && a->last >= 0 && moves[a->last].routine == 241) {
@@ -2020,7 +2023,11 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 		m.type = max2(0, type_at(p, 0));
 	}
 	if (m.serial == 722) {
-		m.category = stat_value(p, 1, a->stage[1]) > stat_value(p, 3, a->stage[3]) ? 0 : 1;
+		// Compare staged stats before ability multipliers. The damage
+		// calculation still uses the attacker's active ability.
+		Partner base = *p;
+		base.changed_ability = -1;
+		m.category = stat_value(&base, 1, a->stage[1]) > stat_value(&base, 3, a->stage[3]) ? 0 : 1;
 	}
 	if (m.serial == 718 && a->held && items[a->held - 1].element) {
 		m.type = items[a->held - 1].element - 1;

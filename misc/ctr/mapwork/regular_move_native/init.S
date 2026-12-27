@@ -154,3 +154,49 @@ seed_descriptor:
 .global field_changed
 field_changed:
  b apply_terrain
+
+@ The two damage-stat selectors and the damage event builder pass the
+@ active move in r3. Read its resolved category only for Photon Geyser.
+.org 0x250
+.global resolved_category
+resolved_category:
+ sub ip,r0,#720
+ cmp ip,#2
+ ldrbeq r0,[r3,#7]
+ bxeq lr
+ b 0x840
+
+@ Store the category before the stock history writer copies all eight
+@ bytes. Offset 7 is padding after the flag at offset 6. Leave other moves
+@ unchanged. The two stock callers keep the move in fp and r5 respectively.
+.org 0x264
+.global record_category_fp
+record_category_fp:
+ mov ip,fp
+ b record_category
+.org 0x26c
+.global record_category_r5
+record_category_r5:
+ mov ip,r5
+record_category:
+ ldrh r2,[r1]
+ sub r2,r2,#720
+ cmp r2,#2
+ ldrbeq r2,[ip,#7]
+ orreq r2,r2,#0xa0
+ strbeq r2,[r1,#7]
+ b 0x75c30
+
+@ Counter and Mirror Coat filter prior hits by damage category. Preserve
+@ the category at impact even if stages change before the reaction.
+.org 0x28c
+.global previous_category
+previous_category:
+ sub ip,r0,#720
+ cmp ip,#2
+ bne 0x840
+ ldrb ip,[r5,#7]
+ cmp ip,#0xa1
+ moveq r0,#1
+ bxeq lr
+ b 0x840
