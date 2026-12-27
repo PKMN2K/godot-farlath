@@ -50,7 +50,7 @@ static int allowed_targets(int pos, const Move *m, int *out) {
 					}
 					break;
 				case SELECT_ONE:
-					if (j != pos) {
+					if (j != pos && !(ally && m->routine == 393 && unit_at(pos)->heal_block)) {
 						out[n++] = j;
 					}
 					break;
@@ -158,7 +158,7 @@ static void queue_action(Choice c) {
 															: 9;
 	if (c.kind == STRIKE && c.slot >= 0) {
 		const Move *m = technique(&u->p, c.slot);
-		c.priority = m->priority;
+		c.priority = move_priority(u, m);
 		u->chosen = m - moves;
 	}
 	fight.order[fight.total++] = c;

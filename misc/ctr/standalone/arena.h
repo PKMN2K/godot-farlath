@@ -550,14 +550,21 @@ static void start_arena(int idx, int level, const WildPlan *plan) {
 	}
 	arena_snapshot();
 }
-static void stage_change(Unit *u, int stat, int delta) {
+static void stage_change(Unit *u, int stat, int delta, bool ignore = false) {
 	if (stat == 8) {
 		for (int k = 1; k <= 5; k++) {
-			stage_change(u, k, delta);
+			stage_change(u, k, delta, ignore);
 		}
 		return;
 	}
 	if (stat > 0 && stat < 8) {
+		if (!ignore) {
+			if (named_ability(u, "Contrary")) {
+				delta = -delta;
+			} else if (named_ability(u, "Simple")) {
+				delta *= 2;
+			}
+		}
 		u->stage[stat] = bound(u->stage[stat] + delta, -6, 6);
 	}
 }

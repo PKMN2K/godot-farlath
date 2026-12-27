@@ -245,11 +245,11 @@ static int damage(int side, const Move *m, int match, bool critical, int varianc
 		result /= 2;
 	}
 	if ((battle_terrain == 7 && m->type == ELECTRIC_TYPE) || (battle_terrain == 8 && m->type == 4) || (battle_terrain == 10 && m->type == 10)) {
-		if (!has_type(p, 9)) {
+		if (terrain_grounded(p) && !arena_active) {
 			result = result * 3 / 2;
 		}
 	}
-	if (battle_terrain == 9 && m->type == 14 && !has_type(d, 9)) {
+	if (!arena_active && battle_terrain == 9 && m->type == 14 && terrain_grounded(d)) {
 		result /= 2;
 	}
 	if (held_kind(side) == (stat == 1 ? BAND : GLASSES)) {

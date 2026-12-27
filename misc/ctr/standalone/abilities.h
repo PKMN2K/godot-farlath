@@ -46,12 +46,13 @@ static int tile_terrain(void) {
 	const Cell *c = cell(&maps[game.map], game.x, game.y);
 	return c->detail == 11 ? 6 : ground_kind[c->ground] - 1;
 }
+static bool terrain_grounded(const Partner *p);
 static bool set_status(Partner *p, int condition) {
 	const Ability *a = ability_of(p);
 	if (!p->hp || !condition || p->condition || (a->effect == STATUS_GUARD && a->argument == (condition == BAD_POISON ? POISONED : condition))) {
 		return false;
 	}
-	if ((mode == BATTLE && !has_type(p, 9) && (battle_terrain == 9 || (battle_terrain == 7 && condition == SLEEPING))) || (condition == FROZEN && mode == BATTLE && battle_weather == 2) || (condition == BURNED && has_type(p, FIRE_TYPE)) || ((condition == POISONED || condition == BAD_POISON) && (has_type(p, POISON_TYPE) || has_type(p, STEEL_TYPE))) ||
+	if (((mode == BATTLE || arena_active) && terrain_grounded(p) && (battle_terrain == 9 || (battle_terrain == 7 && condition == SLEEPING))) || (condition == FROZEN && mode == BATTLE && battle_weather == 2) || (condition == BURNED && has_type(p, FIRE_TYPE)) || ((condition == POISONED || condition == BAD_POISON) && (has_type(p, POISON_TYPE) || has_type(p, STEEL_TYPE))) ||
 			(condition == PARALYZED && has_type(p, ELECTRIC_TYPE)) || (condition == FROZEN && has_type(p, ICE_TYPE))) {
 		return false;
 	}

@@ -71,7 +71,42 @@ static void cast_move(int pos, int serial, int to) {
 	use_attack(pos, 0, to, 0);
 }
 
+// Only the diagnostic build writes this file. Each row is one active battler
+// in a controlled move trial, before residual damage or automatic replacement.
+static char result_log[128 * 1024];
+static size_t log_size;
+static void capture_row(const Move &m, int variant, int lane, const Unit &before) {
+	const Unit *u = unit_at(lane);
+	const Unit *actor = unit_at(0);
+	int len = snprintf(result_log + log_size, sizeof result_log - log_size,
+			"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+			m.serial, variant, lane, m.routine, m.power, m.pp, actor->p.pp[0], (fight.hit >> lane) & 1,
+			before.p.hp, u->p.hp, max2(0, before.p.hp - u->p.hp), max2(0, u->p.hp - before.p.hp),
+			before.p.condition, u->p.condition, u->stage[1] - before.stage[1], u->stage[2] - before.stage[2],
+			u->stage[3] - before.stage[3], u->stage[4] - before.stage[4], u->stage[5] - before.stage[5],
+			u->stage[6] - before.stage[6], u->stage[7] - before.stage[7], u->flinch, u->trap, u->silence,
+			u->laser_focus, u->redirect, u->guard, u->charge, fight.side[team_of(lane)].aurora,
+			battle_terrain, fight.ion, u->p.changed_ability < 0, actor->failed);
+	if (len > 0 && (size_t)len < sizeof result_log - log_size) {
+		log_size += len;
+	} else {
+		problem = __LINE__;
+	}
+}
+static bool export_results() {
+	static const char path[] = "/mte-regular-checks.csv";
+	Handle h;
+	if (FSUSER_OpenFileDirectly(&h, ARCHIVE_SDMC, (FS_Path){ PATH_EMPTY, 1, "" }, (FS_Path){ PATH_ASCII, sizeof path, path }, FS_OPEN_CREATE | FS_OPEN_WRITE, 0) < 0) {
+		return false;
+	}
+	u32 done = 0;
+	bool ok = FSFILE_Write(h, &done, 0, result_log, log_size, FS_WRITE_FLUSH) >= 0 && done == log_size && FSFILE_SetSize(h, log_size) >= 0;
+	FSFILE_Close(h);
+	return ok;
+}
+
 static void exercise_new() {
+	log_size = snprintf(result_log, sizeof result_log, "MoveID,Variant,Lane,Routine,BasePower,BasePP,RemainingPP,Hit,HPBefore,HPAfter,HPLost,HPGained,StatusBefore,StatusAfter,AttackDelta,DefenseDelta,SpAtkDelta,SpDefDelta,SpeedDelta,AccuracyDelta,EvasionDelta,Flinch,TrapSource,Silence,LaserFocus,Redirect,Guard,Recharge,AuroraVeil,Terrain,IonDeluge,Suppressed,Failed\n");
 	Unit *a = unit_at(0), *b = unit_at(FOES);
 	bool seen[420] = {};
 	for (int i = 1; i <= 621; i++) {
@@ -112,10 +147,17 @@ static void exercise_new() {
 					set_type(a, FIRE_TYPE);
 				}
 			}
+			Unit before[LANES];
+			memcpy(before, fight.u, sizeof before);
 			cast_move(0, i, FOES);
 			REQUIRE(a->p.pp[0] == m.pp - 1);
 			if (a->locked && alive(FOES)) {
 				use_attack(0, a->locked - 1, FOES, 0);
+			}
+			for (int lane = 0; lane < LANES; ++lane) {
+				if (before[lane].p.hp) {
+					capture_row(m, v, lane, before[lane]);
+				}
 			}
 			arena_residual();
 			REQUIRE(!duo[0] && !duo[1]);
@@ -135,6 +177,7 @@ static void exercise_new() {
 		}
 	}
 	REQUIRE(catalog == 54);
+
 	fixture(1);
 	a->p.hp = 1;
 	battle_weather = 4;
@@ -635,6 +678,260 @@ static void exercise_interactions() {
 	num_abilities = prior_abilities;
 }
 
+static int check_power(int serial) {
+	Move sample = moves[serial_index(serial)];
+	REQUIRE(modified_power(0, FOES, move_rule(&sample), &sample, 0) == -1);
+	return sample.power;
+}
+
+static void exercise_move_data() {
+	const int prior_items = num_items, prior_abilities = num_abilities;
+	Unit *a = unit_at(0), *ally = unit_at(1), *b = unit_at(FOES), *c = unit_at(FOES + 1);
+	const int pressure = local_ability("Pressure"), dust = local_ability("Shield Dust"), simple = local_ability("Simple"), contrary = local_ability("Contrary");
+	const int levitate = local_ability("Levitate"), breaker = local_ability("Mold Breaker"), soundproof = local_ability("Soundproof");
+	const int herb = local_item("Power Herb"), clay = local_item("Light Clay"), root = local_item("Big Root");
+	// Pay the final target's cost once. Save the depleted slot and actual HP.
+	fixture(1);
+	b->p.changed_ability = pressure;
+	cast_move(0, 670, FOES);
+	REQUIRE(a->p.pp[0] == 38 && b->p.hp < b->before);
+	REQUIRE(b->received == b->before - b->p.hp && b->taken == b->received);
+	save_team();
+	REQUIRE(roster.team[0].pp[0] == 38);
+	a->p.pp[0] = 1;
+	b->guard = 111;
+	arena_snapshot();
+	use_attack(0, 0, FOES, 0);
+	REQUIRE(!fight.hit && !a->p.pp[0] && !can_pick(0, 0));
+	fixture(1);
+	c->p.changed_ability = pressure;
+	cast_move(0, 671, FOES + 1);
+	REQUIRE(a->p.pp[0] == 13 && c->redirect);
+	cast_move(0, 670, FOES);
+	REQUIRE(a->p.pp[0] == 38 && b->before == b->p.hp && c->before > c->p.hp);
+	fixture(1);
+	b->p.changed_ability = c->p.changed_ability = ally->p.changed_ability = pressure;
+	cast_move(0, 691, FOES);
+	REQUIRE(a->p.pp[0] == 2 && a->stage[2] == -1 && b->p.hp < b->before && c->p.hp < c->before);
+	cast_move(0, 678, 0);
+	REQUIRE(a->p.pp[0] == 7);
+	cast_move(0, 673, 0);
+	REQUIRE(a->p.pp[0] == 30 - 1);
+	fixture(1);
+	b->p.changed_ability = pressure;
+	cast_move(0, 669, FOES);
+	REQUIRE(a->locked && a->p.pp[0] == 8);
+	use_attack(0, 0, FOES, 0);
+	REQUIRE(!a->locked && a->p.pp[0] == 8 && b->p.hp < b->before);
+	fixture(1);
+	b->p.changed_ability = pressure;
+	a->held = herb;
+	cast_move(0, 669, FOES);
+	REQUIRE(!a->held && a->spent == herb && !a->locked && b->p.hp < b->before && a->p.pp[0] == 8);
+	fixture(1);
+	a->held = herb;
+	battle_weather = 2;
+	cast_move(0, 669, FOES);
+	REQUIRE(a->held == herb && !a->locked && b->p.hp < b->before);
+	fixture(1);
+	a->p.changed_ability = pressure;
+	cast_move(FOES, 670, 0);
+	cast_move(0, 689, FOES);
+	REQUIRE(b->p.pp[0] == 36);
+	// Compare the two distinct chance fields in the compiled profiles.
+	for (int serial = 708; serial <= 710; serial += 2) {
+		const Move &m = moves[serial_index(serial)];
+		REQUIRE(m.changes == 1 && m.extra[0][0] == 2 && m.extra[0][1] == -1 && m.extra[0][2] == 20);
+	}
+	REQUIRE(moves[serial_index(716)].flinch == 30);
+	fixture(1);
+	a->p.changed_ability = local_ability("Serene Grace");
+	REQUIRE(effect_multiplier(0, 31) == 2 && effect_multiplier(0, 69) == 2);
+	fight.side[0].rainbow = 1;
+	REQUIRE(effect_multiplier(0, 31) == 2 && effect_multiplier(0, 69) == 4);
+	fixture(1);
+	b->p.changed_ability = dust;
+	cast_move(0, 680, FOES);
+	REQUIRE(b->p.hp < b->before && !b->stage[2]);
+	a->p.changed_ability = breaker;
+	cast_move(0, 680, FOES);
+	REQUIRE(b->stage[2] == -1);
+	fixture(1);
+	a->p.changed_ability = local_ability("Sheer Force");
+	REQUIRE(check_power(680) == 104 && check_power(670) == 40);
+	cast_move(0, 680, FOES);
+	REQUIRE(b->p.hp < b->before && !b->stage[2]);
+	fixture(1);
+	b->p.changed_ability = contrary;
+	cast_move(0, 679, FOES);
+	REQUIRE(b->stage[1] == 1);
+	fixture(1);
+	b->p.changed_ability = simple;
+	cast_move(0, 715, FOES);
+	REQUIRE(b->stage[1] == -2 && b->stage[3] == -2);
+	fixture(1);
+	b->p.changed_ability = local_ability("Defiant");
+	cast_move(0, 679, FOES);
+	REQUIRE(b->stage[1] == 1);
+	fixture(1);
+	b->p.changed_ability = local_ability("Clear Body");
+	cast_move(0, 715, FOES);
+	REQUIRE(!b->stage[1] && !b->stage[3]);
+	fixture(1);
+	a->p.changed_ability = contrary;
+	cast_move(0, 691, FOES);
+	REQUIRE(a->stage[2] == 1);
+	// Strength Sap samples Attack before changing it.
+	fixture(1);
+	a->p.hp = 1;
+	a->held = root;
+	b->p.battle_stats[1] = 20;
+	b->p.changed_ability = local_ability("Hyper Cutter");
+	cast_move(0, 668, FOES);
+	REQUIRE(a->p.hp == 27 && !b->stage[1]);
+	b->p.changed_ability = local_ability("Liquid Ooze");
+	cast_move(0, 668, FOES);
+	REQUIRE(a->p.hp == 1 && b->stage[1] == -1);
+	a->p.changed_ability = local_ability("Magic Guard");
+	cast_move(0, 668, FOES);
+	REQUIRE(a->p.hp == 1 && b->stage[1] == -2);
+	b->stage[1] = -6;
+	cast_move(0, 668, FOES);
+	REQUIRE(!fight.hit && b->stage[1] == -6);
+	fixture(1);
+	ally->p.hp = 1;
+	ally->p.changed_ability = local_ability("Bulletproof");
+	cast_move(0, 676, 1);
+	REQUIRE(!fight.hit && ally->p.hp == 1);
+	ally->p.changed_ability = local_ability("Telepathy");
+	cast_move(0, 676, 1);
+	REQUIRE(!fight.hit && ally->p.hp == 1);
+	ally->p.changed_ability = 0;
+	ally->heal_block = 1;
+	cast_move(0, 676, 1);
+	REQUIRE(!fight.hit && ally->p.hp == 1);
+	a->heal_block = 1;
+	int targets[LANES] = {};
+	REQUIRE(allowed_targets(0, moves + serial_index(676), targets) == 2 && targets[0] == FOES);
+	cast_move(0, 676, FOES);
+	REQUIRE(b->p.hp < b->before);
+	fixture(1);
+	b->p.changed_ability = soundproof;
+	cast_move(0, 691, FOES);
+	REQUIRE(b->p.hp == b->before && c->p.hp < c->before);
+	fixture(0);
+	b->p.condition = BURNED;
+	b->p.changed_ability = dust;
+	cast_move(0, 664, FOES);
+	REQUIRE(b->p.condition == BURNED && b->p.hp < b->before);
+	fixture(1);
+	b->p.condition = BURNED;
+	b->p.changed_ability = dust;
+	cast_move(0, 664, FOES);
+	REQUIRE(!b->p.condition && b->p.hp < b->before);
+	fixture(1);
+	b->p.changed_ability = local_ability("Wonder Guard");
+	set_type(b, 0);
+	cast_move(0, 670, FOES);
+	REQUIRE(!fight.hit && b->p.hp == b->before);
+	cast_move(0, 722, FOES);
+	REQUIRE(b->p.hp < b->before && named_ability(b, "Wonder Guard"));
+	fixture(1);
+	a->stage[1] = 3;
+	a->stage[2] = -1;
+	a->stage[6] = 2;
+	REQUIRE(check_power(681) == 120);
+	battle_terrain = 10;
+	REQUIRE(check_power(722) == 150);
+	a->p.changed_ability = levitate;
+	REQUIRE(check_power(722) == 100);
+	fight.gravity = 1;
+	REQUIRE(check_power(722) == 150);
+	fight.gravity = 0;
+	a->p.changed_ability = 0;
+	a->held = local_item("Air Balloon");
+	REQUIRE(check_power(722) == 100);
+	a->held = 0;
+	b->p.changed_ability = levitate;
+	cast_move(0, 709, FOES);
+	REQUIRE(fight.hit && b->p.hp < b->before);
+	fight.gravity = 1;
+	cast_move(0, 709, FOES);
+	REQUIRE(!fight.hit && b->p.hp == b->before);
+	fixture(1);
+	battle_terrain = 9;
+	REQUIRE(check_power(692) == 45 && !set_status(&b->p, BURNED));
+	b->p.changed_ability = levitate;
+	REQUIRE(check_power(692) == 90 && set_status(&b->p, BURNED));
+	fixture(1);
+	a->p.changed_ability = local_ability("Prankster");
+	battle_terrain = 10;
+	cast_move(0, 715, FOES);
+	REQUIRE(!fight.hit && !b->stage[1]);
+	b->p.changed_ability = levitate;
+	cast_move(0, 715, FOES);
+	REQUIRE(fight.hit && b->stage[1] == -1);
+	set_type(b, 15);
+	cast_move(0, 715, FOES);
+	REQUIRE(!fight.hit && b->stage[1] == -1);
+	fixture(1);
+	c->p.changed_ability = local_ability("Queenly Majesty");
+	cast_move(0, 709, FOES);
+	REQUIRE(!fight.hit && b->p.hp == b->before);
+	fixture(1);
+	battle_weather = 3;
+	a->held = clay;
+	cast_move(0, 694, 0);
+	REQUIRE(fight.side[0].aurora == 8 && a->held == clay);
+	cast_move(FOES, 706, 0);
+	REQUIRE(!fight.side[0].aurora);
+	fixture(1);
+	b->stage[7] = 6;
+	for (int i = 0; i < 16; ++i) {
+		REQUIRE(can_connect(0, FOES, 303, moves + serial_index(663)));
+	}
+	fixture(1);
+	const int hp = b->p.hp;
+	cast_move(0, 717, FOES);
+	REQUIRE(b->p.hp == hp - hp / 2);
+	num_items = prior_items;
+	num_abilities = prior_abilities;
+}
+
+// The two generic formations do not supply a Plus user or any move
+// history. Exercise both positive paths without bypassing move selection.
+static void exercise_prerequisites() {
+	const int was = num_abilities;
+	for (int serial = 674; serial <= 689; serial += 15) {
+		fixture(1);
+		Unit *a = unit_at(0), *b = unit_at(FOES);
+		if (serial == 674) {
+			a->p.changed_ability = local_ability("Plus");
+			unit_at(1)->p.changed_ability = local_ability("Minus");
+		} else {
+			cast_move(FOES, 670, 0);
+		}
+		Unit before[LANES];
+		memcpy(before, fight.u, sizeof before);
+		cast_move(0, serial, FOES);
+		const Move &m = moves[serial_index(serial)];
+		REQUIRE(fight.hit && !a->failed && a->p.pp[0] == m.pp - 1);
+		if (serial == 674) {
+			REQUIRE(a->stage[1] == 1 && a->stage[3] == 1 && unit_at(1)->stage[1] == 1 && unit_at(1)->stage[3] == 1);
+			REQUIRE(!b->stage[1] && !b->stage[3]);
+		} else {
+			REQUIRE(b->p.pp[0] + 1 == before[FOES].p.pp[0] && a->p.hp < before[0].p.hp);
+		}
+		for (int lane = 0; lane < LANES; ++lane) {
+			if (before[lane].p.hp) {
+				capture_row(m, 2, lane, before[lane]);
+			}
+		}
+	}
+	num_abilities = was;
+	REQUIRE(export_results());
+}
+
 static void verify_multi(void) {
 	REQUIRE(advanced && num_species >= 2 && num_moves == 675 && ruby_terrain);
 	if (!problem) {
@@ -642,6 +939,12 @@ static void verify_multi(void) {
 		exercise_new();
 		if (!problem) {
 			exercise_interactions();
+			if (!problem) {
+				exercise_move_data();
+			}
+			if (!problem) {
+				exercise_prerequisites();
+			}
 		}
 	}
 	arena_active = false;

@@ -90,8 +90,58 @@ static void mix_type(Unit *u, int type) {
 	u->p.type_override[1] = b + 1;
 	u->p.type_override[2] = type + 1;
 }
-static bool on_ground(Unit *u) {
-	return fight.gravity || u->grounded || u->root || (!u->levitate && !u->telekinesis && (!has_type(&u->p, 9) || u->roost));
+static bool on_ground(const Unit *u, bool ignore = false) {
+	if (fight.gravity || u->grounded || u->root || active_item(u, "Iron Ball")) {
+		return true;
+	}
+	return !u->levitate && !u->telekinesis && !active_item(u, "Air Balloon") &&
+			(ignore || !named_ability(u, "Levitate")) && (!has_type(&u->p, 9) || u->roost);
+}
+static bool terrain_grounded(const Partner *p) {
+	if (arena_active) {
+		for (const Unit &u : fight.u) {
+			if (&u.p == p) {
+				return on_ground(&u);
+			}
+		}
+	}
+	return !has_type(p, 9) && strcmp(ability_of(p)->name, "Levitate") != 0;
+}
+static int move_priority(const Unit *u, const Move *m) {
+	if (m->category == 2 && named_ability(u, "Prankster")) {
+		return m->priority + 1;
+	}
+	if (m->type == 9 && u->p.hp == ceiling_hp(&u->p) && named_ability(u, "Gale Wings")) {
+		return m->priority + 1;
+	}
+	if ((m->flags & 0x1000) && named_ability(u, "Triage")) {
+		return m->priority + 3;
+	}
+	return m->priority;
+}
+// Secondary effects removable by Sheer Force or Shield Dust in the regular expansion.
+static bool regular_secondary(const Move *m) {
+	switch (m->serial) {
+		case 662:
+		case 664:
+		case 675:
+		case 677:
+		case 679:
+		case 680:
+		case 688:
+		case 708:
+		case 710:
+		case 716:
+			return true;
+		default:
+			return false;
+	}
+}
+static int effect_multiplier(int pos, int rule) {
+	bool grace = named_ability(unit_at(pos), "Serene Grace");
+	bool rainbow = fight.side[team_of(pos)].rainbow != 0;
+	// The pledge rainbow and Serene Grace do not stack on flinch chances.
+	return grace && rainbow && rule != 31 ? 4 : (grace || rainbow ? 2 : 1);
 }
 static void rearrange(int target, bool early) {
 	for (int j = fight.current; j < fight.total; j++) {
@@ -319,7 +369,7 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 			a->roost = effect == 214;
 			break;
 		case 35:
-			own->screen = 5;
+			own->screen = active_item(a, "Light Clay") ? 8 : 5;
 			break;
 		case 37:
 			if (p->hp < hp && !a->heal_block && !uproar_active() && p->condition != SLEEPING) {
@@ -360,7 +410,7 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 			}
 			break;
 		case 65:
-			own->reflect = 5;
+			own->reflect = active_item(a, "Light Clay") ? 8 : 5;
 			break;
 		case 79:
 			if (!a->sub && p->hp > hp / 4) {
@@ -782,16 +832,25 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 		case 340:
 			opp->web = 1;
 			break;
-		case 342:
 		case 381:
 			heal_unit(a, battle_weather == 4 ? hp * 2 / 3 : (hp + 1) / 2);
 			break;
 		case 386:
 			heal_unit(b, battle_terrain == 8 ? other * 2 / 3 : (other + 1) / 2);
 			break;
-		case 387:
-			heal_unit(a, stat_value(d, 1, b->stage[1]));
-			break;
+		case 387: {
+			int restored = stat_value(d, 1, b->stage[1]);
+			if (active_item(a, "Big Root")) {
+				restored = restored * 13 / 10;
+			}
+			if (named_ability(b, "Liquid Ooze")) {
+				if (!named_ability(a, "Magic Guard")) {
+					hurt_unit(a, restored);
+				}
+			} else {
+				heal_unit(a, restored);
+			}
+		} break;
 		case 388:
 			draw_attention(b, false);
 			break;
@@ -811,8 +870,9 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 			heal_unit(a, (hp + 1) / 2);
 			break;
 		case 406:
-			own->aurora = 5;
+			own->aurora = active_item(a, "Light Clay") ? 8 : 5;
 			break;
+		case 342:
 		case 375:
 			mix_type(b, effect == 342 ? 13 : 4);
 			break;
@@ -1170,7 +1230,18 @@ static int modified_power(int pos, int target, int rule, Move *m, int hit) {
 	if (battle_terrain == 8 && (rule == 147 || rule == 126 || m->serial == 523) && on_ground(b)) {
 		base /= 2;
 	}
-	m->power = bound(base, 1, 9999);
+	// Terrain and Sheer Force modify base power before the level and Defense terms.
+	int modifier = 4096;
+	if (((battle_terrain == 7 && m->type == ELECTRIC_TYPE) || (battle_terrain == 8 && m->type == 4) || (battle_terrain == 10 && m->type == 10)) && on_ground(a)) {
+		modifier = 6144;
+	}
+	if (battle_terrain == 9 && m->type == 14 && on_ground(b)) {
+		modifier = 2048;
+	}
+	if (regular_secondary(m) && named_ability(a, "Sheer Force")) {
+		modifier = (modifier * 5325 + 2048) / 4096;
+	}
+	m->power = bound((base * modifier + 2047) / 4096, 1, 9999);
 	return -1;
 }
 static int hit_factor(int pos, int target, const Move *m, int rule) {
@@ -1180,10 +1251,11 @@ static int hit_factor(int pos, int target, const Move *m, int rule) {
 		return 4;
 	}
 	const Ability *ab = ability_of(&b->p);
-	if (!bypasses_ability(m) && ab->argument == type && (ab->effect == TYPE_IMMUNITY || (ab->effect == TYPE_RESIST && ab->percent == 100))) {
+	bool bypass = bypasses_ability(m) || ignores_defender(unit_at(pos));
+	if (!bypass && ab->argument == type && (ab->effect == TYPE_IMMUNITY || (ab->effect == TYPE_RESIST && ab->percent == 100))) {
 		return 0;
 	}
-	if (type == 8 && !on_ground(b) && rule != 372) {
+	if (type == 8 && !on_ground(b, bypass) && rule != 372) {
 		return 0;
 	}
 	int factor = 4;
@@ -1207,6 +1279,9 @@ static int hit_factor(int pos, int target, const Move *m, int rule) {
 			factor = factor * matchup[9][dt] / 2;
 		}
 	}
+	if (factor <= 4 && named_ability(b, "Wonder Guard") && !bypass) {
+		return 0;
+	}
 	return factor;
 }
 static void stat_effects(int pos, int target, const Move *m, int rule) {
@@ -1217,7 +1292,7 @@ static void stat_effects(int pos, int target, const Move *m, int rule) {
 		return;
 	}
 	TeamSide *side = fight.side + team_of(target);
-	int mult = fight.side[team_of(pos)].rainbow ? 2 : 1;
+	int mult = effect_multiplier(pos, rule);
 	if (!self && side->mist && team_of(pos) != team_of(target)) {
 		return;
 	}
@@ -1231,7 +1306,23 @@ static void stat_effects(int pos, int target, const Move *m, int rule) {
 			delta *= 2;
 		}
 		if (check < chance * mult) {
-			stage_change(recipient, stat, delta);
+			bool ignore = !self && ignores_defender(a);
+			if (delta < 0 && !self && !ignore && (named_ability(recipient, "Clear Body") || named_ability(recipient, "White Smoke") || (stat == 1 && named_ability(recipient, "Hyper Cutter")) || (stat == 2 && named_ability(recipient, "Big Pecks")))) {
+				continue;
+			}
+			if (delta < 0 && !self && named_ability(recipient, "Full Metal Body")) {
+				continue;
+			}
+			int before = stat < 8 ? recipient->stage[stat] : 0;
+			stage_change(recipient, stat, delta, ignore);
+			if (!self && stat < 8 && team_of(pos) != team_of(target) && recipient->stage[stat] < before) {
+				if (named_ability(recipient, "Defiant")) {
+					stage_change(recipient, 1, 2);
+				}
+				if (named_ability(recipient, "Competitive")) {
+					stage_change(recipient, 3, 2);
+				}
+			}
 			if (m->category == 2) {
 				announce(delta > 0 ? "Stats rose." : "Stats fell.");
 			}
@@ -1270,7 +1361,7 @@ static void apply_secondary(int pos, int target, int rule, const Move *m, int sl
 			return;
 		}
 	}
-	int chance = m->chance * (fight.side[team_of(pos)].rainbow ? 2 : 1);
+	int chance = m->chance * effect_multiplier(pos, rule);
 	if (!team->veil || pos == target) {
 		int cond = rule == 33 || rule == 202 ? BAD_POISON : m->condition;
 		if (rule == 36) {
@@ -1300,7 +1391,7 @@ static void apply_secondary(int pos, int target, int rule, const Move *m, int sl
 			announce("Confused!");
 		}
 	}
-	if (!b->done && (rule == 158 || roll(100) < m->flinch)) {
+	if (!b->done && (rule == 158 || roll(100) < m->flinch * effect_multiplier(pos, 31)) && (!named_ability(b, "Inner Focus") || ignores_defender(a))) {
 		b->flinch = true;
 	}
 	switch (rule) {
@@ -1394,8 +1485,25 @@ static bool can_connect(int pos, int target, int rule, const Move *m) {
 		return true;
 	}
 	TeamSide *def = &fight.side[team_of(target)];
-	if (battle_terrain == 10 && team_of(pos) != team_of(target) && m->priority > 0 && on_ground(b) && m->aim != EVERYONE) {
+	int priority = move_priority(a, m);
+	bool enemy = team_of(pos) != team_of(target);
+	bool ignore = ignores_defender(a) || bypasses_ability(m);
+	bool direct = m->aim != WHOLE_FIELD && m->aim != FOE_FIELD && m->aim != OWN_FIELD && (m->aim != EVERYONE || rule == 339 || rule == 350 || rule == 114);
+	if (enemy && direct && priority > 0 && battle_terrain == 10 && on_ground(b)) {
 		announce("Psychic Terrain blocked it.");
+		return false;
+	}
+	if (enemy && direct && named_ability(a, "Prankster") && m->category == 2 && has_type(&b->p, 15) && !(m->flags & 16 && (b->magic_coat || (!ignore && named_ability(b, "Magic Bounce"))))) {
+		return false;
+	}
+	if (enemy && direct && priority > 0 && !ignore) {
+		for (int i = start_of(team_of(target)); i < end_of(team_of(target)); ++i) {
+			if (alive(i) && (named_ability(unit_at(i), "Dazzling") || named_ability(unit_at(i), "Queenly Majesty"))) {
+				return false;
+			}
+		}
+	}
+	if (!ignore && (((m->flags & 0x100) && named_ability(b, "Soundproof")) || (rule == 393 && named_ability(b, "Bulletproof")) || (!enemy && m->category != 2 && named_ability(b, "Telepathy")))) {
 		return false;
 	}
 	bool bypass = rule == 223 || rule == 272 || rule == 359;
@@ -1404,7 +1512,7 @@ static bool can_connect(int pos, int target, int rule, const Move *m) {
 		def->wide = def->quick = def->crafty = def->mat = false;
 	}
 	if ((rule != 28 && b->guard && (b->guard != 355 || m->category != 2)) || (def->wide && m->category != 2 && (m->aim == ALL_FOES || m->aim == ALL_OTHER)) ||
-			(def->quick && m->priority > 0) || (def->crafty && m->category == 2) || (def->mat && m->category != 2)) {
+			(def->quick && priority > 0) || (def->crafty && m->category == 2) || (def->mat && m->category != 2)) {
 		if (m->contact && b->guard == 355) {
 			stage_change(a, 1, -2);
 		}
@@ -1440,7 +1548,7 @@ static bool can_connect(int pos, int target, int rule, const Move *m) {
 			return false;
 		}
 	}
-	if (m->category == 2 && b->sub && rule != 28 && !(m->flags & 0x100)) {
+	if (m->category == 2 && b->sub && rule != 28 && !(m->flags & 0x100) && !named_ability(a, "Infiltrator")) {
 		return false;
 	}
 	if (m->category == 2 && (m->serial == 86 || m->serial == 92) && !effectiveness(m->type, &b->p)) {
@@ -1458,7 +1566,7 @@ static bool can_connect(int pos, int target, int rule, const Move *m) {
 	if (rule == 260 && battle_weather == 3) {
 		return true;
 	}
-	int stage = bound(a->stage[6] - (b->identified ? 0 : b->stage[7]), -6, 6);
+	int stage = bound(a->stage[6] - (b->identified || m->serial == 663 ? 0 : b->stage[7]), -6, 6);
 	int accuracy = (rule == 152 || rule == 333) && battle_weather == 2 ? 50 : m->accuracy;
 	if (fight.gravity) {
 		accuracy = accuracy * 5 / 3;
@@ -1483,7 +1591,7 @@ static int one_hit(int pos, int target, Move m, int rule, int hit, bool spread, 
 		}
 	}
 	const int saved_ability = d->changed_ability;
-	if (bypasses_ability(&m)) {
+	if (bypasses_ability(&m) || ignores_defender(a)) {
 		d->changed_ability = -1;
 	}
 	int crit_stage = m.crit + a->focus + (rule == 43 && !m.crit);
@@ -1504,7 +1612,7 @@ static int one_hit(int pos, int target, Move m, int rule, int hit, bool spread, 
 		if (rule == 186) {
 			def->screen = def->reflect = def->aurora = 0;
 		}
-		if (!crit && (def->aurora || (m.category == 1 ? def->screen : def->reflect))) {
+		if (!crit && !named_ability(a, "Infiltrator") && (def->aurora || (m.category == 1 ? def->screen : def->reflect))) {
 			amount = max2(1, living(team_of(target)) > 1 ? amount * 2 / 3 : amount / 2);
 		}
 		if (rule == 169 && p->condition == BURNED) {
@@ -1513,7 +1621,7 @@ static int one_hit(int pos, int target, Move m, int rule, int hit, bool spread, 
 		amount = ability_event(0, AE_OUTGOING, &m, match, crit, amount);
 		amount = ability_event(1, AE_INCOMING, &m, match, crit, amount);
 	}
-	if (bypasses_ability(&m)) {
+	if (bypasses_ability(&m) || ignores_defender(a)) {
 		d->changed_ability = saved_ability;
 	}
 	if (rule == 303) {
@@ -1532,7 +1640,7 @@ static int one_hit(int pos, int target, Move m, int rule, int hit, bool spread, 
 		announce("A future strike was set.");
 		return 0;
 	}
-	if (b->sub && !(m.flags & 0x100) && rule != 409) {
+	if (b->sub && !(m.flags & 0x100) && rule != 409 && !named_ability(a, "Infiltrator")) {
 		int dealt = min2(amount, b->sub);
 		b->sub -= dealt;
 		release_pair(pos, target);
@@ -1549,6 +1657,9 @@ static int one_hit(int pos, int target, Move m, int rule, int hit, bool spread, 
 	int lost = min2(amount, d->hp), old = d->hp;
 	d->hp -= lost;
 	if (lost) {
+		if (active_item(b, "Air Balloon")) {
+			spend_held(b);
+		}
 		b->received = lost;
 		b->taken += lost;
 		b->source = pos;
@@ -1747,6 +1858,34 @@ static int target_mask(int pos, int dst, const Move *m, int rule) {
 	}
 	return dst < 0 ? 0 : 1 << dst;
 }
+// A second charging turn and moves called indirectly do not pay again.
+// Instruct is the exception. The recipient spends PP from its own slot.
+static void spend_move_pp(int pos, int slot, int target, Move m) {
+	Unit *u = unit_at(pos);
+	int cost = 1;
+	if (m.serial == 686) {
+		m.type = max2(0, type_at(&u->p, 0));
+	}
+	if (m.serial == 718 && u->held && items[u->held - 1].element) {
+		m.type = items[u->held - 1].element - 1;
+	}
+	if (u->electrified || (fight.ion && !m.type)) {
+		m.type = ELECTRIC_TYPE;
+	}
+	bool all = m.aim == ALL_FOES || m.aim == ALL_OTHER || m.aim == EVERYONE || m.aim == WHOLE_FIELD ||
+			m.serial == 191 || m.serial == 390 || m.serial == 446 || m.serial == 286 || m.serial == 289;
+	int dst = -1;
+	if (!all && (m.aim == SELECT_ONE || m.aim == ONE_FOE)) {
+		dst = redirect_target(pos, target, &m);
+	}
+	int side = !team_of(pos);
+	for (int i = start_of(side); i < end_of(side); ++i) {
+		if ((all || i == dst) && alive(i) && named_ability(unit_at(i), "Pressure")) {
+			++cost;
+		}
+	}
+	u->p.pp[slot] = max2(0, u->p.pp[slot] - cost);
+}
 static int hit_total(int pos, const Move *m, int rule) {
 	if (m->hits == 34 || rule == 44 || rule == 77) {
 		return 2;
@@ -1835,7 +1974,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 				announce("The move was blocked.");
 				return;
 			}
-			p->pp[slot]--;
+			spend_move_pp(pos, slot, target, m);
 			a->used |= 1 << slot;
 			if (!team_of(pos)) {
 				record_move(a->index, id);
@@ -1918,6 +2057,8 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 			a->charging = a->locked = 0;
 			a->vanished = false;
 			b->carrier = -1;
+		} else if (rule == 151 && charging_move(rule) && active_item(a, "Power Herb")) {
+			spend_held(a);
 		} else if (charging_move(rule)) {
 			if (rule == 311) {
 				if (b->weight >= 2000 || b->sub) {
@@ -2060,7 +2201,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 				continue;
 			}
 			int queued = d->chosen;
-			d->p.pp[k]--;
+			spend_move_pp(j, k, d->lock_aim, moves[other]);
 			d->used |= 1 << k;
 			if (!team_of(j)) {
 				record_move(d->index, other);
@@ -2075,7 +2216,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 			if (m.alternate) {
 				m.presentation = m.alternate;
 			}
-			if (d->p.hp >= ceiling_hp(&d->p) || a->heal_block) {
+			if (d->p.hp >= ceiling_hp(&d->p) || a->heal_block || d->heal_block || (d->sub && !named_ability(a, "Infiltrator"))) {
 				continue;
 			}
 			heal_unit(d, (ceiling_hp(&d->p) + 1) / 2);
@@ -2087,12 +2228,12 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 				(rule == 323 && (!a->held || d->held || protected_item(a)))) {
 			continue;
 		}
-		if ((rule == 399 && !d->p.condition) || (rule == 387 && d->stage[1] <= -6) ||
+		if ((rule == 381 && p->hp >= ceiling_hp(p)) || (rule == 386 && (d->heal_block || d->p.hp >= ceiling_hp(&d->p))) || (rule == 394 && battle_terrain == 10) || (rule == 390 && a->laser_focus) || (rule == 399 && !d->p.condition) || (rule == 387 && d->stage[1] <= -6) ||
 				(rule == 391 && strcmp(ability_of(&d->p)->name, "Plus") && strcmp(ability_of(&d->p)->name, "Minus"))) {
 			continue;
 		}
 		if (m.category == 2) {
-			if (d->magic_coat && j != pos && (m.flags & 16)) {
+			if ((d->magic_coat || (named_ability(d, "Magic Bounce") && !ignores_defender(a))) && j != pos && (m.flags & 16)) {
 				apply_secondary(j, pos, rule, &m, -1);
 				announce("Reflected!");
 			} else {
@@ -2120,7 +2261,8 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 			fight.hit |= 1 << j;
 			move_hits = max2(move_hits, landed);
 			success++;
-			if ((!sub || (m.flags & 0x100) || rule == 228 || rule == 129 || m.self) && !(rule == 404 && success > 1)) {
+			bool suppressed = regular_secondary(&m) && (named_ability(a, "Sheer Force") || (named_ability(d, "Shield Dust") && !ignores_defender(a) && !(rule == 385 && spread)));
+			if (!suppressed && (!sub || (m.flags & 0x100) || rule == 228 || rule == 129 || m.self || named_ability(a, "Infiltrator")) && !(rule == 404 && success > 1)) {
 				apply_secondary(pos, j, rule, &m, slot);
 			}
 			// Resolve Dragon Tail and Circle Throw before consulting a held
