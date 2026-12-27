@@ -435,6 +435,65 @@ static void exercise_interactions() {
 	c->p.changed_ability = local_ability("Electric Surge");
 	arena_event(FOES + 1, AE_ENTER);
 	REQUIRE(terrain_left == 3);
+	// In wild battles only the player's side may initiate a swap.
+	const int swaps[] = { 271, 415 };
+	for (int formation = 0; formation <= 2; ++formation) {
+		for (int swap : swaps) {
+			fixture(formation);
+			b->held = electric;
+			a->held = misty;
+			cast_move(FOES, swap, 0);
+			REQUIRE(!fight.hit && a->held == misty && b->held == electric);
+			REQUIRE(b->p.pp[0] == 9);
+			cast_move(0, swap, FOES);
+			REQUIRE(fight.hit && a->held == electric && b->held == misty);
+		}
+	}
+	fixture(1);
+	b->held = electric;
+	cast_move(0, 671, 1);
+	cast_move(FOES, 271, 0);
+	REQUIRE(!fight.hit && b->held == electric && !ally->held && !a->held);
+	cast_move(FOES, 516, 0);
+	REQUIRE(!b->held && ally->held == electric && !a->held);
+	Trainer saved_trainer = trainers[0];
+	trainers[0].n = 2;
+	trainers[0].pairs = 1;
+	for (int k = 0; k < 2; ++k) {
+		trainers[0].party[k] = Member{ .id = 0, .level = 40 };
+	}
+	// Collect two Seeds on one ally, or switch that ally out before the second gift.
+	const int seeds[] = { electric, grassy, misty, psychic };
+	const char *surges[] = { "Electric Surge", "Grassy Surge", "Misty Surge", "Psychic Surge" };
+	const int gifts[] = { 271, 415, 516 };
+	for (int k = 0; k < 4; ++k) {
+		const int defense = k < 2 ? 2 : 4;
+		for (int gift : gifts) {
+			for (int leave = 0; leave < 2; ++leave) {
+				fixture(1);
+				trainer_id = 0;
+				start_arena(0, 40, NULL);
+				b->p.changed_ability = c->p.changed_ability = klutz;
+				a->p.changed_ability = local_ability(surges[k]);
+				b->held = c->held = seeds[k];
+				arena_event(0, AE_ENTER);
+				REQUIRE(b->held == seeds[k] && c->held == seeds[k] && !a->held && !ally->held);
+				cast_move(0, 671, 1);
+				cast_move(FOES, gift, 0);
+				REQUIRE(!b->held && c->held == seeds[k] && !ally->held && !a->held);
+				REQUIRE(ally->spent == seeds[k] && ally->stage[defense] == 1 && !a->stage[defense]);
+				if (leave) {
+					switch_to(1, 2, false);
+					REQUIRE(ally->index == 2 && !ally->redirect);
+				}
+				cast_move(FOES + 1, gift, 0);
+				REQUIRE(!c->held && !ally->held && !a->held);
+				REQUIRE(ally->stage[defense] == (leave ? 0 : 2) && a->stage[defense] == leave);
+			}
+		}
+	}
+	trainers[0] = saved_trainer;
+	trainer_id = -1;
 	fixture(1);
 	a->held = electric;
 	a->p.changed_ability = klutz;

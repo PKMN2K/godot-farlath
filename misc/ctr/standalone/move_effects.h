@@ -2010,6 +2010,11 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 	if (depth && id != a->last && a->last >= 0 && moves[a->last].routine == 241) {
 		m.power = m.power * 3 / 2;
 	}
+	// Trick and Switcheroo spend PP but cannot trade items for a wild user.
+	if (rule == 177 && trainer_id < 0 && team_of(pos)) {
+		announce("The move failed.");
+		return;
+	}
 	if ((rule == 382 && a->age) || (rule == 397 && !has_type(p, FIRE_TYPE)) ||
 			(rule == 406 && (battle_weather != 3 || fight.side[team_of(pos)].aurora)) || (rule == 407 && !a->shell_hit) ||
 			(a->silence && (m.flags & 0x100))) {

@@ -250,7 +250,7 @@ def compact_core_model(blob):
 
 def mind_blown_surface(blob):
     # On the two verified face models, the first tile bank contains the
-    # coloured sphere. The source mask is not surface opacity. Using it
+    # colored sphere. The source mask is not surface opacity. Using it
     # for alpha makes the sphere disappear and leaves only the dots.
     require(len(blob) == 1129332 and blob[:4] == b"BCH\0", "Unexpected Mind Blown model")
     gpu, raw = struct.unpack_from("<II", blob, 16)
