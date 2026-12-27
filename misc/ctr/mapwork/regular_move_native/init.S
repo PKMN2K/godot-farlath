@@ -220,10 +220,10 @@ pollen_menu:
  cmp r0,#0
  ldrne r0,[r0,#0x58]
  tst r0,#7
- bne pollen_foes
- b pollen_partner
-pollen_foes:
- mov r0,#3
+ @ Only a blocked user loses ally targets. A blocked partner
+ @ remains selectable and rejects the heal in the hit callback.
+ movne r0,#3
+ moveq r0,#0
  pop {r4,pc}
 
 @ The stock Heal Block check runs after selection and before PP use.
@@ -255,34 +255,6 @@ field_sequence:
  beq 0x5c434
  cmp r1,#976
  b 0x5c414
-
-@ Positions 0 and 2 are the local pair. Reuse the same active-position
-@ lookup as the target screen. A third local lane requires individual
-@ checks at resolution, so never hide an eligible third partner.
-pollen_partner:
- mov r1,#4
- bl local_target
- cmp r0,#0
- bne pollen_normal
- mov r1,#0
- bl local_target
- cmp r0,#0
- ldrne r0,[r0,#0x58]
- tst r0,#7
- bne pollen_foes
- mov r1,#2
- bl local_target
- cmp r0,#0
- ldrne r0,[r0,#0x58]
- tst r0,#7
- bne pollen_foes
-pollen_normal:
- mov r0,#0
- pop {r4,pc}
-local_target:
- ldr r0,[r4,#0x14]
- ldr ip,[r0]
- ldr pc,[ip,#0x40]
 
 @ Ability 205 has a single move-order callback. The original Gale Wings
 @ event also enters this handler, using its stock registration.

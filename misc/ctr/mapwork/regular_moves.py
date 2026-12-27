@@ -577,7 +577,7 @@ EVENTS = {660: 252, 662: 615, 663: 498, 669: 76, 674: 602, 677: 615, 681: 500, 7
 # KCE1 only contains this project's ARMv6K callbacks and the per-move event
 # descriptors. Build it with regular_move_native/compile_events.py. Never load
 # an unverified callback table from the selected pack.
-EVENT_SHA256 = "64f6344fb1c015ba878f9279e784a266ae8e86693f51c48548fc85076f10d027"
+EVENT_SHA256 = "295fb7e11be290b5e8be0fb2ce422a18e178a6a18ee496dcc633ac377b1108e5"
 NATIVE_START = 0xD78C8
 TEXT_GROWTH = 0x3000
 

@@ -108,10 +108,10 @@ static bool terrain_grounded(const Partner *p) {
 	return !has_type(p, 9) && strcmp(ability_of(p)->name, "Levitate") != 0;
 }
 // Heal Block can start between target selection and the user's action.
-// A blocked recipient can still be attacked by an opposing Pollen Puff.
+// Only the user loses the ally target. A blocked recipient costs PP and rejects the heal at resolution.
 static bool puff_restricted(int pos, int target, const Move &m) {
 	return m.routine == 393 && target >= 0 && target < LANES && team_of(pos) == team_of(target) &&
-			(unit_at(pos)->heal_block || unit_at(target)->heal_block);
+			unit_at(pos)->heal_block;
 }
 
 static int move_priority(const Unit *u, const Move *m) {

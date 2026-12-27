@@ -914,10 +914,10 @@ static void exercise_move_data() {
 	ally->p.changed_ability = a->p.changed_ability = 0;
 	ally->heal_block = 1;
 	cast_move(0, 676, 1);
-	REQUIRE(!fight.hit && ally->p.hp == 1);
+	REQUIRE(!fight.hit && ally->p.hp == 1 && a->p.pp[0] == moves[serial_index(676)].pp - 1);
 	int targets[LANES] = {};
 	const Move *puff = moves + serial_index(676);
-	REQUIRE(allowed_targets(0, puff, targets) == 2 && targets[0] == FOES);
+	REQUIRE(allowed_targets(0, puff, targets) == 3 && targets[0] == 1);
 	REQUIRE(allowed_targets(0, moves + serial_index(666), targets) == 2);
 	REQUIRE(allowed_targets(0, moves + serial_index(505), targets) == 2);
 	ally->heal_block = 0;
@@ -933,6 +933,14 @@ static void exercise_move_data() {
 	REQUIRE(allowed_targets(0, puff, targets) == 2);
 	cast_move(0, 676, FOES);
 	REQUIRE(b->p.hp < b->before && a->p.pp[0] == puff->pp - 1);
+	ally->last = serial_index(676);
+	ally->turns = 0;
+	ally->lock_aim = 0;
+	teach(&ally->p, 0, ally->last);
+	cast_move(0, 689, 1);
+	// Instruct repeats the move even if only its recipient is blocked.
+	REQUIRE(ally->p.pp[0] == puff->pp - 1);
+	ally->heal_block = 1;
 	ally->last = serial_index(676);
 	ally->turns = 0;
 	ally->lock_aim = 0;
@@ -1285,11 +1293,17 @@ static void exercise_triples() {
 		REQUIRE(unit_at(FOES + far)->p.hp == unit_at(FOES + far)->before && unit_at(FOES + 1)->p.hp < unit_at(FOES + 1)->before);
 		triple_fixture();
 		unit_at(1)->heal_block = 2;
-		REQUIRE(allowed_targets(edge, puff, list) == 2);
+		REQUIRE(allowed_targets(edge, puff, list) == 3 && list[0] == 1);
 		REQUIRE(allowed_targets(1, puff, list) == 3);
 		unit_at(1)->heal_block = 0;
 		unit_at(edge)->heal_block = 2;
-		REQUIRE(allowed_targets(1, puff, list) == 4);
+		REQUIRE(allowed_targets(1, puff, list) == 5);
+		REQUIRE(allowed_targets(edge, puff, list) == 2);
+		unit_at(edge)->p.hp = 1;
+		cast_move(1, 676, edge);
+		REQUIRE(!fight.hit && unit_at(edge)->p.hp == 1 && unit_at(1)->p.pp[0] == puff->pp - 1);
+		cast_move(1, 676, FOES + edge);
+		REQUIRE(fight.hit && unit_at(FOES + edge)->p.hp < unit_at(FOES + edge)->before);
 		cast_move(1, 671, far);
 		REQUIRE(target_mask(foe, 1, tackle, 0) == 2);
 		REQUIRE(target_mask(foe, 1, ace, 17) == 1 << far);
