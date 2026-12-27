@@ -107,6 +107,13 @@ static bool terrain_grounded(const Partner *p) {
 	}
 	return !has_type(p, 9) && strcmp(ability_of(p)->name, "Levitate") != 0;
 }
+// Heal Block can start between target selection and the user's action.
+// A blocked recipient can still be attacked by an opposing Pollen Puff.
+static bool puff_restricted(int pos, int target, const Move &m) {
+	return m.routine == 393 && target >= 0 && target < LANES && team_of(pos) == team_of(target) &&
+			(unit_at(pos)->heal_block || unit_at(target)->heal_block);
+}
+
 static int move_priority(const Unit *u, const Move *m) {
 	if (m->category == 2 && named_ability(u, "Prankster")) {
 		return m->priority + 1;
@@ -1973,7 +1980,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 			return;
 		}
 		if (slot >= 0 && !a->locked) {
-			if (!can_pick(pos, slot)) {
+			if (!can_pick(pos, slot) || puff_restricted(pos, target, m)) {
 				announce("The move was blocked.");
 				return;
 			}
@@ -2208,7 +2215,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 			// Reuse the instructed battler's prior slot and target, without replanning the round.
 			int other = d->last, k = d->turns;
 			if (depth || d->charge || d->locked || d->charging || other < 0 || k < 0 || k >= slots(&d->p) ||
-					technique(&d->p, k) != moves + other || !can_pick(j, k) || moves[other].routine == 402 || moves[other].routine == 80 ||
+					technique(&d->p, k) != moves + other || !can_pick(j, k) || puff_restricted(j, d->lock_aim, moves[other]) || moves[other].routine == 402 || moves[other].routine == 80 ||
 					moves[other].routine == 403 || moves[other].routine == 407 || moves[other].routine == 170 || charging_move(moves[other].routine)) {
 				continue;
 			}

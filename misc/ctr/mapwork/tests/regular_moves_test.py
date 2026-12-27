@@ -15,6 +15,41 @@ class RegularMovesTest(unittest.TestCase):
         header = b"CRAG" + b"\0" * 24
         self.archive = moves.rebuild(header, [self.entry] * 826)
 
+    def test_psychic_background(self):
+        template = bytearray(0x13980)
+        template[128:131] = b"BCH"
+        struct.pack_into("<I", template, 148, 0x3B80)
+        # Alternate the two ETC modes, also exercising a texture with no alpha.
+        template[0x3C00:0xB400] = (b"12345678" + bytes.fromhex("ab87cd1202688090")) * (0x7800 // 16)
+        rows = [b"unchanged"] * 158
+        rows[154] = moves.framed(template)
+        raw = moves.rebuild(self.archive, rows)
+        result = moves.members(moves.psychic_field(raw))
+        self.assertEqual(result[:-1], rows)
+        bg = moves.inflate_field(result[-1])
+        self.assertEqual(bg[:0x3C00], template[:0x3C00])
+        self.assertEqual(bg[0xB400:], template[0xB400:])
+        self.assertNotEqual(bg, template)
+        for i in range(0x3C00, 0xB400, 8):
+            color = 0x4C00 <= i < 0x5400 or i % 16 == 8
+            if color:
+                self.assertEqual(bg[i : i + 4], template[i : i + 4])
+                self.assertEqual(bg[i + 4], template[i + 4] & 0xFD)
+            else:
+                self.assertEqual(bg[i : i + 8], template[i : i + 8])
+
+    def test_psychic_transition(self):
+        rows = {113: bytearray(530), 1001: bytearray(312)}
+        struct.pack_into("<I", rows[113], 458, 5)
+        struct.pack_into("<I", rows[1001], 134, 2131)
+        seq = moves.psychic_sequence(rows)
+        self.assertEqual(moves.word(seq, 164), 2131)
+        self.assertEqual(moves.word(seq, 320), 6)
+        self.assertEqual(moves.word(rows[113], 458), 5)
+        struct.pack_into("<I", rows[1001], 134, 0)
+        with self.assertRaises(ValueError):
+            moves.psychic_sequence(rows)
+
     def test_all_regular_ids(self):
         self.assertEqual(len(moves.IDS), 54)
         self.assertTrue(set(moves.EVENTS) <= set(moves.IDS))

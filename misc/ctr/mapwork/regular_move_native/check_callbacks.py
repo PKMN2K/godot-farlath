@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Exercise linked ARM code against a small synthetic battle ABI. Requires Unicorn 2."""
 
+import importlib
 import struct
 import sys
 import unittest
@@ -22,7 +23,7 @@ from unicorn.arm_const import (
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import regular_moves as builder  # noqa: E402
+builder = importlib.import_module("regular_moves")
 
 REGS = [UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3]
 BASE = 0x100000
@@ -121,6 +122,8 @@ class Callbacks(unittest.TestCase):
         elif addr == 0x5040C and c == 0:
             uc.mem_write(d, bytes([33, 0, 0, 0, 0, 12, 0, 0]))
             result = 1
+        elif addr == 0x4A0 and b == 27:
+            result = getattr(self, "aim", 0)
         elif addr in self.responses:
             result = self.responses[addr]
         elif addr not in (0x51C1C, 0x51BE4, 0x647D8, 0x51B14, 0x51CB8, 0x20518, 0x5040C):
@@ -426,6 +429,54 @@ class Callbacks(unittest.TestCase):
         self.stats[13] = 101
         self.event(678, 46)
         self.assertEqual(self.variables[65], 1)
+
+    def test_order_matches_terrain(self):
+        self.variables.update({18: 202, 25: 0})
+        for ability, hp, flying, healing, expected in (
+            (177, 101, 2, 0, 1),
+            (177, 100, 2, 0, 0),
+            (177, 101, 13, 0, 0),
+            (205, 90, 13, 1, 3),
+            (205, 90, 13, 0, 0),
+        ):
+            self.stats.update({17: ability, 13: hp, 14: 101})
+            self.variables.update({22: flying, 25: 0})
+            self.responses[0x4A8] = healing
+            self.execute(builder.NATIVE_START + 0x3F0, RECORD, 0x200000, 1)
+            self.assertEqual(self.variables[25], 0)
+            self.execute(builder.NATIVE_START + 0x3F0, RECORD, 0x200000, 0)
+            self.assertEqual(self.variables[25], expected)
+            self.event(678, 46)
+            self.assertEqual(self.variables.pop(65, 0), int(expected > 0))
+
+    def test_pollen_ability_bypass(self):
+        self.variables[4] = 1
+        for immunity in (140, 171):
+            self.abilities[mon(1)] = immunity
+            for source in (1, 104, 163, 164):
+                self.abilities[mon(0)] = source
+                self.actions.clear()
+                self.event(676, 46)
+                self.assertEqual(self.variables.pop(65), 1)
+                self.assertEqual(len(self.actions), int(source != 1))
+
+    def test_priority_targets(self):
+        self.stats[17] = 205
+        self.variables[18] = 202
+        self.event(678, 46)
+        self.assertEqual(self.variables.pop(65), 1)
+        self.responses[0x4A8] = 0
+        self.event(678, 46)
+        self.assertNotIn(65, self.variables)
+        self.stats[17] = 158
+        self.responses[0x840] = 0
+        for self.aim in (8, 10, 11, 12):
+            self.event(678, 46)
+            self.assertNotIn(65, self.variables)
+        self.aim = 8
+        for self.variables[18] in (195, 563, 579):
+            self.event(678, 46)
+            self.assertEqual(self.variables.pop(65), 1)
 
     def test_multiple_targets(self):
         self.stats[17] = 19

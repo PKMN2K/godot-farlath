@@ -531,12 +531,13 @@ HANDLER(puff) {
 	uint t = var(4);
 	if (same_side(t, user)) {
 		Mon recipient = pokemon(b, t);
+		// Never allow the damage path to run for a partner.
+		set(65, 1);
 		uint ability = stat(recipient, 17);
-		if (ability == 140 || ability == 171) {
+		uint attacker = stat(pokemon(b, user), 17);
+		if ((ability == 140 || ability == 171) && attacker != 104 && attacker != 163 && attacker != 164) {
 			return;
 		}
-		// Cancel damage even when the ally is at full HP or blocked.
-		set(65, 1);
 		if (!heal_blocked(pokemon(b, user)) && !heal_blocked(recipient)) {
 			heal(b, user, t, ratio(recipient, 2));
 		}
@@ -573,19 +574,44 @@ EXT(silence) {
 		set(35, 31);
 	}
 }
+// Gen 7 applies the same healing flag and full-HP check to the action
+// queue and to Psychic Terrain. The stock Prankster callback still
+// supplies its own turn-order boost.
+static int added_priority(Battle b, uint user, uint move) {
+	Mon p = pokemon(b, user);
+	uint ability = stat(p, 17);
+	if (ability == 205 && contact(move, 12)) {
+		return 3;
+	}
+	if (ability == 177 && var(22) == 2 && stat(p, 13) == stat(p, 14)) {
+		return 1;
+	}
+	return 0;
+}
+HANDLER(priority_order) {
+	if (user < 24 && var(3) == user) {
+		int boost = added_priority(b, user, var(18));
+		if (boost) {
+			set(25, var(25) + boost);
+		}
+	}
+}
 EXT(psychic_guard) {
 	if (var(3) >= 24 || var(4) >= 24 || same_side(var(3), var(4))) {
 		return;
 	}
 	uint m = var(18);
+	// Side and field effects bypass the individual protection check.
+	uint aim = read_field(m, 27);
+	if (aim == 10 || aim == 11 || aim == 12 || (aim == 8 && m != 195 && m != 563 && m != 579)) {
+		return;
+	}
 	int priority = (signed char)read_field(m, 6);
 	uint ability = stat(pokemon(b, var(3)), 17);
 	if (ability == 158 && category(m) == 0) {
 		priority++;
 	}
-	if (ability == 177 && var(22) == 2 && stat(pokemon(b, var(3)), 13) == stat(pokemon(b, var(3)), 14)) {
-		priority++;
-	}
+	priority += added_priority(b, var(3), m);
 	if (priority > 0 && affected(b, var(4))) {
 		set(65, 1);
 	}

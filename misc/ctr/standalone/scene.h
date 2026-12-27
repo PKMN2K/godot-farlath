@@ -2002,6 +2002,29 @@ static bool prepare_partners(bool group, int near_id, int far_id) {
 
 // Reuse the field materials on the existing battle stage. Do not put
 // props between the orbiting camera and either side of the battle.
+// Draw in world space so the terrain stays fixed under orbiting cameras.
+// Leave the model and shadow passes above the surface.
+static void psychic_surface(float t) {
+	disc(0, .001f, 0, 5.8f, 5.8f, ink(0x782ad7) & 0x99ffffff);
+	for (int i = 0; i < 4; i++) {
+		float f = fmodf(.12f * t + i * .25f, 1.f);
+		float radius = .05f + f * 5.55f;
+		float edge = radius + .025f + f * .07f;
+		uint32_t color = (ink(0xf7c2ff) & 0x00ffffff) | ((uint32_t)(150 * sinf(f * TAU * .5f)) << 24);
+		for (int j = 0; j < SIDES; j++) {
+			quad(pt(radius * circleX[j], .002f, radius * circleZ[j]), pt(edge * circleX[j], .002f, edge * circleZ[j]),
+					pt(edge * circleX[j + 1], .002f, edge * circleZ[j + 1]), pt(radius * circleX[j + 1], .002f, radius * circleZ[j + 1]), color);
+		}
+	}
+	for (int i = 0; i < 32; i++) {
+		float cycle = fmodf(.32f * t + i * .618f, 1.f);
+		float angle = i * 2.4f + .08f * t, radius = 1.1f + .47f * (i % 9);
+		float x = cosf(angle) * radius, z = sinf(angle) * radius, y = .04f + .56f * cycle;
+		float w = .038f * sinf(TAU * .5f * cycle);
+		quad(pt(x - w, y, z), pt(x, y + 2 * w, z), pt(x + w, y, z), pt(x, y - 2 * w, z), ink(i % 2 ? 0xffdfff : 0xcfaaff));
+	}
+}
+
 static void ruby_stage(int scene, bool water) {
 	static const int ground[] = { 1, 3, 4, 4, 4 };
 	int id = water ? 5 : ground[scene];
@@ -2165,15 +2188,21 @@ static void duel_scene(void) {
 			}
 		}
 	}
+	bool psychic = battle_terrain == 10 && terrain_left > 0;
+	if (psychic) {
+		psychic_surface(t);
+	}
 	if (show_group) {
-		arena_scene(start, t, water ? 0x74cbe2 : pads[scene]);
+		arena_scene(start, t, psychic ? 0xab83df : water ? 0x74cbe2
+														 : pads[scene]);
 		return;
 	}
 	for (int k = 0; !ruby_terrain && k < 2; k++) {
 		float x = 0, z = k ? -2.2f : 2.f;
 		disc(x, .003f, z, 1.41f, 1.17f, ink(0xc5e580));
 		disc(x, .006f, z, 1.33f, 1.11f, ink(0x68b65e));
-		disc(x, .009f, z, 1.10f, .91f, ink(water ? 0x74cbe2 : pads[scene]));
+		disc(x, .009f, z, 1.10f, .91f, ink(psychic ? 0xab83df : water ? 0x74cbe2
+																	  : pads[scene]));
 	}
 	if (arrival_samples) {
 		if (trainer_id >= 0 && motions[opponent_actor].slot[3].samples) {

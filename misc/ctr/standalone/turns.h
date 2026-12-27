@@ -50,7 +50,7 @@ static int allowed_targets(int pos, const Move *m, int *out) {
 					}
 					break;
 				case SELECT_ONE:
-					if (j != pos && !(ally && m->routine == 393 && unit_at(pos)->heal_block)) {
+					if (j != pos && !puff_restricted(pos, j, *m) && !((m->routine == 386 || m->routine == 309) && unit_at(j)->heal_block)) {
 						out[n++] = j;
 					}
 					break;

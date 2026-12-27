@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 TITLE = "000400000011C400"
+FIELDS = "a/1/3/6"
 LEARN = "a/1/9/1"
 MOVES = "a/1/8/9"
 IDS = (*range(659, 695), *range(704, 719), 720, 721, 722)
@@ -68,6 +69,7 @@ def word(d, off):
 
 def read_image(filename, assignments, personal=False):
     entries = {key: (offset, old) for key, (offset, old, _) in FILES.items()}
+    entries[FIELDS] = (0x4A80, "8d32cfadaf05adc55665db2cea7a54856946c9292d72f18d281485c113514557")
     entries[MODULE] = (0x1010, BATTLE_DIGEST)
     entries[ITEMS] = (0x5314, "07cab3d36afbc0498e7290c2c5cad3d3ef20bd9ea0e806fbe951760b01340f37")
     if personal:
@@ -414,6 +416,77 @@ def extend_messages(data, extra):
     return bytes(output)
 
 
+def inflate_field(blob):
+    require(blob[:4] == b"\x11\x80\x39\x01", "Unexpected compressed terrain")
+    size = int.from_bytes(blob[1:4], "little")
+    out = bytearray()
+    pos = 4
+    while len(out) < size:
+        flags = blob[pos]
+        pos += 1
+        for b in range(7, -1, -1):
+            if len(out) == size:
+                break
+            if not flags & (1 << b):
+                out.append(blob[pos])
+                pos += 1
+                continue
+            tag = blob[pos] >> 4
+            width = 3 if tag == 0 else 4 if tag == 1 else 2
+            cmd = int.from_bytes(blob[pos : pos + width], "big")
+            pos += width
+            count = ((cmd >> 12) & 255) + 17 if not tag else ((cmd >> 12) & 65535) + 273 if tag == 1 else tag + 1
+            distance = (cmd & 4095) + 1
+            for _ in range(count):
+                out.append(out[-distance])
+    require(len(out) == size, "Truncated terrain")
+    return out
+
+
+def psychic_field(raw):
+    # Preserve the animation, geometry, ETC alpha, selector bits and mip layout
+    # of the verified mist field. Only the base color pairs change.
+    blocks = members(raw)
+    require(len(blocks) == 158, "Unexpected terrain slots")
+    bg = inflate_field(blocks[154])
+    base = 128 + word(bg, 128 + 20)
+    require(bg[128:131] == b"BCH" and base == 0x3C00, "Unknown field texture bank")
+
+    def colors(top):
+        if top & 2:
+            a = [(top >> shift) & 31 for shift in (27, 19, 11)]
+            b = [v + ((top >> shift & 7) ^ 4) - 4 for v, shift in zip(a, (24, 16, 8))]
+            return (a, b), 31
+        return [[(top >> shift - offset) & 15 for shift in (28, 20, 12)] for offset in (0, 4)], 15
+
+    for start, end, stride in ((0, 0x1000, 16), (0x1000, 0x1800, 8), (0x1800, 0x3800, 16), (0x3800, 0x7800, 16)):
+        for i in range(base + start + stride - 4, base + end, stride):
+            top = word(bg, i)
+            pair, scale = colors(top)
+            result = top & 0xFD
+            for side, (red, green, blue) in enumerate(pair):
+                lum = max(0, min(15, (red * 3 + green * 5 + blue * 2) * 15 // (10 * scale)))
+                rgb = (lum * 11 // 15, lum * 6 // 15, min(15, lum * 3 // 2))
+                for shade, shift in zip(rgb, (28, 20, 12)):
+                    result |= shade << (shift - 4 * side)
+            struct.pack_into("<I", bg, i, result)
+    blocks.append(framed(bg))
+    return rebuild(raw, blocks)
+
+
+def psychic_sequence(rows):
+    # Pair the imported field particle with the Gen 6 environment commands.
+    # The second particle channel of the stock Electric sequence is omitted.
+    cue = rows[1001]
+    seq = bytearray(rows[113])
+    require(len(seq) == 530 and word(cue, 134) == 2131 and word(seq, 458) == 5, "Unexpected field cues")
+    struct.pack_into("<I", seq, 458, 6)
+    for i in (414, 476):
+        struct.pack_into("<3f", seq, i, 0.69, 0.39, 0.98)
+    seq[142:378] = cue[112:210]
+    return bytes(seq)
+
+
 def resources(source, folder):
     stage = folder / "OmegaRuby" / "Staging"
 
@@ -428,6 +501,7 @@ def resources(source, folder):
     models = {v["slot"]: folder / v["file"] for group in load("models").values() for v in group.values()}
     sequences = {v["slot"]: stage / "SESD" / ("{}.sesd".format(v["slot"])) for v in load("sequences").values()}
     additions = {"a/0/3/1": particles, "a/0/3/2": models, "a/0/3/4": sequences}
+    yield FIELDS, psychic_field(source[FIELDS])
     yield ITEMS, terrain_items(source[ITEMS])
     for key, (_, _, digest) in FILES.items():
         blocks = members(source[key])
@@ -457,6 +531,7 @@ def resources(source, folder):
             rows = members(data)
             # Keep the same charge, explosion and sound timing for both palettes.
             # The longer secondary sequence remains intact in staging.
+            rows[1001] = psychic_sequence(rows)
             rows[1042] = rows[1041]
             for index in MODEL_CUES:
                 rows[index] = fit_models(rows[index], index)
@@ -502,7 +577,7 @@ EVENTS = {660: 252, 662: 615, 663: 498, 669: 76, 674: 602, 677: 615, 681: 500, 7
 # KCE1 only contains this project's ARMv6K callbacks and the per-move event
 # descriptors. Build it with regular_move_native/compile_events.py. Never load
 # an unverified callback table from the selected pack.
-EVENT_SHA256 = "6ffc51530aa46be0accfec7be4bd00630209d2b1a013ddaf4279fd9c1d1afb3b"
+EVENT_SHA256 = "64f6344fb1c015ba878f9279e784a266ae8e86693f51c48548fc85076f10d027"
 NATIVE_START = 0xD78C8
 TEXT_GROWTH = 0x3000
 
@@ -583,6 +658,8 @@ def link_events(d, blob, slot):
         (156, 0x244),
         (97, 0x244),
         (123, 0x248),
+        (205, 0x3E0),
+        (17, 0x3F0),
     ):
         require(not any(d[offset : offset + 8]), "Occupied terrain descriptor")
         put(offset, key)
@@ -676,16 +753,32 @@ def battle_module(original, timelines, blob):
     jump(start + 48, variant)
     # Attack, defense and the damage event previously read a fixed category.
     # Keep the solved category in the hit history for subsequent reactions.
-    for sites, original, entry in (
+    for sites, callee, entry in (
+        ((0xD2214,), 0x4A0, 0x2B0),
+        ((0x28754,), 0x4A8, 0x2F0),
         ((0x20E98, 0x22E84, 0x6FBB4), 0x840, 0x250),
         ((0x1F6C0,), 0x75C30, 0x264),
         ((0x260AC,), 0x75C30, 0x26C),
         ((0x4FAD8, 0x4FCA0, 0x4FE38), 0x840, 0x28C),
     ):
         for site in sites:
-            expected = 0xEB000000 | (((original - site - 8) // 4) & 0xFFFFFF)
-            require(word(d, site) == expected, "Unexpected category or hit record reader")
+            expected = 0xEB000000 | (((callee - site - 8) // 4) & 0xFFFFFF)
+            require(word(d, site) == expected, "Unexpected native battle call")
             jump(site, NATIVE_START + entry, 0xEB000000)
+
+    # Terrain 4 uses a distinct persistent scene with battle animations
+    # disabled, and the matching transition when they are enabled.
+    require(
+        struct.unpack_from("<12I", d, 0xE30A8) == (1, 1, 2, 5, 3, 2, 638, 720, 721, 722, 638, 638),
+        "Unknown terrain table",
+    )
+    put(0xE30B8, 6)
+    put(0xE30D0, 1001)
+    require(word(d, 0x5C410) == 0xE3510E3D, "Unknown system sequence limit")
+    jump(0x5C410, NATIVE_START + 0x320)
+
+    require(word(d, 0xCBA58) == 0xE92D4010, "Unknown Gale Wings callback")
+    jump(0xCBA58, NATIVE_START + 0x3F0)
 
     # Solar Blade follows the same charge / attack cue as Solar Beam.
     require(timelines[669][1] == timelines[669][0] + 1, "Missing Solar Blade strike")

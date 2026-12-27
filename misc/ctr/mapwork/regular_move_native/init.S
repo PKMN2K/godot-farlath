@@ -124,6 +124,8 @@ side_slots:
 .org 0x160
 .global surge_registry
 surge_registry:
+ cmp r5,#205
+ beq triage_registry
  registry 226,0xdf308,0xe66a0,0x6d2b8
 .org 0x190
  registry 881,0xdd9e8,0xe66a8,0xae6f0
@@ -200,3 +202,104 @@ previous_category:
  moveq r0,#1
  bxeq lr
  b 0x840
+
+@ The target menu passes the local party index in r6. Use the same
+@ party accessor as Curse, and the normal opponent-only menu (aim 3).
+.org 0x2b0
+.global pollen_menu
+pollen_menu:
+ cmp r0,#676
+ bne 0x4a0
+ push {r4,lr}
+ ldr r0,[r4,#0x14]
+ ldr r1,[r0]
+ ldr r1,[r1,#0x44]
+ blx r1
+ mov r1,r6
+ bl 0x62410
+ cmp r0,#0
+ ldrne r0,[r0,#0x58]
+ tst r0,#7
+ bne pollen_foes
+ b pollen_partner
+pollen_foes:
+ mov r0,#3
+ pop {r4,pc}
+
+@ The stock Heal Block check runs after selection and before PP use.
+@ The caller keeps the chosen field position in its saved r4. Even and
+@ odd positions belong to the player and opponent respectively.
+.org 0x2f0
+.global pollen_action
+pollen_action:
+ cmp r0,#676
+ bne 0x4a8
+ ldr r1,[sp,#0x1c]
+ cmp r1,#6
+ movhs r0,#0
+ bxhs lr
+ ldrb r0,[r4,#0x19]
+ cmp r0,#12
+ eorhs r1,r1,#1
+ and r0,r1,#1
+ eor r0,r0,#1
+ bx lr
+
+@ Let the field dispatcher play just the one new system sequence.
+@ Keep the factory range check for every other system event.
+.org 0x320
+.global field_sequence
+field_sequence:
+ sub ip,r1,#1000
+ cmp ip,#1
+ beq 0x5c434
+ cmp r1,#976
+ b 0x5c414
+
+@ Positions 0 and 2 are the local pair. Reuse the same active-position
+@ lookup as the target screen. A third local lane requires individual
+@ checks at resolution, so never hide an eligible third partner.
+pollen_partner:
+ mov r1,#4
+ bl local_target
+ cmp r0,#0
+ bne pollen_normal
+ mov r1,#0
+ bl local_target
+ cmp r0,#0
+ ldrne r0,[r0,#0x58]
+ tst r0,#7
+ bne pollen_foes
+ mov r1,#2
+ bl local_target
+ cmp r0,#0
+ ldrne r0,[r0,#0x58]
+ tst r0,#7
+ bne pollen_foes
+pollen_normal:
+ mov r0,#0
+ pop {r4,pc}
+local_target:
+ ldr r0,[r4,#0x14]
+ ldr ip,[r0]
+ ldr pc,[ip,#0x40]
+
+@ Ability 205 has a single move-order callback. The original Gale Wings
+@ event also enters this handler, using its stock registration.
+.org 0x3c0
+triage_registry:
+ mov r4,#0
+ ldr ip,=0xe66e0-0xdf308
+ add r8,r8,ip
+ b 0x6d2c8
+ .ltorg
+.org 0x3e0
+.global triage_descriptor
+triage_descriptor:
+ mov r1,#1
+ str r1,[r0]
+ add r0,r8,#8
+ bx lr
+.global order_hook
+order_hook:
+ b priority_order
