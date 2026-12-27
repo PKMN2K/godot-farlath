@@ -148,35 +148,70 @@ static void change_climate(int weather_kind, int terrain, int source) {
 	}
 }
 static bool can_leave(int pos) {
-	return team_of(pos) ? trainer_id < 0 || opponent_reserve() >= 0 : reserve(-1) >= 0;
+	return team_of(pos) ? opponent_reserve() >= 0 : reserve(-1) >= 0;
 }
+// A forced change chooses among living reserves on the target's own side.
+// Ordinary switches and Eject Button still use the usual party selection.
 static void force_out(int target) {
-	Unit *u = unit_at(target);
-	if (u->root || !can_leave(target)) {
-		return;
-	}
+	int choices[6], count = 0;
 	if (team_of(target)) {
 		if (trainer_id < 0) {
-			if (living(1) == 1) {
-				fight.retreat = true;
-			}
 			return;
 		}
-		deploy_foe(target);
+		for (int i = 0; i < trainers[trainer_id].n; ++i) {
+			if (fight.bench[i].hp) {
+				choices[count++] = i;
+			}
+		}
+	} else {
+		for (int i = 0; i < team_size(); ++i) {
+			if (!active_partner(i) && roster.team[i].hp) {
+				choices[count++] = i;
+			}
+		}
+	}
+	if (!count) {
+		return;
+	}
+	int index = choices[count == 1 ? 0 : roll(count)];
+	if (team_of(target)) {
+		deploy_index(target, index);
 		enter_hazards(target);
 	} else {
-		switch_to(target, reserve(-1), false);
+		switch_to(target, index, false);
 	}
 	unit_at(target)->done = true;
+}
+static bool single_wild_battle() {
+	// Losing a participant must not turn a pair or horde into a single.
+	return trainer_id < 0 && fight.foes == 1;
+}
+static bool displace(int pos, int target, bool card) {
+	Unit *u = unit_at(target);
+	if (!alive(target) || u->root || (named_ability(u, "Suction Cups") && (card || !ignores_defender(unit_at(pos))))) {
+		return false;
+	}
+	if (single_wild_battle()) {
+		if (!card && unit_at(pos)->p.level < u->p.level) {
+			return false;
+		}
+		fight.retreat = true;
+	} else {
+		if (!can_leave(target)) {
+			return false;
+		}
+		force_out(target);
+	}
+	return true;
 }
 static void switch_attack(int pos, bool baton) {
 	if (!can_leave(pos)) {
 		return;
 	}
 	if (team_of(pos)) {
-		if (trainer_id >= 0) {
-			force_out(pos);
-		}
+		deploy_foe(pos);
+		enter_hazards(pos);
+		unit_at(pos)->done = true;
 	} else {
 		fight.switch_after = pos;
 		fight.swap = baton;
@@ -274,9 +309,6 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 			for (int i = 0; i < LANES; i++) {
 				memset(fight.u[i].stage, 0, sizeof a->stage);
 			}
-			break;
-		case 28:
-			force_out(target);
 			break;
 		case 30:
 			set_type(a, technique(p, 0)->type);
@@ -1330,9 +1362,6 @@ static void apply_secondary(int pos, int target, int rule, const Move *m, int sl
 		case 304:
 			memset(b->stage, 0, sizeof b->stage);
 			break;
-		case 313:
-			force_out(target);
-			break;
 		case 314:
 			if (is_berry(b->held)) {
 				b->held = 0;
@@ -1374,7 +1403,7 @@ static bool can_connect(int pos, int target, int rule, const Move *m) {
 		b->guard = 0;
 		def->wide = def->quick = def->crafty = def->mat = false;
 	}
-	if ((b->guard && (b->guard != 355 || m->category != 2)) || (def->wide && m->category != 2 && (m->aim == ALL_FOES || m->aim == ALL_OTHER)) ||
+	if ((rule != 28 && b->guard && (b->guard != 355 || m->category != 2)) || (def->wide && m->category != 2 && (m->aim == ALL_FOES || m->aim == ALL_OTHER)) ||
 			(def->quick && m->priority > 0) || (def->crafty && m->category == 2) || (def->mat && m->category != 2)) {
 		if (m->contact && b->guard == 355) {
 			stage_change(a, 1, -2);
@@ -1411,7 +1440,7 @@ static bool can_connect(int pos, int target, int rule, const Move *m) {
 			return false;
 		}
 	}
-	if (m->category == 2 && b->sub && !(m->flags & 0x100)) {
+	if (m->category == 2 && b->sub && rule != 28 && !(m->flags & 0x100)) {
 		return false;
 	}
 	if (m->category == 2 && (m->serial == 86 || m->serial == 92) && !effectiveness(m->type, &b->p)) {
@@ -1420,7 +1449,7 @@ static bool can_connect(int pos, int target, int rule, const Move *m) {
 	if (has_type(&b->p, 4) && (m->serial == 77 || m->serial == 78 || m->serial == 79 || m->serial == 147 || m->serial == 178 || rule == 377)) {
 		return false;
 	}
-	if (m->sure || m->skill == SWIFT || rule == 17 || (rule == 33 && has_type(&a->p, 7)) || b->telekinesis || (b->minimized && rule == 150)) {
+	if (rule == 28 || m->sure || m->skill == SWIFT || rule == 17 || (rule == 33 && has_type(&a->p, 7)) || b->telekinesis || (b->minimized && rule == 150)) {
 		return true;
 	}
 	if ((rule == 152 || rule == 333) && battle_weather == 1) {
@@ -1978,7 +2007,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 			}
 		}
 	}
-	int eject = -1;
+	int eject = -1, card = -1;
 	int mask = target_mask(pos, target, &m, rule);
 	if (rule == 366 || rule == 391) {
 		for (int i = 0; i < LANES; i++) {
@@ -2006,6 +2035,19 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 		if (!can_connect(pos, j, rule, &m)) {
 			if (!detail_line[0]) {
 				announce("It missed!");
+			}
+			continue;
+		}
+		if (rule == 28) {
+			bool reflect = (d->magic_coat || (named_ability(d, "Magic Bounce") && !ignores_defender(a))) && (m.flags & 16);
+			int source = reflect ? j : pos, dest = reflect ? pos : j;
+			if (m.serial == 46 && named_ability(unit_at(dest), "Soundproof") && !ignores_defender(unit_at(source))) {
+				announce("Soundproof!");
+			} else if (displace(source, dest, false)) {
+				fight.hit |= 1 << dest;
+				success++;
+			} else {
+				announce("The move failed.");
 			}
 			continue;
 		}
@@ -2081,19 +2123,22 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 			if ((!sub || (m.flags & 0x100) || rule == 228 || rule == 129 || m.self) && !(rule == 404 && success > 1)) {
 				apply_secondary(pos, j, rule, &m, slot);
 			}
-			// Only one button can resolve per attack. A hit absorbed by a
-			// substitute cannot eject its owner.
-			if (j != pos && alive(j) && d->p.hp < hp_before && active_item(d, "Eject Button") &&
-					can_leave(j) && (!team_of(j) || trainer_id >= 0) && (eject < 0 || agent_speed(j) > agent_speed(eject))) {
+			// Resolve Dragon Tail and Circle Throw before consulting a held
+			// item. Never test the replacement's held item for the previous hit.
+			if (j == pos || !alive(j) || d->p.hp >= hp_before) {
+				continue;
+			}
+			if (rule == 313 && !sub && alive(pos) && displace(pos, j, false)) {
+				continue;
+			}
+			// Knock Off and Thief have already resolved. A substitute alone
+			// cannot trigger a switch. Compare the speed of eligible holders.
+			if (active_item(d, "Eject Button") && can_leave(j) && (eject < 0 || agent_speed(j) > agent_speed(eject))) {
 				eject = j;
+			} else if (active_item(d, "Red Card") && can_leave(pos) && (card < 0 || agent_speed(j) > agent_speed(card))) {
+				card = j;
 			}
 		}
-	}
-	if (eject >= 0) {
-		spend_held(unit_at(eject));
-		switch_attack(eject, false);
-	} else if (success && rule == 228 && alive(pos)) {
-		switch_attack(pos, false);
 	}
 	if (success) {
 		if (rule == 397) {
@@ -2178,6 +2223,19 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth)
 	if (move_hits > 1) {
 		snprintf(detail_line, sizeof detail_line, "Hit %d times!", move_hits);
 	}
+	// Finish recoil and bookkeeping on the original attacker. Only then
+	// can a replacement occupy that position and receive its entry effects.
+	if (eject >= 0) {
+		spend_held(unit_at(eject));
+		switch_attack(eject, false);
+	} else if (card >= 0 && alive(pos)) {
+		spend_held(unit_at(card));
+		if (!displace(card, pos, true)) {
+			announce("Red Card had no effect.");
+		}
+	} else if (success && rule == 228 && alive(pos)) {
+		switch_attack(pos, false);
+	}
 }
 static void use_attack(int pos, int slot, int target, int depth) {
 	Unit *a = unit_at(pos);
@@ -2186,8 +2244,11 @@ static void use_attack(int pos, int slot, int target, int depth) {
 	detail_line[0] = 0;
 	snprintf(feedback, sizeof feedback, "%.18s couldn't move!", species[a->p.id].name);
 	int id = slot < 0 ? -1 : (int)(technique(&a->p, slot) - moves);
+	int original = a->index;
 	perform_arena_move(pos, slot, target, id, depth);
-	a->failed = !fight.hit && !a->charging;
+	if (a->index == original) {
+		a->failed = !fight.hit && !a->charging;
+	}
 }
 static void tick_down(int *counter) {
 	if (*counter > 0) {

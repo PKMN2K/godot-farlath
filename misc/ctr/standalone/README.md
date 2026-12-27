@@ -63,6 +63,12 @@ The standalone builder writes a small species directory and streams the bank aft
 
 Run `bash misc/ctr/mapwork/check_editor.sh` for archive, mapping, cache and timing tests. For a private Rev 2 overlay check, compile `mapwork/tests/MenuIconCheck.java` against the rebuilt MapWorkshop JAR and its dependencies. Run `ctrmap.setup.MenuIconCheck` with the original card, an icons-only Rev 2 theme and a new private mod directory. Compare the party list and action panel with the full card build. On both CIA modes use the private checks below and confirm that moving between duplicate species resets the loop, that unseen DexNav entries stay hidden and that party names and HP fit at native resolution.
 
+### Forced switches and held items
+
+Roar and Whirlwind distinguish a wild single encounter from a trainer battle, wild pair or horde. An eligible single encounter ends. A lower-level user fails in that encounter. A wild pair keeps its original format after one opponent faints. In trainer battles a forced replacement is chosen from living reserves. Assign Red Card as a Hold item using its English name. A surviving holder can force the attacker out after a hit. Eject Button switches the holder. Thief and Knock Off resolve before checking those items.
+
+Check both CIA sizes with a third party member. Use Spotlight on the other ally before the opposing Roar and check which member is forced out. Give the reserve a matching terrain Seed. Repeat with no living reserve and with Suction Cups. On a separate team, test U-turn into Red Card, then into Eject Button. The outgoing battler's item and stat changes must stay separate from the replacement's.
+
 ### Regular move interactions in Azahar
 
 Use the 621 original profiles and the 54 regular additions from the protected move pack. The battle engine uses the English ability and held-item names below. The project can choose its own internal keys. Create the item with the Hold effect and leave the generic hold parameter unset. Assign abilities to species and items to trainers or inventory as needed. Loading the move book leaves those assignments unchanged.
