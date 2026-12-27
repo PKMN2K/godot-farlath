@@ -433,6 +433,7 @@ The project keeps its own recordings. Include the audio folder and data/audio.js
 
 ### Standalone
 
+- **Assets → Music & cries → Opening music** assigns optional Music tracks to **Opening**, **Title** and **New Game introduction**. Opening plays once over the cover or starting scene. A, Start or a tap skips to the title. New Game plays its cue while the introduction text is visible. Continue goes straight to the saved map music. Leave Opening empty to start on the title as usual.
 - **World → Map music** sets the default theme, day (6 am to 6 pm), night, cycling, surfing and wild battle music. Time is checked when choosing the map theme. Set **Keep previous music** on a destination for seamless transitions.
 - **Events → Audio commands** attaches one action to a saved map event. Play, stop, fade in, fade out, pause, resume or restore the map theme. A fanfare, effect or cry plays once over the music. Start cycling selects the Mach Bike. Start surfing requires open water ahead. Walk dismounts on land. Each change also selects the matching theme. A fade command uses one second if no fade is set.
 - **Database → Trainer themes** has encounter, battle, victory and defeat music for each trainer. An assigned cry plays on entry to battle, partner changes and evolution.

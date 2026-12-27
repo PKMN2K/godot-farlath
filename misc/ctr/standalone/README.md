@@ -545,7 +545,20 @@ Both framebuffers are required. The runtime streams assigned music and mixes cri
 
 The MUA2 audio extension assigns one-based clip IDs by bank. Music uses 1–2,048, cries use 2,049–6,144, effects use 6,145–10,240 and fanfares use 10,241–11,264. Zero denotes an empty reference. The compiler stores each assigned clip's playback parameters and either a new stream or an earlier clip with the same rendered samples. MTEZ stores the byte count for both audio formats. Legacy standard builds use an MUA2 footer and legacy large builds use MTEL.
 
-Each IMA ADPCM block has a signed little-endian initial sample, a step index, a zero byte and up to 508 bytes of low-nibble-first codes. Full blocks hold 1,017 samples. The final block omits padding. Each of four voices caches two decoded blocks for arbitrary loop points. The mixer feeds four 1,024-sample buffers to NDSP. Use the matching compiler and runtime together.
+Each IMA ADPCM block has a signed little-endian initial sample, a step index, a zero byte and up to 508 bytes of low-nibble-first codes. Full blocks hold 1,017 samples. The final block omits padding. Each of four voices caches two decoded blocks for arbitrary loop points. The mixer feeds four 1,024-sample buffers to NDSP during gameplay. Use the matching compiler and runtime together.
+
+### Startup audio
+
+In **Assets → Music & cries → Opening music**, assign Music tracks for the opening, title and New Game introduction as needed. These are optional MUA2 rules of kind 4, target 0, with slots 0, 1 and 2. An assignment requires a runtime with `MTE-STARTUP-AUDIO/1`. For themes with an embedded field program, rebuild the installed notebook runtime too. Projects without the rules keep the previous startup flow.
+
+The opening plays the full recording once over the cover or starting scene. Both CIA modes queue at most four 800-sample blocks during startup. At natural completion the player waits for the last queued block. Skipping clears the DSP queue and starts the title cue at sample zero. Title and introduction tracks use the assigned loop settings. The first map selects its own music even with **Keep previous music** enabled. The custom Garnet movie launcher is separate from this cover sequence.
+
+Run `res://tests/audio_test.gd` in Fieldkit to check both audio table formats. For a private gameplay check, assign distinct recordings to all three slots and the starting map. Use a project with introduction text. Enable looping on the opening recording, set **Keep previous music** on the map, then build both CIA modes. In each Azahar profile check the following.
+
+1. Allow the opening to end, including the final partial buffer. The title should play once the opening finishes.
+2. Reboot and skip with A, Start or touch. Hold the input. Only the title should open and its cue should replace the opening.
+3. Choose New Game and advance the introduction. Check both transitions against the recordings.
+4. Save in the field and reboot. Skip and use Continue. Listen for the saved map cue without a replay of the introduction.
 
 To exercise every slot with distinct synthetic files, run the following with a new output directory and the runtime set up as above.
 

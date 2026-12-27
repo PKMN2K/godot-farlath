@@ -1085,13 +1085,14 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 	if not _compile_world(stream): return false
 	# Older embedded notebooks predate live 3D summaries. Plain projects
 	# use the standard program and keep the same species data.
+	var startup_audio := audio.links.values().any(func(link): return link.area=="startup")
 	var installed_book := tools_dir.path_join("mte-notebook-icons.elf")
-	if notebook_icons or ((ruby_attacks or summary_models or not battle_profiles.is_empty()) and not field_program.is_empty()) or (presentations and not field_program.is_empty() and FileAccess.file_exists(installed_book)):
+	if notebook_icons or ((startup_audio or ruby_attacks or summary_models or not battle_profiles.is_empty()) and not field_program.is_empty()) or (presentations and not field_program.is_empty() and FileAccess.file_exists(installed_book)):
 		# The old embedded notebook program predates KMI1. Load the matching
 		# runtime from the installed SDK only, never from a project path.
 		elf = installed_book
 		if not FileAccess.file_exists(elf):
-			return _fail("Install the 3D summary notebook runtime in the CTR tools directory. See standalone/README.md.")
+			return _fail("Install the current notebook runtime in the CTR tools directory. See standalone/README.md.")
 		if report.is_valid(): report.call("Using the installed notebook runtime")
 	elif not field_program.is_empty():
 		# Stage only in this temporary CIA directory. Never replace the SDK's ELF.
@@ -1099,7 +1100,9 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 		if not preload("ui_art.gd").approved_program(field_program) or not store._write(elf,field_program):
 			return _fail("Cannot verify and stage the project field runtime.")
 		if report.is_valid(): report.call("Using approved project field runtime")
-	var runtime := FileAccess.get_file_as_bytes(elf).hex_encode() if ruby_attacks or summary_models or wide_icons or not battle_profiles.is_empty() else ""
+	var runtime := FileAccess.get_file_as_bytes(elf).hex_encode() if startup_audio or ruby_attacks or summary_models or wide_icons or not battle_profiles.is_empty() else ""
+	if startup_audio and not runtime.contains("MTE-STARTUP-AUDIO/1".to_ascii_buffer().hex_encode()):
+		return _fail("Install the matching standalone runtime with opening music support and rebuild.")
 	if ruby_attacks and not runtime.contains("MTE-OR-ATTACK/2".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching MTE-OR attack runtime in the CTR tools directory.")
 	if not battle_profiles.is_empty() and not runtime.contains("MTE-OR-BATTLE/1".to_ascii_buffer().hex_encode()):

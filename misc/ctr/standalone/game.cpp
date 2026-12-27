@@ -2077,6 +2077,17 @@ static void input(uint32_t held, int tx, int ty) {
 	consumed &= held;
 	held &= ~consumed;
 	uint32_t down = held & ~prior;
+	if (mode == TITLE && startup == OPENING_CUE) {
+		prior = held;
+		if ((down & (KEY_A | KEY_START | KEY_TOUCH)) || opening_finished()) {
+			select_startup(TITLE_CUE);
+		}
+		// A held skip must not also select New Game or Continue.
+		return;
+	}
+	if (intro_arrival && (down & KEY_START)) {
+		down |= KEY_A;
+	}
 	if (mode == FIELD) {
 		unsigned shoulders = held & (KEY_L | KEY_R);
 		down &= ~(KEY_L | KEY_R);
@@ -2235,6 +2246,9 @@ static void input(uint32_t held, int tx, int ty) {
 		} else if (down & (KEY_A | KEY_START)) {
 			lua_hook({ "new_game", {} }, true);
 			if (*intro) {
+				if (startup != NO_STARTUP || startup_tracks[NEW_GAME_CUE]) {
+					select_startup(NEW_GAME_CUE);
+				}
 				intro_arrival = true;
 				say(player_name, intro, FIELD);
 			} else {
@@ -2656,6 +2670,11 @@ static void landing(void) {
 	} else {
 		field();
 	}
+	if (startup == OPENING_CUE) {
+		rect(bottom, 0, 0, 320, 240, NIGHT);
+		center(bottom, 160, 212, "A / START / Tap to skip", 1, MINT, 36);
+		return;
+	}
 	panel(top, 26, 64, 348, 105, NIGHT);
 	rect(top, 168, 78, 64, 3, MINT);
 	int size = strlen(title) <= 17 ? 3 : (strlen(title) <= 26 ? 2 : 1);
@@ -2910,7 +2929,7 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		beat_start = clock_ms;
 		start_arrival();
 	}
-	if (sound_state == 1 && mode != TITLE) {
+	if (sound_state == 1 && (mode != TITLE || startup != NO_STARTUP)) {
 		if (mode == BATTLE && previous_mode != BATTLE) {
 			if (!sound_battle) {
 				int id = trainer_id < 0 ? themes[game.map][5] : match[trainer_id][1];

@@ -5,7 +5,7 @@ const Bank = preload("audio_bank.gd")
 const Cart = preload("audio_card.gd")
 const ACCENT := Color("00796d")
 const FAINT := Color("3b5772")
-const AREAS := {"cry":"Pokémon cries","map":"Map properties","event":"Event audio","trainer":"Trainer themes","card":"Music & fanfare slots","zone":"Map music","shared_event":"Shared event music","shared_trainer":"Shared trainer themes"}
+const AREAS := {"cry":"Pokémon cries","map":"Map properties","startup":"Opening music","event":"Event audio","trainer":"Trainer themes","card":"Music & fanfare slots","zone":"Map music","shared_event":"Shared event music","shared_trainer":"Shared trainer themes"}
 const LABELS := {"1":"Title","6":"Evolution","7":"Trade","8":"Cycling","9":"Surfing","13":"Hall of Fame",
 	"19":"Littleroot Town","20":"Oldale Town","21":"Dewford Town","51":"Pokémon Center","55":"Gym","56":"Laboratory",
 	"100":"Wild battle","101":"Trainer battle","102":"Gym Leader battle","103":"Rival battle","108":"Elite Four battle","109":"Champion battle",
@@ -243,7 +243,7 @@ func open_library(card, path: String) -> void:
 					songs.erase(id)
 			elif _extra(id):
 				songs[id] = "New music slot "+str(extras.find(id)+1)
-	pages = ["card","zone","cry","shared_trainer","shared_event"] if cart else ["map","event","trainer","cry"]
+	pages = ["card","zone","cry","shared_trainer","shared_event"] if cart else ["map","event","trainer","cry","startup"]
 	for key in pages:
 		page.add_item(AREAS[key])
 	if cart and initial=="cry" and preferred and not cart.names.has(preferred):
@@ -500,6 +500,8 @@ func _page() -> void:
 	targets = {}
 	stock = {}
 	match area:
+		"startup":
+			targets = Bank.STARTUP
 		"map","trainer","cry":
 			if cart:
 				targets = cart.names
@@ -540,6 +542,8 @@ func _page() -> void:
 		note.text = "Build adds a new wave for each assigned cry. Maximum 2.83 seconds." if area=="cry" else "27 new slots use silent IDs. A named theme changes everywhere it plays."
 		if view.begins_with("shared_"):
 			note.text = "This changes an existing theme everywhere the cartridge uses it. Individual trainer and event commands are available in standalone projects."
+	elif area=="startup":
+		note.text = "Opening plays once over the cover. A, Start or a tap skips to Title. New Game music plays during the introduction text."
 	else:
 		note.text = "The 3DS player needs your own DSP firmware on the SD card at /3ds/dspfirm.cdc. Music loops and cries play once."
 	_targets()

@@ -14,6 +14,35 @@ func check(ok: bool, reason: String) -> void:
 func _initialize() -> void:
 	_run.call_deferred()
 
+func _startup(bank, ids: Array) -> void:
+	# Both compilers must produce the same startup assignments, even when
+	# the three slots share one recording with different playback settings.
+	var original: Dictionary = bank.links.duplicate(true)
+	bank.links = {}
+	var empty := StreamPeerBuffer.new()
+	check(bank.compile(empty,{},{},{}) and empty.get_size()==0,"Silent projects need no startup data")
+	check(not bank.assign("startup","title","",ids[3]),"Reject cries in startup music")
+	check(not bank.assign("startup","unknown","",ids[0]),"Reject unknown startup targets")
+	for i in 3:
+		check(bank.assign("startup",["opening","title","new_game"][i],"",ids[i]),bank.error)
+	var reopened := Bank.new()
+	check(reopened.open(Context.root) and reopened.links==bank.links,"Reload startup music")
+	for pcm in [false,true]:
+		var table := StreamPeerBuffer.new()
+		check(reopened.compile(table,{},{},{},pcm),reopened.error)
+		table.seek(0)
+		check(table.get_u32()==Bank.MAGIC and table.get_u32()==3,"Three startup clips")
+		table.seek(8+3*28)
+		check(table.get_u32()==3,"Three startup assignments")
+		var slots := {}
+		for i in 3:
+			check(table.get_u32()==4 and table.get_u32()==0,"Startup cue type and target")
+			var slot := table.get_u32()
+			slots[slot] = table.get_u32()
+		check(slots=={0:1,1:2,2:3},"Opening, title and New Game keep distinct clip IDs")
+	bank.links = original
+	check(bank.save(),bank.error)
+
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var base := ProjectSettings.globalize_path("user://sound-"+Crypto.new().generate_random_bytes(8).hex_encode())
@@ -41,6 +70,7 @@ func _run() -> void:
 			return
 		ids.append(id)
 		check(bank.samples(bank.tracks[id]).size()>=23900,bank.error)
+	_startup(bank,ids)
 	check(bank.assign("map","start","Default",ids[0]),bank.error)
 	check(bank.assign("trainer","scout","Encounter",ids[1]),bank.error)
 	check(bank.assign("trainer","scout","Battle",ids[2]),bank.error)
@@ -120,6 +150,9 @@ func _run() -> void:
 	panel._library()
 	panel._assign(false)
 	check(panel.assigned==ids[4],"Reassign after restore")
+	panel.page.select(panel.pages.find("startup"))
+	panel._page()
+	check(panel.targets==Bank.STARTUP and not panel.action.visible,"Standalone opening music targets")
 	panel.page.select(panel.pages.find("event"))
 	panel._page()
 	check(panel.action.text=="Play fanfare","Load event audio")

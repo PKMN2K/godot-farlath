@@ -11,6 +11,9 @@ const MAX_BYTES := 1024 * 1024 * 1024
 const CARD_LIMIT := 1024
 const KINDS := ["Music","Cry","Fanfare","Effect"]
 const MAP := ["Default","Day","Night","Cycling","Surfing","Wild battle","Keep previous music"]
+# The startup target IDs are stable across label changes. Their order matches
+# StartupCue in the shared ARM player.
+const STARTUP := {"opening":"Opening","title":"Title","new_game":"New Game introduction"}
 const TRAINER := ["Encounter","Battle","Victory","Defeat"]
 const COMMAND := ["None","Play music","Stop music","Fade in","Fade out","Play fanfare","Pause","Resume","Restore map music","Play effect","Play cry","Start cycling","Start surfing","Walk"]
 const NEED_TRACK := [1,3,5,9,10]
@@ -86,8 +89,10 @@ func _prepare(allocate: bool) -> bool:
 		reserved[kind][int(slot)] = true
 	for key in links:
 		var row = links[key]
-		if not row is Dictionary or not row.get("id") is String or not row.get("slot") is String or row.get("area") not in ["cry","map","trainer","event","card","zone"] or not row.get("track") is String or key!=address(row.area,row.id,row.slot) or (row.track!="" and not tracks.has(row.track)):
+		if not row is Dictionary or not row.get("id") is String or not row.get("slot") is String or row.get("area") not in ["cry","map","trainer","event","card","zone","startup"] or not row.get("track") is String or key!=address(row.area,row.id,row.slot) or (row.track!="" and not tracks.has(row.track)):
 			return fail("Check the audio assignment for "+str(key))
+		if row.area=="startup" and (cartridge or not STARTUP.has(row.id) or row.slot!="" or not row.track or tracks[row.track].kind!="Music"):
+			return fail("Choose a Music track for a standalone opening, title or New Game introduction.")
 	# Reserve existing slots first. Copies, category changes and version 1
 	# projects take the lowest available numbers without moving other clips.
 	var free := {}
@@ -280,7 +285,7 @@ func compile(out: StreamPeerBuffer, species: Dictionary, maps: Dictionary, train
 	for r in links.values():
 		var who := -1
 		var sub := -1
-		var kind := ["cry","map","trainer","event"].find(r.area)
+		var kind := ["cry","map","trainer","event","startup"].find(r.area)
 		var index := clip_id(tracks[r.track]) if r.track else 0
 		match kind:
 			0:
@@ -300,6 +305,9 @@ func compile(out: StreamPeerBuffer, species: Dictionary, maps: Dictionary, train
 					sub = 16*all_events[r.id][1]+COMMAND.find(r.slot)
 					if sub%16 not in NEED_TRACK:
 						index = 0
+			4:
+				who = 0
+				sub = STARTUP.keys().find(r.id)
 		var optional := (kind==1 and sub==6) or (kind==3 and sub%16 not in NEED_TRACK)
 		if who<0 or sub<0 or (index==0 and not optional):
 			return fail("Remove or reassign the missing audio target "+r.id+" in Music.")

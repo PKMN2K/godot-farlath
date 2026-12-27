@@ -46,6 +46,7 @@ enum { AUDIO_MAGIC = 0x3241554d,
 	IMA_SAMPLES = 1 + (IMA_BYTES - 4) * 2,
 	RATE = 24000,
 	BLOCK = 1024,
+	OPENING_BLOCK = RATE / 30,
 	QUEUE = 4 };
 typedef struct {
 	uint64_t start;
@@ -76,7 +77,16 @@ typedef struct {
 static uint16_t cue_head[MAX_MAPS];
 static Cue *cues;
 static Voice music, effect, fanfare, call;
+// Startup cues use the same one-based clip IDs and streams as map music.
+// The sentinel also covers older projects with no startup assignments.
+enum StartupCue { OPENING_CUE,
+	TITLE_CUE,
+	NEW_GAME_CUE,
+	NO_STARTUP };
+static int startup_tracks[NO_STARTUP];
+static StartupCue startup = NO_STARTUP;
 static ndspWaveBuf waves[QUEUE];
+static unsigned next_wave;
 static int16_t *mix_buffer;
 // Travel also selects the cycling (3) or Surf (4) music slot.
 static bool acro_bike;
@@ -134,11 +144,11 @@ static int read_audio(void) {
 	if (n && !(cues = static_cast<Cue *>(calloc(n + 1, sizeof(Cue))))) {
 		return 0;
 	}
+	// Cry, map, trainer, map event and the single global startup sequence.
+	const int targets[] = { num_species, num_maps, num_trainers, num_maps, 1 };
 	for (int i = 0; i < n; i++) {
-		int kind = bounded(0, 3);
-		int id = bounded(0, (kind == 0 ? num_species : kind == 2 ? num_trainers
-																 : num_maps) -
-						1);
+		int kind = bounded(0, 4);
+		int id = bounded(0, targets[kind] - 1);
 		if (failures) {
 			return 0;
 		}
@@ -151,6 +161,12 @@ static int read_audio(void) {
 		}
 		if (kind == 0 && sub == 0) {
 			cry[id] = index;
+		} else if (kind == 4 && (unsigned)sub < NO_STARTUP && !startup_tracks[sub]) {
+			static const volatile char protocol[] = "MTE-STARTUP-AUDIO/1";
+			if (protocol[0] != 'M' || index > 2048) {
+				return 0;
+			}
+			startup_tracks[sub] = index;
 		} else if (kind == 1 && (unsigned)sub < 7) {
 			themes[id][sub] = keep ? 1 : index;
 		} else if (kind == 2 && (unsigned)sub < 4) {
@@ -170,6 +186,7 @@ static void start_move_sound(const MovePresentation *fx) {
 	sound_move = fx;
 	move_sample = 0;
 }
+static void select_startup(StartupCue cue);
 static void audio_start(void) {
 	start_move_sound(nullptr);
 	if (!sound_file && !sound_size && !has_move_sound) {
@@ -195,6 +212,9 @@ static void audio_start(void) {
 		waves[i].nsamples = BLOCK;
 	}
 	sound_state = 1;
+	if (startup_tracks[OPENING_CUE] || startup_tracks[TITLE_CUE]) {
+		select_startup(startup_tracks[OPENING_CUE] ? OPENING_CUE : TITLE_CUE);
+	}
 }
 static void play_clip(Voice *v, int id, bool fade) {
 	v->id = id;
@@ -204,6 +224,34 @@ static void play_clip(Voice *v, int id, bool fade) {
 		v->left = v->ramp = clips[id].fade ? clips[id].fade : RATE;
 	}
 }
+// Clip selection alone cannot retract PCM already submitted to the DSP.
+// Only flush at a startup boundary. Field and battle effects share channel 0.
+static void select_startup(StartupCue cue) {
+	if (sound_state != 1) {
+		return;
+	}
+	if (startup != NO_STARTUP) {
+		ndspChnWaveBufClear(0);
+		next_wave = 0;
+	}
+	startup = cue;
+	int id = cue == NO_STARTUP ? 0 : startup_tracks[cue];
+	play_clip(&music, id, id && clips[id].fade);
+}
+
+static bool opening_finished() {
+	if (music.id) {
+		return false;
+	}
+	// The decoder can be four buffers ahead. Keep the tail on natural exit.
+	for (const auto &wave : waves) {
+		if (wave.status == NDSP_WBUF_QUEUED || wave.status == NDSP_WBUF_PLAYING) {
+			return false;
+		}
+	}
+	return true;
+}
+
 // Each block starts with a signed predictor, step index and reserved byte.
 // Decode only the requested block, including on non-aligned loop seeks.
 static const int16_t *audio_block(Voice *v, const Clip *c, unsigned first) {
@@ -259,17 +307,18 @@ static const int16_t *audio_block(Voice *v, const Clip *c, unsigned first) {
 	return block->samples;
 }
 
-static void mix_voice(Voice *v, int32_t *out) {
+static void mix_voice(Voice *v, int32_t *out, unsigned count) {
 	if (!v->id || v->paused) {
 		return;
 	}
 	Clip *c = &clips[v->id];
 	unsigned done = 0;
-	while (done < BLOCK) {
-		unsigned end = v == &music ? c->end : c->size;
+	bool song = v == &music && startup != OPENING_CUE;
+	unsigned end = song ? c->end : c->size;
+	while (done < count) {
 		unsigned n = end - v->position;
-		if (n > BLOCK - done) {
-			n = BLOCK - done;
+		if (n > count - done) {
+			n = count - done;
 		}
 		unsigned skip = v->position % IMA_SAMPLES;
 		if (n > IMA_SAMPLES - skip) {
@@ -294,11 +343,7 @@ static void mix_voice(Voice *v, int32_t *out) {
 		}
 		v->position += n;
 		if (v->position == end) {
-			if (v != &music) {
-				v->id = 0;
-				return;
-			}
-			if (!c->repeat) {
+			if (!song || !c->repeat) {
 				v->id = 0;
 				return;
 			}
@@ -307,22 +352,25 @@ static void mix_voice(Voice *v, int32_t *out) {
 	}
 }
 static void pump_sound(void) {
-	static int next;
 	if (sound_state != 1) {
 		return;
 	}
+	const unsigned count = startup == NO_STARTUP ? BLOCK : OPENING_BLOCK;
 	for (int i = 0; i < QUEUE; i++) {
-		ndspWaveBuf *w = waves + next;
+		if (startup != NO_STARTUP && !music.id) {
+			break;
+		}
+		ndspWaveBuf *w = waves + next_wave;
 		if (w->status != NDSP_WBUF_DONE && w->status != NDSP_WBUF_FREE) {
 			break;
 		}
 		int32_t out[BLOCK] = { 0 };
-		mix_voice(&music, out);
-		mix_voice(&effect, out);
-		mix_voice(&fanfare, out);
-		mix_voice(&call, out);
+		mix_voice(&music, out, count);
+		mix_voice(&effect, out, count);
+		mix_voice(&fanfare, out, count);
+		mix_voice(&call, out, count);
 		if (sound_move) {
-			for (int j = 0; j < BLOCK && move_sample / 2 < sound_move->samples; j++) {
+			for (unsigned j = 0; j < count && move_sample / 2 < sound_move->samples; j++) {
 				out[j] += sound_move->audio()[move_sample++ / 2] * 176;
 			}
 			if (move_sample / 2 >= sound_move->samples) {
@@ -333,17 +381,23 @@ static void pump_sound(void) {
 			play_clip(&call, pending_cry, false);
 			pending_cry = 0;
 		}
-		int16_t *dst = mix_buffer + next * BLOCK;
-		for (int j = 0; j < BLOCK; j++) {
+		w->nsamples = count;
+		int16_t *dst = mix_buffer + next_wave * BLOCK;
+		for (unsigned j = 0; j < count; j++) {
 			dst[j] = out[j] > 32767 ? 32767 : out[j] < -32768 ? -32768
 															  : out[j];
 		}
-		DSP_FlushDataCache(dst, BLOCK * 2);
+		DSP_FlushDataCache(dst, count * 2);
 		ndspChnWaveBufAdd(0, w);
-		next = (next + 1) % QUEUE;
+		next_wave = (next_wave + 1) % QUEUE;
 	}
 }
 static void map_music(bool entering) {
+	if (startup != NO_STARTUP) {
+		// "Keep previous music" only applies to map-to-map travel.
+		select_startup(NO_STARTUP);
+		entering = false;
+	}
 	int *set = themes[game.map];
 	sound_map = game.map;
 	if (entering && set[6] && music.id) {

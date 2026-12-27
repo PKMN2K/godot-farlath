@@ -26,6 +26,13 @@ def build(patch, tools):
         " \tend_scene(upper);\n \treturn 0;\n }",
         " \tend_scene(upper);\n \tif (door_busy()) {\n \t\tpresent_door(upper, lower);\n \t}\n \treturn 0;\n }",
     )
+    # Keep the notebook mute option on the shared mixer. Its original hunk
+    # used a fixed block size and a function-local queue index.
+    text = text.replace(
+        " \t\tint16_t *dst = mix_buffer + next * BLOCK;\n \t\tfor (int j = 0; j < BLOCK; j++) {",
+        " \t\tw->nsamples = count;\n \t\tint16_t *dst = mix_buffer + next_wave * BLOCK;\n"
+        " \t\tfor (unsigned j = 0; j < count; j++) {",
+    ).replace("DSP_FlushDataCache(dst, BLOCK * 2);", "DSP_FlushDataCache(dst, count * 2);")
     tools = tools.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="mte-book-") as tmp:
         work = Path(tmp) / "misc/ctr"
