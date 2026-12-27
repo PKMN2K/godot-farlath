@@ -248,8 +248,22 @@ def compact_core_model(blob):
     return bytes(data)
 
 
+def mind_blown_surface(blob):
+    # On the two verified face models, the first tile bank contains the
+    # coloured sphere. The source mask is not surface opacity. Using it
+    # for alpha makes the sphere disappear and leaves only the dots.
+    require(len(blob) == 1129332 and blob[:4] == b"BCH\0", "Unexpected Mind Blown model")
+    gpu, raw = struct.unpack_from("<II", blob, 16)
+    require(raw == 9600 and gpu + 28 <= raw, "Unexpected head texture offset")
+    require(struct.unpack_from("<HH", blob, gpu) == (256, 128), "Unexpected head texture size")
+    require(word(blob, gpu + 16) == 0 and word(blob, gpu + 24) == 0, "Expected first RGBA8 surface")
+    data = bytearray(blob)
+    data[raw : raw + 256 * 128 * 4 : 4] = b"\xff" * (256 * 128)
+    return bytes(data)
+
+
 # Use four model channels for playback. Reuse them only after the
-# previous track ends. Mind Blown plays the standard head variant.
+# previous track ends. Mind Blown plays one head per timeline.
 # All original sequences and model banks stay available in staging.
 MODEL_CUES = {
     1010: (
@@ -308,6 +322,7 @@ MODEL_CUES = {
         ),
     ),
     1041: ((0, None), (256, 294, 332, 358, 396, 434)),
+    1042: ((None, 0), (256, 294, 332, 358, 396, 434)),
 }
 
 
@@ -432,13 +447,17 @@ def resources(source, folder):
             data = rebuild(source[key], blocks)
         verified(data, digest, key + " (expanded)")
         if key == "a/0/3/2":
-            for idx in CORE_RGBA4:
+            for idx in (*CORE_RGBA4, 1084, 1085):
                 original = read(models[idx])
                 require(framed(original) == blocks[idx], "Model changed after validation")
-                blocks[idx] = framed(compact_core_model(original))
+                convert = compact_core_model if idx in CORE_RGBA4 else mind_blown_surface
+                blocks[idx] = framed(convert(original))
             data = rebuild(source[key], blocks)
         if key == "a/0/3/4":
             rows = members(data)
+            # Keep the same charge, explosion and sound timing for both palettes.
+            # The longer secondary sequence remains intact in staging.
+            rows[1042] = rows[1041]
             for index in MODEL_CUES:
                 rows[index] = fit_models(rows[index], index)
             data = rebuild(data, rows)
@@ -650,7 +669,11 @@ def battle_module(original, timelines, blob):
     put(start + 32, 0xE3520000)
     jump(start + 36, 0x5C350, 0x0A000000)  # unassigned ID
     variant = start + 0x280
-    jump(start + 40, variant)
+    require(timelines[720] == [1041, 1042], "Missing Mind Blown head variants")
+    head = 0xDAF00
+    put(start + 40, 0xE3510E2D)  # cmp r1,720
+    jump(start + 44, head, 0x0A000000)
+    jump(start + 48, variant)
     # Attack, defense and the damage event previously read a fixed category.
     # Keep the solved category in the hit history for subsequent reactions.
     for sites, original, entry in (
@@ -695,7 +718,43 @@ def battle_module(original, timelines, blob):
     for move, donor in EVENTS.items():
         require(handlers.count(donor) == 1 and handlers.index(donor) > 0, "Unknown event registration")
         put(slot + 44 + 4 * (move - 659), handlers.index(donor))
-    return link_events(d, blob, slot + 44)
+    d = bytearray(link_events(d, blob, slot + 44))
+    # Use the presentation manager's position mapping, just like the camera.
+    # The displayed model holds the palette the game selected on entry.
+    # A missing or inactive lane keeps the normal sequence in r2.
+    selector = (
+        0xE92D400E,  # push {r1,r2,r3,lr}
+        0xE5D41744,  # ldrb r1,[r4,0x744] (user position)
+        0xE3510006,  # cmp r1,6
+        0x2A00000F,  # bhs normal
+        0xE5940000,  # ldr r0,[r4]
+        0xE590C148,  # ldr ip,[r0,0x148]
+        0xE1A00004,  # mov r0,r4
+        0xE12FFF3C,  # blx ip
+        0xE3500006,  # cmp r0,6
+        0x2A000009,  # bhs normal
+        0xE59412C8,  # ldr r1,[r4,0x2c8] (actor count)
+        0xE1500001,  # cmp r0,r1
+        0x2A000006,  # bhs normal
+        0xE0840100,  # add r0,r4,r0,lsl 2
+        0xE5900100,  # ldr r0,[r0,0x100]
+        0xE3500000,  # cmp r0,0
+        0x15900164,  # ldrne r0,[r0,0x164]
+        0xE3500000,  # cmp r0,0
+        0x15D003D4,  # ldrbne r0,[r0,0x3d4] (shiny)
+        0xEA000000,  # b restore
+        0xE3A00000,  # normal: mov r0,0
+        0xE8BD400E,  # restore: pop {r1,r2,r3,lr}
+        0xE3500001,  # cmp r0,1
+        0x02822001,  # addeq r2,r2,1
+    )
+    end = head + len(selector) * 4
+    require(NATIVE_START + word(blob, 4) <= head and end + 4 <= 0xD8000 + TEXT_GROWTH, "Head selector overlap")
+    require(not any(d[head : end + 4]), "Occupied head selector")
+    for i, instruction in enumerate(selector):
+        put(head + i * 4, instruction)
+    jump(end, variant + 20)
+    return bytes(d)
 
 
 def learnset(raw, assignments):

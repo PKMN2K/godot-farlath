@@ -2298,6 +2298,8 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 		}
 		if (m.presentation) {
 			active_presentation = m.presentation;
+			// Capture the user before recoil or a forced switch can change the lane.
+			shiny_move_user = p->training.shiny;
 			if (!move_hits) {
 				move_hits = 1;
 			}

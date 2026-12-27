@@ -42,12 +42,34 @@ static void release_move_texture() {
 static Point move_offset(Point p, float dx, float dy, float dz) {
 	return pt(p.x + camRight * dx - camSin * camElev * dy + camSin * camCos * dz, p.y + camCos * dy + camElev * dz, p.z - camSin * dx - camRight * camElev * dy + camRight * camCos * dz);
 }
+static void prepare_move_atlas(uint16_t *dest, const MovePresentation *fx) {
+	memcpy(dest, fx->atlas(), 32768);
+	if (fx != mind_blown_heads) {
+		return;
+	}
+	// The face colour uses the source alpha channel as a mask. Restore
+	// surface opacity on both RGBA4 tiles, preserving the RGB nibbles.
+	for (unsigned index = 0; index < 8; index += 4) {
+		unsigned tile = fx->cues()[index].tile;
+		for (unsigned row = 0; row < 4; ++row) {
+			// Each 32x32 tile spans four rows of four swizzled 8x8 blocks.
+			unsigned block = (tile / 4 * 4 + row) * 16 + tile % 4 * 4;
+			for (unsigned i = 0; i < 256; ++i) {
+				dest[block * 64 + i] |= 15;
+			}
+		}
+	}
+}
+static bool visible_move_cue(const MovePresentation *fx, unsigned index, bool shiny) {
+	// Shared explosion particles follow the two four-mesh heads.
+	return fx != mind_blown_heads || index >= 8 || (index >= 4) == shiny;
+}
 static void draw_move(const MovePresentation *fx, float u, Point from, Point to, bool first) {
 	if (fx != uploaded_move) {
 		if (!uploaded_move && !textureInit(&move_texture, 128, 128, 1, GPU_RGBA4)) {
 			return;
 		}
-		memcpy(move_texture.data, fx->atlas(), 32768);
+		prepare_move_atlas(static_cast<uint16_t *>(move_texture.data), fx);
 		C3D_TexFlush(&move_texture);
 		uploaded_move = fx;
 	}
@@ -56,7 +78,7 @@ static void draw_move(const MovePresentation *fx, float u, Point from, Point to,
 	transform(0, 0, 0, 0, 1);
 	for (unsigned k = 0; k < fx->count; k++) {
 		const MoveCue &c = fx->cues()[k];
-		if (frame < c.start || frame >= c.end || (!first && (c.role == 0 || c.role == 3))) {
+		if (frame < c.start || frame >= c.end || (!first && (c.role == 0 || c.role == 3)) || !visible_move_cue(fx, k, shiny_move_user)) {
 			continue;
 		}
 		float t = (frame - c.start) / (c.end - c.start), s = sinf(.5f * TAU * t);

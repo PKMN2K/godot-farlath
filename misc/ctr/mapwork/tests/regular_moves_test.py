@@ -184,6 +184,39 @@ class RegularMovesTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 moves.fit_models(bad, 1010)
 
+    def test_head_surface_mask(self):
+        raw = 9600
+        model = bytearray(1129332)
+        model[:4] = b"BCH\0"
+        struct.pack_into("<II", model, 16, 4096, raw)
+        struct.pack_into("<HH", model, 4096, 256, 128)
+        model[raw : raw + 4] = bytes((0, 145, 30, 12))
+        end = raw + 256 * 128 * 4
+        result = moves.mind_blown_surface(model)
+        self.assertEqual(result[:raw], model[:raw])
+        self.assertEqual(result[raw:end:4], bytes([255]) * (256 * 128))
+        for channel in (1, 2, 3):
+            self.assertEqual(result[raw + channel : end : 4], model[raw + channel : end : 4])
+        self.assertEqual(result[end:], model[end:])
+        model[4096 + 24] = 4
+        with self.assertRaises(ValueError):
+            moves.mind_blown_surface(model)
+
+    def test_mind_blown_head_variant(self):
+        packet = bytearray(838)
+        for i, offset in enumerate(moves.MODEL_CUES[1041][1]):
+            group, cue = divmod(i, 3)
+            cmd = (63, 67, 73)[cue]
+            resource = 1084 + group if cmd == 63 else 1
+            struct.pack_into("<IIHHHI", packet, offset, 26, 46 if cue == 0 else 26, group, 0, cmd, resource)
+        normal = moves.fit_models(packet, 1041)
+        shiny = moves.fit_models(packet, 1042)
+        self.assertEqual(len(normal), 736)
+        self.assertEqual(moves.word(normal, 270), 1084)
+        self.assertEqual(moves.word(shiny, 270), 1085)
+        self.assertEqual(normal[:270] + normal[274:], shiny[:270] + shiny[274:])
+        self.assertEqual(shiny[358:], packet[460:])
+
     def test_model_groups_and_command_guards(self):
         lengths = {63: 38, 67: 38, 73: 26, 80: 26}
         packet = bytearray(838)

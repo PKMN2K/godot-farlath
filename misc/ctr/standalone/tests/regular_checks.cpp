@@ -285,9 +285,38 @@ static void exercise_new() {
 	fixture(1);
 	cast_move(0, 715, FOES);
 	REQUIRE(b->stage[1] == -1 && b->stage[3] == -1);
-	fixture(1);
-	cast_move(0, 720, FOES);
-	REQUIRE(a->p.hp == ceiling_hp(&a->p) / 2);
+	REQUIRE(mind_blown_heads && mind_blown_heads->count == 11);
+	if (mind_blown_heads) {
+		static uint16_t atlas[128 * 128];
+		prepare_move_atlas(atlas, mind_blown_heads);
+		const uint16_t *original = reinterpret_cast<const uint16_t *>(mind_blown_heads->atlas());
+		bool exact = true;
+		for (unsigned i = 0; i < 128 * 128; ++i) {
+			unsigned x = i / 64 % 16, y = i / 1024;
+			bool face = x < 4 && y < 8;
+			if (atlas[i] != (original[i] | (face ? 15 : 0))) {
+				exact = false;
+			}
+		}
+		REQUIRE(exact);
+	}
+	for (int shiny = 0; shiny < 2; ++shiny) {
+		fixture(1);
+		a->p.training.shiny = shiny;
+		b->p.training.shiny = !shiny;
+		cast_move(0, 720, FOES);
+		REQUIRE(shiny_move_user == bool(shiny));
+		a->p.training.shiny = !shiny;
+		REQUIRE(a->p.hp == ceiling_hp(&a->p) / 2);
+		REQUIRE(active_presentation && active_presentation == mind_blown_heads);
+		if (active_presentation) {
+			for (unsigned i = 0; i < active_presentation->count; ++i) {
+				bool visible = visible_move_cue(active_presentation, i, shiny_move_user);
+				REQUIRE(visible == (i >= 8 || (shiny ? i >= 4 : i < 4)));
+			}
+		}
+		REQUIRE(visible_move_cue(moves[serial_index(713)].presentation, 0, true));
+	}
 	fixture(1);
 	cast_move(0, 721, FOES);
 	REQUIRE(fight.ion);

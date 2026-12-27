@@ -51,6 +51,21 @@ struct MovePresentation {
 	const MoveVertex *points() const { return reinterpret_cast<const MoveVertex *>(cues() + count); }
 	const uint16_t *faces() const { return reinterpret_cast<const uint16_t *>(points() + vertices); }
 	const int8_t *audio() const { return reinterpret_cast<const int8_t *>(faces() + ((indices + 1) & ~1u)); }
+	// Imported Mind Blown stores both head palettes as matching mesh runs.
+	// Recognize the pair only after valid() has checked the complete buffer.
+	bool paired_heads() const {
+		if (count < 8) {
+			return false;
+		}
+		for (unsigned i = 0; i < 4; ++i) {
+			const MoveCue &a = cues()[i], &b = cues()[i + 4];
+			if (!a.count || a.role || b.role || a.count != b.count || a.start != b.start || a.end != b.end ||
+					a.group != b.group || a.scale != b.scale || a.first == b.first || (i ? a.tile != b.tile : a.tile == b.tile)) {
+				return false;
+			}
+		}
+		return true;
+	}
 	bool valid(unsigned size) const {
 		if (size < 32800 || size > 393216 || magic != 0x3158464d || frames < 2 || frames > 360 || !count || count > 512 || vertices > 65535 || indices > 65535 || samples > 144000 || !impact || impact >= frames || reserved) {
 			return false;
