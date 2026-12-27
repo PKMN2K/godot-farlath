@@ -544,6 +544,51 @@ HANDLER(puff) {
 	}
 }
 extern uint read_field(uint, uint);
+extern uint living_targets(void *layout, void *roster, uint filter, u8 *slots);
+
+// Correct only AI choices of single-target damage. The native resolver
+// returns party slots, while commands store field positions. In triples
+// the two sides occupy alternating positions, even after a wing shifts.
+uint trainer_target(void **plan, uint move, uint selected, Mon actor) {
+	u8 *layout = plan[0];
+	void *roster = plan[2];
+	uint format = (*(u8 **)(layout + 16))[1];
+	if ((format != 1 && format != 2) || !move || move == 676 || !category(move)) {
+		return selected;
+	}
+	uint aim = read_field(move, 27);
+	if (aim != 0 && aim != 3) {
+		return selected;
+	}
+	uint source = field_position(layout, roster, actor[25]);
+	if (source >= 6) {
+		return selected;
+	}
+	// Native filters 1 and 6 enumerate only live opposing positions,
+	// respectively within normal reach or anywhere for long-range moves.
+	uint filter = format == 2 && contact(move, 11) ? 6 : 1;
+	u8 slots[12];
+	uint count = living_targets(layout, roster, source | (filter << 8), slots);
+	uint fallback = 10;
+	for (uint i = 0; i < count && i < 3; i++) {
+		if (slots[i] >= 24) {
+			continue;
+		}
+		uint pos = field_position(layout, roster, slots[i]);
+		if (pos >= 6 || !((source ^ pos) & 1)) {
+			continue;
+		}
+		if (pos == selected) {
+			return selected;
+		}
+		if (fallback == 10 || pos / 2 == 1) {
+			fallback = pos;
+		}
+	}
+	// With no opponent in range leave the engine its empty-target sentinel.
+	// Replacements and attention effects are still resolved on execution.
+	return fallback;
+}
 HANDLER(photon) {
 	if (var(2) != user) {
 		return;

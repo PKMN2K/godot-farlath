@@ -272,25 +272,40 @@ def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle
     require(0 < len(names) <= 16 and len(names) == len(set(names)), "Unexpected material layout")
     views, pixels, uv, surfaces = {}, bytearray(), bytearray(), bytearray()
 
-    lit = set()
-    if lighting_reference is not None:
-        references = states(lighting_reference, reader)
-        # One fixed-size record per surface keeps image offsets unambiguous
-        # for mixed materials. No table prefix is added to legacy packets.
+    def bind_normal(name):
+        material = materials[name][0]
+        return (
+            not name.lower().startswith("fire")
+            and "PokeFire" not in material.shader
+            and material.textures[2].lower().endswith("nor")
+        )
+
+    # Native PC files can carry their own signed lighting tables. An explicit
+    # reference is still checked strictly for custom models. Older readers
+    # without the tables retain the signed DOT3 fallback per material.
+    external = lighting_reference is not None
+    references = states(lighting_reference, reader) if external else materials
+    lit = {}
+    for _, name, _, _, _ in parts:
+        if not bind_normal(name) or name in lit:
+            continue
+        target = materials[name][0]
+        src = (references.get("GJ_" + name) or references.get(name)) if external else references[name]
+        require(src and src[0].textures == target.textures, "Unmatched lighting reference for " + name)
+        channels = getattr(src[0], "reflection", ())
+        if not channels or len(channels) != 3 or not all(channels):
+            require(not external, "Missing signed lighting tables for " + name)
+            continue
+        for _, data in channels:
+            require(len(data) == 256 and min(data) >= 0 and max(data) <= 0xFFFFFF, "Bad response table")
+        lit[name] = b"".join(words(*data) for _, data in channels)
+    require(not external or lit, "No normal-mapped materials in lighting reference")
+    if lit:
+        # Split meshes can share a material. The runtime indexes by surface,
+        # including the initially hidden ones, so duplicate their table here.
+        empty = bytes(3072)
         for _, name, _, _, _ in parts:
-            target = materials[name][0]
-            src = references.get("GJ_" + name) or references.get(name)
-            if not target.textures[2].lower().endswith("nor"):
-                pixels.extend(bytes(3072))
-                continue
-            require(src and src[0].textures == target.textures, "Unmatched lighting reference for " + name)
-            channels = getattr(src[0], "reflection", ())
-            require(len(channels) == 3 and all(channels), "Missing signed lighting tables for " + name)
-            for _, data in channels:
-                require(len(data) == 256 and max(data) <= 0xFFFFFF, "Bad response table")
-                pixels.extend(words(*data))
-            lit.add(name)
-        require(lit, "No normal-mapped materials in lighting reference")
+            pixels.extend(lit.get(name, empty))
 
     def register(name):
         if not name:
@@ -324,9 +339,9 @@ def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle
         flags |= 4 if reg.get(0x107, 0x1F51) & 4096 else 0
         flags |= 8 if "iris" in name.lower() else 0
         flags |= 16 if reg.get(0x40, 0) else 0
-        # Only the named third-unit bind normals use the DOT3 path. Never
+        # Only named third-unit bind normals carry lighting vectors. Never
         # reinterpret a stencil texture, dummy, iris mask or fire as a vector.
-        normal = not effect and mat.textures[2].lower().endswith("nor")
+        normal = bind_normal(name)
         if normal:
             require(all(b[mat.textures[2]][2] in (0, 1) for b in banks), "Expected RGB8 or RGBA8 normal map")
             flags |= 32

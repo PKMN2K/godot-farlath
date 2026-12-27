@@ -688,7 +688,7 @@ EVENTS = {660: 252, 662: 615, 663: 498, 669: 76, 674: 602, 677: 615, 681: 500, 7
 # KCE1 only contains this project's ARMv6K callbacks and the per-move event
 # descriptors. Build it with regular_move_native/compile_events.py. Never load
 # an unverified callback table from the selected pack.
-EVENT_SHA256 = "0cbb3c61d715b1b618f739d2e693d7d17c62a4cc9bab8f82ee9560ad73f698ca"
+EVENT_SHA256 = "4d1f0c6c6b97c74891a0923675057af69238cf087b37044170add4937dbad749"
 NATIVE_START = 0xD78C8
 TEXT_GROWTH = 0x3000
 
@@ -822,6 +822,13 @@ def link_events(d, blob, slot):
             add(i + j, TEXT_GROWTH)
     put(0xE7010, 0xD8000 + TEXT_GROWTH - 0x180)
     d[0xD8000:0xD8000] = bytes(TEXT_GROWTH)
+    # The trainer has finished scoring its move. Check the selected lane
+    # before the command is packed. Never rewrite a manual or Instruct order.
+    require(
+        len(code) >= 0x414 and word(d, 0xD78C) == 0xE5940010 and word(d, 0xD790) == 0xEAFFFF77,
+        "Unexpected trainer command site",
+    )
+    put(0xD790, 0xEA000000 | ((NATIVE_START + 0x3F4 - 0xD798) // 4))
     put(0x6F7F8, 0xEA000000 | ((NATIVE_START - 0x6F800) // 4))
     put(0x1C774, 0xEB000000 | ((finish - 0x1C77C) // 4))
     d[NATIVE_START : NATIVE_START + len(code)] = code

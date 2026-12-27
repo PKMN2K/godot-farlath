@@ -142,14 +142,6 @@ static bool adjacent(int from, int to) {
 static bool in_range(int from, int to, const Move *m) {
 	return adjacent(from, to) || (m->flags & 0x800);
 }
-static int mate(int pos) {
-	for (int i = start_of(team_of(pos)); i < end_of(team_of(pos)); i++) {
-		if (i != pos && alive(i)) {
-			return i;
-		}
-	}
-	return -1;
-}
 static bool active_partner(int index) {
 	for (int k = 0; k < fight.players; k++) {
 		if (fight.u[k].index == index) {

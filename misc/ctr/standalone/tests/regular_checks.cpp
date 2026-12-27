@@ -1461,6 +1461,55 @@ static void exercise_called_priority() {
 	num_abilities = was;
 }
 
+static void exercise_ai_targets() {
+	const Trainer prior = trainers[0];
+	const auto seed = rng;
+	triple_fixture();
+	trainers[0].ai = 0;
+	// The center draws attacks, then a wing shifts with it. Score both
+	// before and after the shift, even when attention no longer reaches.
+	for (int pass = 0; pass < 3; ++pass) {
+		if (pass == 1) {
+			cast_move(0, 671, 1);
+		} else if (pass == 2) {
+			shift_center(0);
+		}
+		for (int i = FOES; i < end_of(1); ++i) {
+			Partner *p = &unit_at(i)->p;
+			teach(p, 0, serial_index(33));
+			p->training.known[1] = 0;
+			for (int j = 0; j < 16; ++j) {
+				Choice c = ai_command(i);
+				REQUIRE(c.kind == STRIKE && c.slot == 0 && alive(c.target) && !team_of(c.target));
+				const Move *m = technique(p, 0);
+				REQUIRE(in_range(i, c.target, m));
+				int hit = target_mask(i, c.target, m, move_rule(m));
+				REQUIRE(hit && !(hit & ~((1 << FOES) - 1)));
+			}
+		}
+	}
+	trainer_id = -1;
+	for (int i = FOES; i < end_of(1); ++i) {
+		Partner *p = &unit_at(i)->p;
+		teach(p, 0, serial_index(270));
+		teach(p, 1, serial_index(33));
+		p->training.known[2] = 0;
+		int selected = 0;
+		for (int j = 0; j < 32; ++j) {
+			Choice c = ai_command(i);
+			REQUIRE(c.kind == STRIKE && (c.slot == 0 || c.slot == 1));
+			if (c.slot < 0 || c.slot > 1) {
+				break;
+			}
+			selected |= 1 << c.slot;
+			REQUIRE(alive(c.target) && c.target != i && in_range(i, c.target, technique(p, c.slot)));
+			REQUIRE(team_of(c.target) == (c.slot == 0));
+		}
+		REQUIRE(selected == 3);
+	}
+	trainers[0] = prior;
+	rng = seed;
+}
 static void verify_multi(void) {
 	REQUIRE(advanced && num_species >= 2 && num_moves == 675 && ruby_terrain);
 	if (!problem) {
@@ -1485,6 +1534,7 @@ static void verify_multi(void) {
 				exercise_trap_switching();
 				exercise_triples();
 				exercise_called_priority();
+				exercise_ai_targets();
 			}
 		}
 	}

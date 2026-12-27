@@ -82,6 +82,12 @@ class Callbacks(unittest.TestCase):
             self.variables[a] = b
         elif addr == 0x517CC:
             self.modifiers.append((a, b))
+        elif addr == 0x7923C:
+            self.assertEqual((a, b), (0x201000, 0x202000))
+            self.enumerated = c
+            if self.foes:
+                uc.mem_write(d, bytes(self.foes))
+            result = len(self.foes)
         elif addr == 0x792FC:
             self.assertEqual((a, b), (0x201000, 0x202000))
             result = self.positions.get(c, 10)
@@ -145,6 +151,52 @@ class Callbacks(unittest.TestCase):
 
     def event(self, move, kind):
         self.execute(self.events[move][kind], RECORD, 0x200000, 0, CTX)
+
+    def test_trainer_target(self):
+        self.cpu.mem_write(0x200000, struct.pack("<III", 0x201000, 0, 0x202000))
+        self.cpu.mem_write(0x201010, struct.pack("<I", 0x204000))
+        self.positions = {12: 1, 13: 3, 14: 5, 0: 0, 1: 2, 2: 4}
+        self.categories[270] = 0
+        self.responses[0x4A8] = 0
+
+        def select(chosen, move=33, actor=12, style=2, aim=0):
+            self.enumerated = None
+            self.aim = aim
+            self.cpu.mem_write(0x204001, bytes([style]))
+            self.cpu.mem_write(mon(actor) + 25, bytes([actor]))
+            self.execute(builder.NATIVE_START + 0x410, 0x200000, move, chosen, mon(actor))
+            return self.cpu.reg_read(REGS[0])
+
+        self.foes = [2, 1]
+        self.assertEqual(select(4), 4)
+        self.assertEqual(select(3), 2)
+        self.assertEqual(self.enumerated, 0x101)
+        self.assertEqual(select(0), 2)
+        self.assertEqual(select(5, aim=3), 2)
+        self.foes = [1, 0]
+        self.assertEqual(select(3, style=1), 2)
+        self.assertEqual(select(0, style=1), 0)
+        self.foes = [0, 1, 2]
+        self.responses[0x4A8] = 1
+        self.assertEqual(select(0, 332), 0)
+        self.assertEqual(self.enumerated, 0x601)
+        self.foes = [13, 14]
+        self.assertEqual(select(2, actor=0), 3)
+        self.foes = [12, 13, 255]
+        self.assertEqual(select(3), 10)
+        self.foes = []
+        self.assertEqual(select(3), 10)
+        for kwargs in (
+            dict(style=0),
+            dict(style=4),
+            dict(move=0),
+            dict(move=270),
+            dict(move=676),
+            dict(aim=8),
+            dict(aim=10),
+        ):
+            self.assertEqual(select(3, **kwargs), 3)
+            self.assertIsNone(self.enumerated)
 
     def test_climate_and_veil(self):
         self.event(659, 153)

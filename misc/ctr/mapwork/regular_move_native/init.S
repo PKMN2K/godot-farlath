@@ -275,3 +275,19 @@ triage_descriptor:
 .global order_hook
 order_hook:
  b priority_order
+
+@ Only the trainer planner passes through 0xd790. r4 owns the layout and
+@ roster, r7 the actor. Resume at the original encoder with the same slot,
+@ move, and mode. Player commands and forced attacks use separate paths.
+.global trainer_hook
+trainer_hook:
+ push {r0,r1,r3,lr}
+ mov r0,r4
+ mov r3,r7
+ bl trainer_target
+ mov r2,r0
+ pop {r0,r1,r3,lr}
+ b 0xd574
+.global trainer_query
+trainer_query:
+ b trainer_target

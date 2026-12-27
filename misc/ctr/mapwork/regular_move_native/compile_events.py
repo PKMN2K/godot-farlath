@@ -66,6 +66,8 @@ def compile_events():
         "field_sequence": 0x320,
         "triage_descriptor": 0x3E0,
         "order_hook": 0x3F0,
+        "trainer_hook": 0x3F4,
+        "trainer_query": 0x410,
     }
     if any(syms[name] != BASE + offset for name, offset in entries.items()):
         raise ValueError("Unexpected entry address")

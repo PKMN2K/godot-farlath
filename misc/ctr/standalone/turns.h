@@ -111,20 +111,26 @@ static Choice ai_command(int pos) {
 	if (trainer_id >= 0) {
 		return trainer_command(pos);
 	}
-	int pick = -1, target = choose_live(0, true), best = -1;
+	// A winning support move must never supply the target for a later attack.
+	const int opponent = choose_live(!team_of(pos), true);
+	int pick = -1, target = opponent, best = -1;
 	for (int k = 0; k < slots(&u->p); k++) {
 		if (can_pick(pos, k)) {
 			const Move *m = technique(&u->p, k);
-			int dest = target;
-			if (m->aim == ALLY_ONLY) {
-				dest = mate(pos);
-				if (dest < 0) {
-					continue;
-				}
-			} else if (m->aim == SELF_ONLY || m->aim == SELF_OR_ALLY) {
+			int dest = opponent;
+			if (m->aim == SELF_ONLY || m->aim == SELF_OR_ALLY) {
 				dest = pos;
-			} else if (m->routine == 309 && mate(pos) >= 0) {
-				dest = mate(pos);
+			} else if (m->aim == ALLY_ONLY || m->routine == 309) {
+				int candidates[LANES], n = allowed_targets(pos, m, candidates);
+				dest = -1;
+				for (int i = 0; i < n; ++i) {
+					if (team_of(candidates[i]) == team_of(pos)) {
+						dest = candidates[i];
+						break;
+					}
+				}
+			} else if ((m->aim == SELECT_ONE || m->aim == ONE_FOE) && (!alive(dest) || !in_range(pos, dest, m))) {
+				dest = pick_opponent(pos, m);
 			}
 			if (dest < 0) {
 				continue;
@@ -154,7 +160,7 @@ static void queue_action(Choice c) {
 	c.speed = agent_speed(i);
 	c.tie = roll(65536);
 	c.priority = c.kind == RUN_AWAY ? 10 : c.kind == CHANGE ? 8
-			: (c.kind == STRIKE || c.kind == SHIFT_CENTER)								? 0
+			: (c.kind == STRIKE || c.kind == SHIFT_CENTER)	? 0
 															: 9;
 	if (c.kind == STRIKE && c.slot >= 0) {
 		const Move *m = technique(&u->p, c.slot);

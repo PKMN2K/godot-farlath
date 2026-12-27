@@ -236,7 +236,14 @@ static Choice trainer_command(int pos) {
 				}
 		}
 		for (int i = 0; i < n; i++) {
-			int j = targets[i], factor = hit_factor(pos, j, m, move_rule(m));
+			int j = targets[i];
+			// Player target menus also offer allies. Exclude ordinary attacks
+			// before scoring so even trainers without doubles AI choose a foe.
+			// Pollen Puff changes into a heal when aimed at an ally.
+			if (m->aim == SELECT_ONE && m->category != 2 && m->routine != 393 && team_of(j) == team_of(pos)) {
+				continue;
+			}
+			int factor = hit_factor(pos, j, m, move_rule(m));
 			options[count++] = (TrainerOption){
 				.target = &unit_at(j)->p,
 				.slot = k,
@@ -249,7 +256,17 @@ static Choice trainer_command(int pos) {
 		}
 	}
 	int pick = trainer_pick(&u->p, options, count, u->age, reserve(-1) >= 0);
-	return (Choice){ .actor = pos, .kind = STRIKE, .slot = pick < 0 ? fallback_slot : options[pick].slot, .target = pick < 0 ? choose_live(0, false) : options[pick].pos };
+	if (pick >= 0) {
+		return (Choice){ .actor = pos, .kind = STRIKE, .slot = options[pick].slot, .target = options[pick].pos };
+	}
+	int target = choose_live(!team_of(pos), false);
+	if (fallback_slot >= 0) {
+		const Move *m = technique(&u->p, fallback_slot);
+		if ((m->aim == SELECT_ONE || m->aim == ONE_FOE) && (!alive(target) || !in_range(pos, target, m))) {
+			target = pick_opponent(pos, m);
+		}
+	}
+	return (Choice){ .actor = pos, .kind = STRIKE, .slot = fallback_slot, .target = target };
 }
 
 #endif // TRAINER_AI_H
