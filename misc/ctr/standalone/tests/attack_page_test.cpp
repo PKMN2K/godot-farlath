@@ -60,6 +60,27 @@ int main() {
 	assert(fx.matches(76, true) && !fx.matches(76, false));
 	cue.end = 1;
 	assert(!fx.valid(size));
+	cue.end = 2;
+	for (unsigned mode = 0; mode <= 255; ++mode) {
+		cue.rgb = 0x4d000027 | (mode << 16);
+		assert(fx.valid(size) == (mode == 0 || (mode >= 1 && mode <= 5) || (mode >= 9 && mode <= 13)));
+	}
+	cue.rgb = 0x4d0a0027;
+	cue.count = 3;
+	assert(!cue.valid_material());
+	cue.count = 0;
+	AttackSample sample = AttackSample::at(12.75f, 24);
+	assert(sample.frame == 12 && sample.mix(-32, 32) == 16);
+	assert(sample.rotation(6273, 10) > 6.28f && sample.rotation(10, 6273) < 0);
+	assert(sample.tint(0x0000ff00, 0xff00ff00) == 0xbf00ff00);
+	assert(AttackSample::at(24, 24).frame == 23 && AttackSample::at(24, 24).fraction == 0);
+	assert(attack_hp_progress(.5f, 70, 45) == 0 && attack_hp_progress(.9f, 70, 45) == 1);
+	assert(attack_hp_progress(.75f, 2, 1) == .5f);
+	AttackHits hits = {};
+	for (int i = 0; i < 7; ++i) {
+		hits.record(40 - 2 * i);
+	}
+	assert(hits.count == 6 && hits.hp[5] == 30);
 	// A camera-only page must carry no keys.
 	fx.count = 0;
 	*const_cast<AttackTrack *>(fx.track()) = { 269, 4, 0, 150 };

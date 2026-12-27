@@ -153,6 +153,32 @@ static func valid_presentation(b: PackedByteArray, serial: int = -1, alternate: 
 		if b.decode_u16(faces+k*2)>=verts: return false
 	return true
 
+# Keep the source page unchanged so earlier imports and edited move stats
+# remain comparable. Only the compiled stream uses the cue's upper word.
+# The first 64 characters bind these modes to one exact compressed page.
+static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray) -> bool:
+	var modes=row.get("surface_modes",{})
+	if not modes is Dictionary: return false
+	if not modes.has(part): return true
+	if bytes.size()<131104 or bytes.decode_u32(28)!=RUBY: return false
+	var count:=bytes.decode_u32(8)
+	var field=modes[part]
+	if not field is String or count<1 or count>512 or field.length()!=64+2*count or 131104+20*count>bytes.size(): return false
+	var original=row.get(part) if part in ["presentation","alternate"] else row.get("variants",{}).get(part)
+	if not original is String or field.left(64)!=original.sha256_text(): return false
+	var flags: PackedByteArray=field.substr(64).hex_decode()
+	if flags.size()!=count: return false
+	for i in count:
+		var at:=131104+i*20
+		var mode:=flags[i]
+		if bytes.decode_u16(at+18)!=0: return false
+		if bytes.decode_u16(at+10):
+			if mode: return false
+		elif (mode & 7)<1 or (mode & 7)>5 or mode>13: return false
+	for i in count:
+		if flags[i]: bytes.encode_u16(131104+i*20+18,0x4d00|flags[i])
+	return true
+
 # Exact transitions from the first release to the directional beam pages.
 # Neither another custom animation nor a changed charge track is replaceable.
 const BEAM_UPDATES := {
@@ -392,6 +418,7 @@ static func compatible_pages(old: Dictionary, row: Dictionary) -> bool:
 	for key in ["presentation","alternate"]:
 		if old.has(key) and old[key]!=row.get(key) and not page_upgrade(serial,key,old[key],row.get(key)):
 			return false
+	if old.has("surface_modes") and old.surface_modes!=row.get("surface_modes"): return false
 	if old.has("variants"):
 		if not old.variants is Dictionary or not row.get("variants") is Dictionary: return false
 		for key in old.variants:
@@ -402,7 +429,7 @@ static func compatible_pages(old: Dictionary, row: Dictionary) -> bool:
 static func attach_effects(old: Dictionary, row: Dictionary) -> bool:
 	if not row.has("presentation") or not compatible_pages(old,row): return false
 	var upgraded:=old.duplicate()
-	for key in ["presentation","alternate","variants"]:
+	for key in ["presentation","alternate","variants","surface_modes"]:
 		if row.has(key): upgraded[key]=row[key]
 	return upgraded==row
 
@@ -417,6 +444,14 @@ static func field_upgrade(key: String, old: Dictionary, row: Dictionary) -> bool
 
 static func valid(row: Dictionary) -> bool:
 	if (row.has("alternate") or row.has("variants")) and not row.has("presentation"): return false
+	if row.has("surface_modes"):
+		var modes=row.surface_modes
+		if not modes is Dictionary or modes.is_empty() or modes.size()>6 or not row.has("presentation"): return false
+		for part in modes:
+			if not part is String or not modes[part] is String or modes[part].length()>1088: return false
+			if part in ["presentation","alternate"]:
+				if not row.has(part): return false
+			elif not row.get("variants") is Dictionary or not row.variants.has(part): return false
 	if row.has("alternate_camera"):
 		if not row.alternate_camera is bool or not row.has("variants") or row.get("serial") not in [266,607]: return false
 	if row.has("variants"):
@@ -520,12 +555,12 @@ static func from_pack(path: String,existing: Dictionary) -> Dictionary:
 		for part in ["presentation","alternate"]:
 			if not row.has(part): continue
 			var bytes:=Marshalls.base64_to_raw(row[part]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
-			if not valid_presentation(bytes,n,part=="alternate"): return {"error":"Invalid animation in %s."%key}
+			if not valid_presentation(bytes,n,part=="alternate") or not apply_surface_modes(row,part,bytes): return {"error":"Invalid animation in %s."%key}
 			if part=="presentation": ruby=bytes.decode_u32(28)==RUBY
 			elif ruby!=(bytes.decode_u32(28)==RUBY): return {"error":"Mismatched alternate in %s."%key}
 		for variant in row.get("variants",{}):
 			var page:=Marshalls.base64_to_raw(row.variants[variant]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
-			if not ruby or not valid_presentation(page,n,false,int(variant)): return {"error":"Invalid animation variant in %s."%key}
+			if not ruby or not valid_presentation(page,n,false,int(variant)) or not apply_surface_modes(row,variant,page): return {"error":"Invalid animation variant in %s."%key}
 		if ruby and RELEASE.has(n)!=row.has("alternate"): return {"error":"Incomplete two-turn animation in %s."%key}
 		var dest=serials.get(n,key)
 		if dest==null or (dest!=key and not ruby): return {"error":"Move %d has conflicting project IDs."%n}
@@ -533,7 +568,7 @@ static func from_pack(path: String,existing: Dictionary) -> Dictionary:
 			if ruby and int(existing[dest].get("serial",0))==n:
 				var merged: Dictionary=existing[dest].duplicate()
 				if not compatible_pages(merged,row): return {"error":"Custom animation in %s. Resolve the conflict before importing."%dest}
-				for part in ["presentation","alternate","variants"]:
+				for part in ["presentation","alternate","variants","surface_modes"]:
 					if row.has(part): merged[part]=row[part]
 				row=merged
 			elif not field_upgrade(key,existing[dest],row): return {"error":"Conflicting move entry %s."%dest}

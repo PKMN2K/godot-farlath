@@ -33,38 +33,65 @@
 #include "battle_camera.h"
 #include "move_drawing.h"
 
-// A flying or lunging partner can be well above its rest box. Read
-// the already skinned range without advancing the clip or allocating a
-// second copy. A static mesh retains its authored contact point.
-static Point attack_contact(int id, BattlePose pose, float size, float x, float y, float z, float angle) {
+// Read the already skinned range. Project the contact onto the near
+// surface along the viewing ray: the sprite remains centered on the
+// moving body even when a long model lies along the camera axis.
+static AttackAnchor attack_contact(int id, BattlePose pose, float size, float x, float y, float z, float angle) {
 	Point contact = contact_point(id, size, x, y, z, angle);
-	if (!active_presentation->ruby() || !pose.slot) {
-		return contact;
-	}
 	int art_id = species[id].art;
 	const Mesh &mesh = meshes[art_id];
-	if (!mesh.n) {
-		return contact;
+	if (!active_presentation->ruby() || !mesh.n || size <= 0) {
+		return { contact, contact, contact };
 	}
-	for (int i = 0; i < skin_count; ++i) {
-		const SkinRange &range = frame_skins[i];
-		if (range.clip != motions[art_id].slot + pose.slot || range.sample != pose.sample) {
-			continue;
+	int start = mesh.start;
+	if (pose.slot) {
+		for (int i = 0; i < skin_count; ++i) {
+			const SkinRange &range = frame_skins[i];
+			if (range.clip == motions[art_id].slot + pose.slot && range.sample == pose.sample) {
+				start = range.start;
+				break;
+			}
 		}
-		Point center = {};
-		// Bound the per-frame cost independently of the model's face count.
-		int stride = (mesh.n + 255) / 256, count = 0;
-		for (int j = 0; j < mesh.n; j += stride) {
-			const Point &p = stream[range.start + j].p;
-			center.x += p.x;
-			center.y += p.y;
-			center.z += p.z;
-			++count;
-		}
-		float c = size * cosf(angle) / count, s = size * sinf(angle) / count;
-		return pt(x + center.x * c + center.z * s, y + center.y * size / count, z + center.z * c - center.x * s);
 	}
-	return contact;
+	float c = size * cosf(angle), s = size * sinf(angle);
+	Point sum = {};
+	// Identify the front center in the bind pose. Selecting vertices by
+	// animated Z instead would jump between fins, limbs and head mid-turn.
+	float front = -1e6f;
+	float nearest = camDist + 100;
+	int stride = (mesh.n + 255) / 256, count = 0;
+	for (int j = 0; j < mesh.n; j += stride) {
+		const Point &rest = stream[mesh.start + j].p;
+		front = fmaxf(front, rest.z - fabsf(rest.x) * .5f);
+		const Point &p = stream[start + j].p;
+		sum.x += p.x;
+		sum.y += p.y;
+		sum.z += p.z;
+		nearest = fminf(nearest, view_depth(x + c * p.x + s * p.z, y + size * p.y, z + c * p.z - s * p.x));
+		++count;
+	}
+	if (pose.slot) {
+		contact = pt(x + (sum.x * c + sum.z * s) / count, y + sum.y * size / count, z + (sum.z * c - sum.x * s) / count);
+	}
+	Point tip = {};
+	int tips = 0;
+	for (int j = 0; j < mesh.n; j += stride) {
+		const Point &rest = stream[mesh.start + j].p;
+		if (rest.z - fabsf(rest.x) * .5f >= front - .08f) {
+			const Point &p = stream[start + j].p;
+			tip.x += p.x;
+			tip.y += p.y;
+			tip.z += p.z;
+			++tips;
+		}
+	}
+	Point muzzle = tips ? pt(x + (tip.x * c + tip.z * s) / tips, y + tip.y * size / tips, z + (tip.z * c - tip.x * s) / tips) : contact;
+	Point eye = move_offset(pt(camX, camY, camZ), 0, 0, camDist);
+	auto visible_surface = [eye, nearest](Point point) {
+		float depth = fmaxf(.25f, view_depth(point.x, point.y, point.z));
+		return between(point, eye, unit(1 - fmaxf(.3f, nearest) / depth));
+	};
+	return { contact, visible_surface(contact), visible_surface(muzzle) };
 }
 
 // Stagger wild groups so all five targets stay visible behind the player.
@@ -76,8 +103,7 @@ static void arena_scene(int start, float t, bool field, uint32_t ground) {
 		float steps = unit(u * 1.25f) * move_hits;
 		hit = steps - floorf(steps);
 		if (active_presentation) {
-			float marker = (float)active_presentation->impact / active_presentation->frames;
-			hit = u < marker ? .48f * u / marker : .48f + .52f * (u - marker) / (1 - marker);
+			hit = attack_phase(u);
 		}
 	}
 	float formation = formation_scale();
@@ -88,7 +114,7 @@ static void arena_scene(int start, float t, bool field, uint32_t ground) {
 		Point origin = battle_lane(k);
 		x[k] = origin.x;
 		z[k] = origin.z;
-		angle[k] = (foe ? 0.f : 3.14f) + (foe ? -1 : 1) * x[k] * .28f;
+		angle[k] = lane_angle(k, x[k]);
 		if (!lane_on_stage(k) || (!foe && phase == ARRIVE_FOE) || (foe && caught_rewards())) {
 			continue;
 		}
@@ -125,16 +151,7 @@ static void arena_scene(int start, float t, bool field, uint32_t ground) {
 		}
 		scale[k] = amount * body_scale(a->p.id) * formation;
 		y[k] = .04f + (poses[k].slot ? 0 : .054f * fabsf(sinf(t + k)));
-		if (k == fight.actor && hit) {
-			float dash = sinf(TAU * .5f * unit(hit * 1.65f));
-			z[k] += dash * (foe ? 1 : -1) * (last_category ? .21f : .93f);
-			if (!poses[k].attack) {
-				y[k] += .25f * dash;
-			}
-		}
-		if ((fight.hit & (1 << k)) && hit > .48f && (!active_presentation || (last_category != 2 && fight.actor != k))) {
-			x[k] += .12f * sinf((hit - .48f) * TAU * 3);
-		}
+		displace_battler(k, hit, poses[k], x[k], y[k], z[k]);
 		shadow(x[k], .015f, z[k], .45f * scale[k]);
 	}
 	if (fight.actor >= 0 && hit && !active_presentation) {
@@ -156,7 +173,7 @@ static void arena_scene(int start, float t, bool field, uint32_t ground) {
 	draw_impacts();
 	if (phase == AFTER_MOVE && active_presentation && fight.actor >= 0 && fight.actor < LANES && (fight.hit || active_presentation->ruby())) {
 		int i = fight.actor;
-		Point source = attack_contact(unit_at(i)->p.id, poses[i], scale[i], x[i], y[i], z[i], angle[i]);
+		AttackAnchor source = attack_contact(unit_at(i)->p.id, poses[i], scale[i], x[i], y[i], z[i], angle[i]);
 		// Field effects may succeed without hitting a particular lane.
 		unsigned recipients = fight.hit ? fight.hit : 1u << i;
 		bool first = true;
@@ -164,7 +181,7 @@ static void arena_scene(int start, float t, bool field, uint32_t ground) {
 			if (!(recipients & (1 << j))) {
 				continue;
 			}
-			Point target = attack_contact(unit_at(j)->p.id, poses[j], scale[j], x[j], y[j], z[j], angle[j]);
+			AttackAnchor target = attack_contact(unit_at(j)->p.id, poses[j], scale[j], x[j], y[j], z[j], angle[j]);
 			draw_move(active_presentation, u, source, target, first);
 			first = false;
 		}

@@ -966,6 +966,30 @@ static int move_element(const Unit *user, const Move &move) {
 	}
 	return move.type;
 }
+// Beat Up counts party members in roster order. Active battlers have
+// newer state than their bench copies. Skip the same members when
+// selecting each contributor's base Attack as when counting strikes.
+static int beat_up_members(int pos, int hit = -1) {
+	int side = team_of(pos);
+	int size = side ? (trainer_id < 0 ? 1 : trainers[trainer_id].n) : team_size();
+	int count = 0;
+	for (int i = 0; i < size; ++i) {
+		const Partner *member = side ? &fight.bench[i] : &roster.team[i];
+		for (int j = start_of(side); j < end_of(side); ++j) {
+			if (unit_at(j)->index == i) {
+				member = &unit_at(j)->p;
+				break;
+			}
+		}
+		if (member->hp && (!member->condition || i == unit_at(pos)->index)) {
+			if (count == hit) {
+				return member->id;
+			}
+			++count;
+		}
+	}
+	return hit < 0 ? count : unit_at(pos)->p.id;
+}
 static int modified_power(int pos, int target, int rule, Move *m, int hit) {
 	Unit *a = unit_at(pos), *b = unit_at(target);
 	Partner *p = &a->p, *d = &b->p;
@@ -1072,7 +1096,7 @@ static int modified_power(int pos, int target, int rule, Move *m, int hit) {
 			}
 			break;
 		case 154:
-			base = 5 + species[!team_of(pos) && hit < team_size() ? roster.team[hit].id : p->id].atk / 10;
+			base = 5 + species[beat_up_members(pos, hit)].atk / 10;
 			break;
 		case 161:
 			base = a->stock * 100;
@@ -1949,17 +1973,13 @@ static int hit_total(int pos, const Move *m, int rule) {
 		return 3;
 	}
 	if (m->hits == 82 || rule == 29) {
+		if (named_ability(unit_at(pos), "Skill Link")) {
+			return 5;
+		}
 		return (int[]){ 2, 2, 2, 3, 3, 3, 4, 5 }[roll(8)];
 	}
 	if (rule == 154 || m->hits == 102) {
-		if (team_of(pos)) {
-			return trainer_id < 0 ? 1 : trainers[trainer_id].n;
-		}
-		int n = 0;
-		for (int k = 0; k < team_size(); k++) {
-			n += roster.team[k].hp && !roster.team[k].condition;
-		}
-		return n;
+		return beat_up_members(pos);
 	}
 	return 1;
 }
@@ -2381,7 +2401,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 		int hits = hit_total(pos, &m, rule), landed = 0;
 		bool sub = d->sub != 0;
 		for (int k = 0; k < hits && alive(pos) && alive(j); k++) {
-			if (rule == 104 && k && !can_connect(pos, j, rule, &m, caller)) {
+			if (rule == 104 && k && !named_ability(a, "Skill Link") && !can_connect(pos, j, rule, &m, caller)) {
 				break;
 			}
 			int loss = one_hit(pos, j, m, rule, k, spread, slot);
@@ -2389,6 +2409,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 				break;
 			}
 			damage_sum += loss;
+			fight.hits[j].record(d->p.hp);
 			landed++;
 		}
 		if (rule == 148 && d->delayed) {

@@ -180,11 +180,47 @@ static int read_audio(void) {
 	}
 	return !failures;
 }
+// Channel zero queues up to four music blocks. Starting an attack in
+// that queue would put its first sample up to 171 ms behind the picture.
+// Hold two independent PCM copies so streaming a follow-up page cannot
+// change the tail the DSP is still reading from the preceding move.
+static ndspWaveBuf attack_waves[2];
+static int8_t *attack_pcm;
+static unsigned next_attack_wave;
 static const MovePresentation *sound_move;
 static unsigned move_sample;
 static void start_move_sound(const MovePresentation *fx) {
-	sound_move = fx;
-	move_sample = 0;
+	sound_move = nullptr;
+	if (!fx || !fx->samples || sound_state != 1) {
+		return;
+	}
+#ifdef MTE_NOTEBOOK_MUTE
+	if (MTE_NOTEBOOK_MUTE) {
+		return;
+	}
+#endif
+	if (!attack_pcm) {
+		// Low linear memory: keep the original software path available.
+		sound_move = fx;
+		move_sample = 0;
+		return;
+	}
+	unsigned index = next_attack_wave;
+	if (attack_waves[index].status == NDSP_WBUF_QUEUED || attack_waves[index].status == NDSP_WBUF_PLAYING) {
+		unsigned other = index ^ 1;
+		if (attack_waves[other].status == NDSP_WBUF_DONE || attack_waves[other].status == NDSP_WBUF_FREE) {
+			index = other;
+		} else {
+			ndspChnWaveBufClear(index + 1);
+		}
+	}
+	next_attack_wave = index ^ 1;
+	ndspWaveBuf &wave = attack_waves[index];
+	wave.data_pcm8 = attack_pcm + index * ATTACK_SAMPLE_LIMIT;
+	wave.nsamples = fx->samples;
+	memcpy(wave.data_pcm8, fx->audio(), fx->samples);
+	DSP_FlushDataCache(wave.data_pcm8, fx->samples);
+	ndspChnWaveBufAdd(index + 1, &wave);
 }
 static void select_startup(StartupCue cue);
 static void audio_start(void) {
@@ -202,6 +238,18 @@ static void audio_start(void) {
 		return;
 	}
 	ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+	attack_pcm = has_move_sound ? static_cast<int8_t *>(linearAlloc(2 * ATTACK_SAMPLE_LIMIT)) : nullptr;
+	if (attack_pcm) {
+		// Signed PCM8 expands by 256. Match the mixer's 176 * 0.8 gain.
+		float levels[12] = { .55f, .55f };
+		for (int ch = 1; ch <= 2; ++ch) {
+			ndspChnReset(ch);
+			ndspChnSetRate(ch, ATTACK_SAMPLE_RATE);
+			ndspChnSetFormat(ch, NDSP_FORMAT_MONO_PCM8);
+			ndspChnSetInterp(ch, NDSP_INTERP_POLYPHASE);
+			ndspChnSetMix(ch, levels);
+		}
+	}
 	ndspChnReset(0);
 	ndspChnSetRate(0, RATE);
 	ndspChnSetFormat(0, NDSP_FORMAT_MONO_PCM16);
@@ -463,7 +511,15 @@ static void audio_finish(void) {
 	close_stream();
 	if (sound_state == 1) {
 		ndspChnWaveBufClear(0);
+		if (attack_pcm) {
+			ndspChnWaveBufClear(1);
+			ndspChnWaveBufClear(2);
+		}
 		ndspExit();
+		if (attack_pcm) {
+			linearFree(attack_pcm);
+			attack_pcm = nullptr;
+		}
 		linearFree(mix_buffer);
 	}
 	if (sound_file) {

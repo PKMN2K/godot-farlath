@@ -248,6 +248,11 @@ static void field_pages(void) {
 	}
 	center(bottom, 160, 219, "Up / Down   A Use   B Back", 1, CYAN, 46);
 }
+// Damage and secondary conditions are resolved together. Do not reveal
+// the end result on either screen while the move is still winding up.
+static bool attack_result_visible() {
+	return !playing_attack() || (fight.strike + 1 >= move_hits && progress() * active_presentation->frames >= active_presentation->impact);
+}
 static void combat_hud(void) {
 	if (phase == REGISTER && attempt.first) {
 		dex_page(enemy.id, true);
@@ -267,7 +272,9 @@ static void combat_hud(void) {
 	int id = subject->id;
 	creature(bottom, id, 160, species[id].art ? 105 : 119, 69, subject->training.shiny);
 	center(bottom, 160, 133, feedback, strlen(feedback) <= 24 ? 2 : 1, WHITE, 49);
-	center(bottom, 160, 160, detail_line, 1, GOLD, 49);
+	if (attack_result_visible()) {
+		center(bottom, 160, 160, detail_line, 1, GOLD, 49);
+	}
 	if (phase == THROW) {
 		int n = bound(((int)(clock_ms - beat_start) - 760) / 440, 0, attempt.shakes);
 		int count = attempt.critical ? 1 : 3;
@@ -286,22 +293,57 @@ static void combat_hud(void) {
 		center(bottom, 160, 221, "A or tap to advance", 1, CYAN, 44);
 	}
 }
+static int arena_hp(int lane, float u) {
+	const Unit *a = unit_at(lane);
+	int from = a->before, to = a->p.hp;
+	float amount = unit((u - .23f) * 1.7f);
+	if (phase == AFTER_MOVE && active_presentation && active_presentation->ruby()) {
+		const MovePresentation &page = *active_presentation;
+		amount = attack_hp_progress(u, page.frames, page.impact);
+		if (!fight.next_effect) {
+			// Self-Destruct and Explosion have separate target blast pages.
+			if (fight.effect_count && (fight.effects[0].sequence == 109 || fight.effects[0].sequence == 767) && (fight.effects[0].recipients & (1 << lane))) {
+				return from;
+			}
+			const AttackHits &hits = fight.hits[lane];
+			if (fight.strike >= hits.count && hits.count) {
+				return to;
+			}
+			if (fight.strike && hits.count) {
+				from = hits.hp[fight.strike - 1];
+			}
+			if (fight.strike + 1 < hits.count) {
+				to = hits.hp[fight.strike];
+			} else if (!hits.count && fight.strike + 1 < move_hits) {
+				to = from;
+			}
+		}
+	}
+	return from + (int)roundf((to - from) * amount);
+}
 static void arena_stats(void) {
 	for (int i = 0; i < LANES; i++) {
 		Unit *a = unit_at(i);
-		Partner *p = &a->p;
+		const Partner *p = &a->p;
+		Partner prior;
+		if (!attack_result_visible() && p->condition != fight.prior_condition[i]) {
+			prior = *p;
+			prior.condition = fight.prior_condition[i];
+			p = &prior;
+		}
 		bool foe = team_of(i);
 		if (!lane_on_stage(i) || (foe && (phase == THROW || phase == REGISTER || caught_rewards())) || (!foe && phase == ARRIVE_FOE)) {
 			continue;
 		}
-		int n = foe ? fight.foes : fight.players, j = i - start_of(foe), width = n == 5 ? 79 : n == 3 ? 132 : 155;
+		int n = foe ? fight.foes : fight.players, j = i - start_of(foe), width = n == 5 ? 79 : n == 3 ? 132
+																									  : 155;
 		int x = n == 3 ? 2 + 132 * j : foe ? (n == 5 ? 3 + j * 79 : n == 2 ? 9 + j * 228
-													: 236)
-					: 9 + 228 * i,
+																		   : 236)
+										   : 9 + 228 * i,
 			y = foe ? 4 : 195;
 		int hp = p->hp, maxhp = ceiling_hp(p);
 		if (phase == AFTER_MOVE || phase == AFTER_ROUND) {
-			hp = bound(a->before + (int)roundf((p->hp - a->before) * unit((progress() - .23f) * 1.7f)), 0, maxhp);
+			hp = bound(arena_hp(i, progress()), 0, maxhp);
 		}
 		bool selected = phase == READY && (menu == AIM ? fight.targets[option] == i : !foe && fight.owner == i);
 		// Five opponents need the compact 77-pixel display.
@@ -398,7 +440,8 @@ static void battle(void) {
 	ui_draw(bottom, UI_BAR, 160, 0, 160, 32, true);
 	snprintf(s, sizeof s, "TURN %02d", turns_done + 1);
 	label(bottom, 10, 4, s, 1, CYAN, 11);
-	center(bottom, 160, 4, arena_active && fight.horde ? "WILD HORDE" : arena_active && fight.foes == 3 ? "TRIPLE BATTLE" : arena_active && fight.foes == 2 ? "DOUBLE BATTLE"
+	center(bottom, 160, 4, arena_active && fight.horde ? "WILD HORDE" : arena_active && fight.foes == 3 ? "TRIPLE BATTLE"
+					: arena_active && fight.foes == 2													? "DOUBLE BATTLE"
 					: trainer_id < 0																	? "WILD ENCOUNTER"
 																										: trainers[trainer_id].name,
 			1, GOLD, 25);

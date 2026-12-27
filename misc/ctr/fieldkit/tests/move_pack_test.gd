@@ -74,6 +74,20 @@ func _check_omega() -> void:
 	assert(Profiles.attach_effects(existing.my_tackle,upgraded.my_tackle))
 	assert(not existing.my_tackle.has("presentation"))
 	assert(Profiles.from_pack(path,upgraded)==upgraded)
+	var surfaces:=row.duplicate()
+	surfaces.surface_modes={"presentation":row.presentation.sha256_text()+"0a"}
+	assert(Profiles.valid(surfaces) and Profiles.attach_effects(row,surfaces))
+	assert(not Profiles.attach_effects(surfaces,row))
+	var compiled:=packet.duplicate()
+	assert(Profiles.apply_surface_modes(surfaces,"presentation",compiled))
+	assert(compiled.decode_u16(131104+18)==0x4d0a and packet.decode_u16(131104+18)==0)
+	for invalid in ["00","07","0e","0a0a","80"]:
+		surfaces.surface_modes.presentation=row.presentation.sha256_text()+invalid
+		assert(not Profiles.apply_surface_modes(surfaces,"presentation",packet))
+	surfaces.surface_modes.presentation="changed".sha256_text()+"0a"
+	assert(not Profiles.apply_surface_modes(surfaces,"presentation",packet))
+	surfaces.surface_modes={"776":"unexpected"}
+	assert(not Profiles.valid(surfaces))
 	var weather:=packet.duplicate()
 	weather.encode_u32(tail+12,311)
 	weather.encode_u32(tail,776)

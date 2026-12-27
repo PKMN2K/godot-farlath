@@ -492,7 +492,7 @@ static const AttackVariant *find_variant(int id, unsigned sequence) {
 alignas(4) static uint8_t attack_buffer[393216];
 static unsigned attack_generation;
 static const MovePresentation *load_attack(int id, bool charge, unsigned sequence = 0) {
-	static const volatile char protocol[] = "MTE-OR-ATTACK/2";
+	static const volatile char protocol[] = "MTE-OR-ATTACK/2 MTE-OR-ATTACK/3";
 	if (protocol[0] != 'M' || unsigned(id) >= unsigned(num_moves)) {
 		return nullptr;
 	}

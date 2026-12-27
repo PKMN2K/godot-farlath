@@ -355,6 +355,15 @@ static bool show_next_effect() {
 			snprintf(feedback, sizeof feedback, "%.32s struck!", moves[effect.move].name);
 			detail_line[0] = 0;
 		}
+		// Follow-ups must not replay the previous page's damage.
+		if (!fight.post) {
+			for (int k = 0; k < LANES; ++k) {
+				if ((effect.sequence != 109 && effect.sequence != 767) || !(effect.recipients & (1 << k))) {
+					unit_at(k)->before = unit_at(k)->p.hp;
+				}
+			}
+		}
+		fight.strike = 0;
 		active_presentation = page;
 		move_hits = 1;
 		shiny_move_user = unit_at(user)->p.training.shiny;
@@ -584,7 +593,31 @@ static void arena_next(void) {
 		return;
 	}
 }
+// A landed multi-strike move reuses its loaded page for each hit. Advance
+// presentation only: no new accuracy roll, PP cost or damage calculation.
+static bool replay_strike() {
+	if (phase != AFTER_MOVE || !active_presentation || !active_presentation->ruby() || fight.next_effect || fight.strike + 1 >= move_hits) {
+		return false;
+	}
+	int targets = 0;
+	for (int k = 0; k < LANES; ++k) {
+		if ((fight.hit & (1 << k)) && fight.hits[k].count > fight.strike + 1) {
+			targets |= 1 << k;
+		}
+	}
+	if (!targets) {
+		return false;
+	}
+	fight.hit = targets;
+	++fight.strike;
+	start_move_sound(active_presentation);
+	beat(AFTER_MOVE, beat_length);
+	return true;
+}
 static void advance_arena(void) {
+	if (replay_strike()) {
+		return;
+	}
 	switch (phase) {
 		case ARRIVE_FOE:
 			feedback_line(fight.players > 1 ? "Go, team!" : "Go, partner!");

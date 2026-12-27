@@ -34,9 +34,18 @@
 static inline bool regular_move(int id, int routine) {
 	return (id >= 0 && (id <= 621 || (id >= 659 && id <= 694) || (id >= 704 && id <= 718) || (id >= 720 && id <= 722))) && ((routine >= 0 && routine <= 411) || routine == 419);
 }
+// Use the same bound for page validation and the two DSP playback buffers.
+static constexpr unsigned ATTACK_SAMPLE_LIMIT = 144000;
+static constexpr unsigned ATTACK_SAMPLE_RATE = 12000;
 struct MoveCue {
 	uint16_t start, end, tile, role, first, count, group, scale;
 	uint32_t rgb;
+	// ORF1 keeps the original resource number in the low 16 bits.
+	unsigned material() const { return (rgb >> 24) == 0x4d ? (rgb >> 16) & 255 : 0; }
+	bool valid_material() const {
+		unsigned mode = material();
+		return !mode || (!count && mode <= 13 && (mode & 7) >= 1 && (mode & 7) <= 5);
+	}
 };
 struct MoveVertex {
 	int8_t x, y, z;
@@ -57,6 +66,63 @@ struct AttackKey {
 	uint32_t rgba;
 };
 static_assert(sizeof(AttackTrack) == 16 && sizeof(AttackView) == 8 && sizeof(AttackKey) == 20, "ORF1 layout");
+// A 30 Hz sample can land between two display refreshes. Interpolate
+// continuous attributes only. The last sample never reads the next run.
+struct AttackSample {
+	unsigned frame;
+	float fraction;
+
+	static AttackSample at(float time, unsigned frames) {
+		if (time <= 0) {
+			return { 0, 0 };
+		}
+		if (time >= frames - 1) {
+			return { frames - 1, 0 };
+		}
+		unsigned index = unsigned(time);
+		return { index, time - index };
+	}
+	float mix(int a, int b) const { return a + fraction * (b - a); }
+	float rotation(int a, int b) const {
+		int delta = b - a;
+		if (delta > 3142 || delta < -3142) {
+			delta %= 6283;
+			if (delta > 3142) {
+				delta -= 6283;
+			} else if (delta < -3142) {
+				delta += 6283;
+			}
+		}
+		return (a + fraction * delta) * .001f;
+	}
+	uint32_t tint(uint32_t a, uint32_t b) const {
+		if (a == b || fraction == 0) {
+			return a;
+		}
+		uint32_t color = 0;
+		for (unsigned bit = 0; bit < 32; bit += 8) {
+			color |= uint32_t(mix((a >> bit) & 255, (b >> bit) & 255) + .5f) << bit;
+		}
+		return color;
+	}
+};
+// The simulation resolves a whole action before presenting it. Preserve
+// the individual HP endpoints, including hits absorbed by a substitute.
+struct AttackHits {
+	int count;
+	int hp[6];
+	void record(int value) {
+		if (count < 6) {
+			hp[count++] = value;
+		}
+	}
+};
+static inline float attack_hp_progress(float progress, unsigned frames, unsigned impact) {
+	float elapsed = progress * frames - impact;
+	float duration = frames - impact < 12 ? float(frames - impact) : 12.f;
+	return elapsed <= 0 ? 0 : elapsed >= duration ? 1
+												  : elapsed / duration;
+}
 // Keep the conditional page directory in sync with move_profiles.gd.
 // A page for one move must never be reachable through another move.
 static inline bool attack_variant(unsigned serial, unsigned sequence) {
@@ -218,7 +284,7 @@ struct MovePresentation {
 		return mesh == data + FIELD_BYTES;
 	}
 	bool valid(unsigned size) const {
-		if (size < 32800 || size > 393216 || magic != 0x3158464d || frames < 2 || frames > 360 || (!count && !ruby()) || count > 512 || vertices > 65535 || indices > 65535 || samples > 144000 || !impact || impact >= frames || (reserved && reserved != FIELD && !ruby())) {
+		if (size < 32800 || size > 393216 || magic != 0x3158464d || frames < 2 || frames > 360 || (!count && !ruby()) || count > 512 || vertices > 65535 || indices > 65535 || samples > ATTACK_SAMPLE_LIMIT || !impact || impact >= frames || (reserved && reserved != FIELD && !ruby())) {
 			return false;
 		}
 		unsigned payload = 32 + atlas_bytes() + count * 20 + vertices * 8 + ((indices * 2 + 3) & ~3u) + ((samples + 3) & ~3u);
@@ -247,7 +313,7 @@ struct MovePresentation {
 			}
 			if (ruby()) {
 				unsigned duration = c.end - c.start;
-				if (duration > remaining) {
+				if (duration > remaining || !c.valid_material()) {
 					return false;
 				}
 				remaining -= duration;

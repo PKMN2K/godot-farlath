@@ -1543,6 +1543,36 @@ static void exercise_ruby_attacks() {
 		}
 	}
 	REQUIRE(count == 660 && !stream_error);
+	// Double Kick spends PP once. Its second presentation must use
+	// the first hit's real endpoint and never rerun the damage routine.
+	fixture(0, 1);
+	cast_move(0, 24, FOES);
+	phase = AFTER_MOVE;
+	Unit *target = unit_at(FOES);
+	int hp = target->p.hp, pp = unit_at(0)->p.pp[0];
+	REQUIRE(move_hits == 2 && fight.hits[FOES].count == 2);
+	beat(AFTER_MOVE, 1000);
+	REQUIRE(!attack_result_visible());
+	REQUIRE(arena_hp(FOES, 0) == target->before);
+	REQUIRE(arena_hp(FOES, 1) == fight.hits[FOES].hp[0]);
+	REQUIRE(replay_strike() && fight.strike == 1);
+	REQUIRE(arena_hp(FOES, 0) == fight.hits[FOES].hp[0] && arena_hp(FOES, 1) == hp);
+	REQUIRE(!replay_strike() && target->p.hp == hp && unit_at(0)->p.pp[0] == pp);
+	REQUIRE(!attack_result_visible());
+	beat_start = clock_ms - beat_length;
+	REQUIRE(attack_result_visible());
+	fixture(0, 1);
+	int prior_abilities = num_abilities;
+	unit_at(0)->p.changed_ability = local_ability("Skill Link");
+	REQUIRE(hit_total(0, moves + serial_index(3), 29) == 5);
+	REQUIRE(hit_total(0, moves + serial_index(24), 44) == 2);
+	num_abilities = prior_abilities;
+	fixture(0, 1);
+	roster.team[1].condition = PARALYZED;
+	roster.team[2].id = 1;
+	REQUIRE(beat_up_members(0) == 2 && beat_up_members(0, 1) == 1);
+	roster.team[2].hp = 0;
+	REQUIRE(beat_up_members(0) == 1);
 	auto showing = [](unsigned sequence) {
 		return active_presentation && active_presentation->ruby() && active_presentation->track()->sequence == sequence;
 	};

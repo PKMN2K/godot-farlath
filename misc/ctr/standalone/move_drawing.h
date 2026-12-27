@@ -89,9 +89,49 @@ static void draw_beam(Point source, Point target, float u, float v, float w, flo
 	}
 }
 
+// A single atlas can switch blend factors many times in one sequence.
+// Submit adjacent runs together without sorting translucent particles.
+static void draw_particle_batch(int begin, unsigned mode) {
+	if (cursor3d == begin) {
+		return;
+	}
+	GPU_BLENDEQUATION equation = GPU_BLEND_ADD;
+	GPU_BLENDFACTOR source = GPU_SRC_ALPHA, target = GPU_ONE_MINUS_SRC_ALPHA;
+	switch (mode & 7) {
+		case 2:
+			target = GPU_ONE;
+			break;
+		case 3:
+			equation = GPU_BLEND_REVERSE_SUBTRACT;
+			target = GPU_ONE;
+			break;
+		case 4:
+			source = GPU_ONE;
+			target = GPU_ZERO;
+			break;
+		case 5:
+			source = GPU_DST_COLOR;
+			target = GPU_ZERO;
+			break;
+	}
+	C3D_AlphaBlend(equation, GPU_BLEND_ADD, source, target, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
+	// This renderer uses reversed depth. Sprites test against the opaque
+	// scene when requested but never mask later translucent layers.
+	C3D_DepthTest(true, mode & 8 ? GPU_GREATER : GPU_ALWAYS, GPU_WRITE_COLOR);
+	sendBatch(begin, &move_texture);
+}
+
+struct AttackAnchor {
+	Point center, surface, muzzle;
+};
 // Positions are relative to the two active attachment points, so the same
 // page can play on either side and on any number of affected lanes.
-static void draw_attack(const MovePresentation &fx, unsigned frame, Point from, Point to, bool first) {
+static void draw_attack(const MovePresentation &fx, AttackSample sample, AttackAnchor source, AttackAnchor target, bool first) {
+	unsigned frame = sample.frame;
+	int begin = cursor3d;
+	unsigned mode = 0;
+	float heading = atan2f(target.center.x - source.center.x, target.center.z - source.center.z);
+	float sn = sinf(heading), cs = cosf(heading);
 	unsigned grid = fx.track()->grid;
 	float side = 1.f / grid;
 	const AttackKey *run = fx.keys();
@@ -103,7 +143,10 @@ static void draw_attack(const MovePresentation &fx, unsigned frame, Point from, 
 			continue;
 		}
 		const AttackKey &key = base[frame - cue.start];
-		if (!(key.rgba >> 24) || !key.sx || !key.sy) {
+		const AttackKey &next = frame + 1 < cue.end ? base[frame - cue.start + 1] : key;
+		uint32_t rgba = sample.tint(key.rgba, next.rgba);
+		float sx = sample.mix(key.sx, next.sx), sy = sample.mix(key.sy, next.sy);
+		if (!(rgba >> 24) || !sx || !sy) {
 			continue;
 		}
 		// Billboards use the rotation word for the current frame of the
@@ -113,34 +156,45 @@ static void draw_attack(const MovePresentation &fx, unsigned frame, Point from, 
 			continue;
 		}
 		float u = (tile % grid) * side + .5f / 256, v = (tile / grid) * side + .5f / 256, w = side - 1.f / 256;
-		uint32_t color = (ink(key.rgba) & 0xffffff) | (key.rgba & 0xff000000);
-		float link = unit(key.link / 4096.f);
+		if (mode != cue.material()) {
+			draw_particle_batch(begin, mode);
+			begin = cursor3d;
+			mode = cue.material();
+		}
+		uint32_t color = (ink(rgba) & 0xffffff) | (rgba & 0xff000000);
+		float link = unit(sample.mix(key.link, next.link) / 4096.f);
+		Point from = (mode & 8) ? source.surface : source.center;
+		// The launch point follows the same part of the rig through a
+		// lunge. Continuous strips and their moving fronts stay together.
+		if (mode && (cue.scale == 2 || cue.scale == 256) && cue.role != 1) {
+			from = source.muzzle;
+		}
+		Point to = (mode & 8) ? target.surface : target.center;
 		Point p = between(from, to, link);
-		float dx = key.x * .001f, dy = key.y * .001f, dz = key.z * .001f;
-		// Keep the authored offset in the attacker's local coordinate system.
-		float heading = atan2f(to.x - from.x, to.z - from.z);
-		float sn = sinf(heading), cs = cosf(heading);
+		// Keep authored offsets in the attacker's local coordinate system.
+		float dx = sample.mix(key.x, next.x) * .001f, dy = sample.mix(key.y, next.y) * .001f, dz = sample.mix(key.z, next.z) * .001f;
 		p = pt(p.x + cs * dx + sn * dz, p.y + dy, p.z - sn * dx + cs * dz);
 		float depth = fmaxf(.1f, view_depth(p.x, p.y, p.z) - .25f);
 		float cap = depth * (cue.count ? .48f : .32f) / fmaxf(.2f, cameraLens);
-		float mult = fminf(1.f / 4096, cap / max2(key.sx, key.sy));
-		float rx = key.sx * mult, ry = key.sy * mult;
+		float mult = fminf(1.f / 4096, cap / fmaxf(sx, sy));
+		float rx = sx * mult, ry = sy * mult;
 		// Attachment 256 is a continuous beam, distinct from the
 		// individual particles that travel along the same path.
 		if (!cue.count && cue.role == 3 && cue.scale == 256) {
-			draw_beam(from, between(from, to, link), u, v, w, rx, color);
+			draw_beam(from, p, u, v, w, rx, color);
 			continue;
 		}
-		float roll = key.roll * .001f;
+		float roll = sample.rotation(key.roll, next.roll);
+		float age = frame - cue.start + sample.fraction;
 		if (cue.count) {
 			if (cursor3d + cue.count > vertexLimit) {
 				continue;
 			}
 			int instances = bound(cue.group & 255, 1, 6);
 			for (int instance = 0; instance < instances && cursor3d + cue.count <= vertexLimit; instance++) {
-				float angle = instance * TAU / instances, radius = instances > 1 ? .5f * unit((frame - cue.start) / float(max2(1, cue.group >> 8))) : 0;
+				float angle = instance * TAU / instances, radius = instances > 1 ? .5f * unit(age / float(max2(1, cue.group >> 8))) : 0;
 				Point center = pt(p.x + radius * cosf(angle), p.y, p.z + radius * sinf(angle));
-				float yaw = key.yaw * .001f + heading + angle, cy = cosf(yaw), sy = sinf(yaw), cr = cosf(roll), sr = sinf(roll);
+				float yaw = sample.rotation(key.yaw, next.yaw) + heading + angle, cy = cosf(yaw), sy = sinf(yaw), cr = cosf(roll), sr = sinf(roll);
 				for (unsigned j = 0; j < cue.count; ++j) {
 					const MoveVertex &q = fx.points()[fx.faces()[cue.first + j]];
 					float x = (q.x * cr - q.y * sr) * rx / 116, y = (q.y * cr + q.x * sr) * ry / 116, z = q.z * rx / 116;
@@ -151,7 +205,6 @@ static void draw_attack(const MovePresentation &fx, unsigned frame, Point from, 
 			continue;
 		}
 		int amount = bound(cue.group & 255, 1, 9), life = max2(1, cue.group >> 8);
-		int age = frame - cue.start;
 		// A beam is a train of the original textured particles along a
 		// sampled path. Sample the whole train in the same animation clock.
 		if (cue.role == 3) {
@@ -159,7 +212,8 @@ static void draw_attack(const MovePresentation &fx, unsigned frame, Point from, 
 		}
 		static const int order[] = { 0, 1, 2, 0, 2, 3 };
 		for (int j = 0; j < amount && cursor3d + 6 <= vertexLimit; ++j) {
-			float t = ((age + (life * j) / amount) % life) / float(life);
+			float t = age / life + j / float(amount);
+			t -= floorf(t);
 			float spin = TAU * (j / float(amount) + .097f * (i % 11) + .12f * t);
 			float drift = j ? (.38f + 1.55f * t) : 0;
 			float scale = j ? .42f : 1.f;
@@ -167,7 +221,7 @@ static void draw_attack(const MovePresentation &fx, unsigned frame, Point from, 
 			if (cue.role == 3) {
 				// Span the moving front back to the source. A depth bias
 				// keeps the emitter visible on long, forward-facing models.
-				at = between(from, to, link * (1.f - j * .14f));
+				at = between(from, p, 1.f - j * .14f);
 				drift *= .15f;
 				scale = .60f - j * .047f;
 			}
@@ -176,16 +230,17 @@ static void draw_attack(const MovePresentation &fx, unsigned frame, Point from, 
 			Point corners[4];
 			for (int n = 0; n < 4; ++n) {
 				float ox = (n == 1 || n == 2 ? rx : -rx) * scale, oy = (n < 2 ? -ry : ry) * scale;
-				corners[n] = move_offset(at, x + ox * ca - oy * sa, y + ox * sa + oy * ca, .32f + j * .006f);
+				corners[n] = move_offset(at, x + ox * ca - oy * sa, y + ox * sa + oy * ca, (mode & 8 ? .025f : .32f) + j * .006f);
 			}
 			for (int n : order) {
 				vertex(corners[n], u + (n == 1 || n == 2 ? w : 0), v + (n < 2 ? 0 : w), color);
 			}
 		}
 	}
+	draw_particle_batch(begin, mode);
 }
 
-static void draw_move(const MovePresentation *fx, float u, Point from, Point to, bool first) {
+static void draw_move(const MovePresentation *fx, float u, AttackAnchor source, AttackAnchor target, bool first) {
 	static unsigned uploaded_generation;
 	if (fx != uploaded_move || (fx->ruby() && uploaded_generation != attack_generation)) {
 		unsigned side = fx->ruby() ? 256 : 128;
@@ -204,8 +259,9 @@ static void draw_move(const MovePresentation *fx, float u, Point from, Point to,
 	int begin = cursor3d;
 	transform(0, 0, 0, 0, 1);
 	if (fx->ruby()) {
-		draw_attack(*fx, bound(int(frame), 0, int(fx->frames) - 1), from, to, first);
+		draw_attack(*fx, AttackSample::at(frame, fx->frames), source, target, first);
 	} else {
+		Point from = source.center, to = target.center;
 		for (unsigned k = 0; k < fx->count; k++) {
 			const MoveCue &c = fx->cues()[k];
 			if (frame < c.start || frame >= c.end || (!first && (c.role == 0 || c.role == 3)) || !visible_move_cue(fx, k, shiny_move_user)) {
@@ -257,10 +313,10 @@ static void draw_move(const MovePresentation *fx, float u, Point from, Point to,
 	}
 	if (cursor3d > begin) {
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
-		// The sampled sprites are composited after the opaque actors.
-		// A beam aimed down the camera axis should still reach the near actor.
-		C3D_DepthTest(true, fx->ruby() ? GPU_ALWAYS : GPU_GREATER, GPU_WRITE_COLOR);
-		sendBatch(begin, &move_texture);
+		if (!fx->ruby()) {
+			C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_COLOR);
+			sendBatch(begin, &move_texture);
+		}
 		C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_ALL);
 	}
 }

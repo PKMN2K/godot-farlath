@@ -365,6 +365,66 @@ static void entrance_view(bool player_side, float u, int id, LandingBounds shape
 	Point eye = pt(d * sinf(yaw) * cosf(pitch), aim.y + d * sinf(pitch), z + sign * d * cosf(yaw) * cosf(pitch));
 	look_at((BattleView){ eye, aim }, focal_length(35.23f), bank, -1, -1);
 }
+// Camera fitting uses the same motion sample and lunge as the stage.
+// Only extend the ordinary view if a posed extremity would be cropped.
+static float attack_phase(float u) {
+	float marker = float(active_presentation->impact) / active_presentation->frames;
+	return u < marker ? .48f * u / marker : .48f + .52f * (u - marker) / (1 - marker);
+}
+static void displace_battler(int lane, float hit, BattlePose pose, float &x, float &y, float &z) {
+	if (lane == fight.actor && hit) {
+		float dash = sinf(TAU * .5f * unit(hit * 1.65f));
+		z += dash * (team_of(lane) ? 1 : -1) * (last_category ? .21f : .93f);
+		if (!pose.attack) {
+			y += .25f * dash;
+		}
+	}
+	if ((fight.hit & (1 << lane)) && hit > .48f && (!active_presentation || (last_category != 2 && fight.actor != lane))) {
+		x += .12f * sinf((hit - .48f) * TAU * 3);
+	}
+}
+static float lane_angle(int lane, float x) {
+	return team_of(lane) ? -x * .28f : 3.14f + x * .28f;
+}
+static void fit_attack(float u) {
+	float distance = camDist;
+	for (int i = 0; i < LANES; ++i) {
+		if ((i != fight.actor && !(fight.hit & (1 << i))) || !lane_on_stage(i) || unit_at(i)->vanished) {
+			continue;
+		}
+		int id = unit_at(i)->p.id, art_id = species[id].art;
+		BattlePose action = lane_motion(i, u);
+		if (!action.slot) {
+			continue;
+		}
+		int start = skin_vertices(art_id, action.slot, action.sample);
+		if (start < 0) {
+			continue;
+		}
+		Point origin = battle_lane(i);
+		float angle = lane_angle(i, origin.x);
+		origin.y = .04f;
+		displace_battler(i, attack_phase(u), action, origin.x, origin.y, origin.z);
+		float size = body_scale(id) * formation_scale();
+		float c = cosf(angle) * size, s = sinf(angle) * size;
+		// Bound the projection cost independently of triangle count.
+		int n = meshes[art_id].n, stride = (n + 511) / 512;
+		for (int j = 0; j < n; j += stride) {
+			const Point &p = stream[start + j].p;
+			float x = origin.x - camX + c * p.x + s * p.z;
+			float y = origin.y - camY + size * p.y;
+			float z = origin.z - camZ + c * p.z - s * p.x;
+			float front = camSin * x + camRight * z;
+			float side = camRight * x - camSin * z;
+			float up = camCos * y - camElev * front;
+			float extent = cameraLens * fmaxf(.6f * fabsf(side), fabsf(up)) / .93f;
+			distance = fmaxf(distance, camCos * front + camElev * y + extent);
+		}
+	}
+	if (distance > camDist) {
+		pose(camX, camY, camZ, atan2f(camSin, camRight), atan2f(camElev, camCos), distance, cameraLens);
+	}
+}
 static void battle_view(bool group, float u, float zoom) {
 	if (arrival_samples) {
 		// Custom trainer clips are staged separately from creature commands.
@@ -391,7 +451,13 @@ static void battle_view(bool group, float u, float zoom) {
 	BattleView v = command_view(active_size(0), active_size(1), n);
 	if (phase == AFTER_MOVE && active_presentation && active_presentation->ruby() && unsigned(fight.actor) < LANES) {
 		const MovePresentation &fx = *active_presentation;
-		const AttackView &key = fx.camera()[bound(int(u * fx.frames), 0, int(fx.frames) - 1)];
+		AttackSample sample = AttackSample::at(u * fx.frames, fx.frames);
+		const AttackView &key = fx.camera()[sample.frame];
+		const AttackView &next = sample.frame + 1 < fx.frames ? fx.camera()[sample.frame + 1] : key;
+		// Authored cuts switch focal subjects on the exact frame boundary.
+		if (next.focus != key.focus) {
+			sample.fraction = 0;
+		}
 		if (key.focus) {
 			Point target = battle_lane(fight.actor);
 			if (key.focus == 2) {
@@ -403,10 +469,10 @@ static void battle_view(bool group, float u, float zoom) {
 				}
 			}
 			target.y = v.aim.y;
-			v.aim = between(v.aim, target, bound(key.strength, 0, 1230) / 4096.f);
+			v.aim = between(v.aim, target, sample.mix(bound(key.strength, 0, 1230), bound(next.strength, 0, 1230)) / 4096.f);
 		}
-		v.aim.x += bound(key.x, -512, 512) / 4096.f;
-		v.aim.y += bound(key.y, -512, 512) / 4096.f;
+		v.aim.x += sample.mix(bound(key.x, -512, 512), bound(next.x, -512, 512)) / 4096.f;
+		v.aim.y += sample.mix(bound(key.y, -512, 512), bound(next.y, -512, 512)) / 4096.f;
 	}
 	if (zoom > 0) {
 		// Project throws, escapes and registration share the same target.
@@ -415,5 +481,8 @@ static void battle_view(bool group, float u, float zoom) {
 	}
 	bool fit = phase != THROW && phase != BREAK_OUT && phase != REGISTER && !caught_rewards();
 	look_at(v, 3.73205081f, 0, fit && n == 1 ? near_id : -1, fit && n == 1 ? far_id : -1, fit && n > 1);
+	if (group && playing_attack() && move_hits) {
+		fit_attack(u);
+	}
 }
 #endif // BATTLE_CAMERA_H

@@ -94,6 +94,8 @@ typedef struct {
 	// A future strike and a binding tick can both be due in every lane.
 	Effect effects[2 * LANES];
 	int effect_count, next_effect;
+	int strike, prior_condition[LANES];
+	AttackHits hits[LANES];
 	TeamSide side[2];
 	Choice order[LANES], plan[FOES];
 	int players, foes, next, owner, actor, hit, mega_slot, mega_form, mega_enemy, total, current, dead, replace, swap, selected_move, targets[6], count;
@@ -471,10 +473,13 @@ static void transform_mega(int i) {
 }
 static void arena_snapshot(void) {
 	hp_snapshot();
+	fight.strike = 0;
+	memset(fight.hits, 0, sizeof fight.hits);
 	fight.hit = 0;
 	fight.actor = -1;
 	for (int k = 0; k < LANES; k++) {
 		fight.u[k].before = fight.u[k].p.hp;
+		fight.prior_condition[k] = fight.u[k].p.condition;
 	}
 }
 static void start_arena(int idx, int level, const WildPlan *plan) {

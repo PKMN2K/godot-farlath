@@ -33,6 +33,7 @@ const Profiles=preload("move_profiles.gd")
 var multi:=false
 var presentations:=false
 var ruby_attacks:=false
+var attack_materials:=false
 var item_keys:=[]
 const KINDS := ["talk","heal","pickup","warp","trainer","shop","storage"]
 const Zones = preload("zone_data.gd")
@@ -614,6 +615,7 @@ func _moves(moves: Dictionary) -> bool:
 		if extended: _word(int(move.get("contact",false)))
 		if multi: Profiles.write(move,_word)
 		if presentations:
+			attack_materials=attack_materials or move.has("surface_modes")
 			var primary_ruby:=false
 			var variants: Dictionary=move.get("variants",{})
 			if not variants.is_empty() and not large: return _fail("Use a paged standalone build for conditional moves.")
@@ -623,7 +625,7 @@ func _moves(moves: Dictionary) -> bool:
 					continue
 				var bytes:=Marshalls.base64_to_raw(move[key]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
 				var serial:=int(move.get("serial",0))
-				if not Profiles.valid_presentation(bytes,serial,key=="alternate"):
+				if not Profiles.valid_presentation(bytes,serial,key=="alternate") or not Profiles.apply_surface_modes(move,key,bytes):
 					return _fail("Invalid animation for "+move.name+".")
 				var ruby:=bytes.decode_u32(28)==Profiles.RUBY
 				if key=="presentation":
@@ -647,7 +649,7 @@ func _moves(moves: Dictionary) -> bool:
 				_word(choices.size()|(0x100 if move.get("alternate_camera",false) else 0))
 				for sequence in choices:
 					var page:=Marshalls.base64_to_raw(variants[sequence]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
-					if not Profiles.valid_presentation(page,int(move.serial),false,int(sequence)):
+					if not Profiles.valid_presentation(page,int(move.serial),false,int(sequence)) or not Profiles.apply_surface_modes(move,sequence,page):
 						return _fail("Invalid animation variant for "+move.name+".")
 					_word(int(sequence))
 					_word(page.size())
@@ -782,6 +784,7 @@ func _compile_world(stream: Large) -> bool:
 	large = stream
 	battle_profiles.clear()
 	ruby_attacks=false
+	attack_materials=false
 	summary_models = false
 	usage = {"resident":{},"maps":[],"pages":0,"actors":0,"title":0,"scenery":0,"partners":0,"motion":0,"pcm":0,"ima":0}
 	position = 0
@@ -1103,6 +1106,8 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 	var runtime := FileAccess.get_file_as_bytes(elf).hex_encode() if startup_audio or ruby_attacks or summary_models or wide_icons or not battle_profiles.is_empty() else ""
 	if startup_audio and not runtime.contains("MTE-STARTUP-AUDIO/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching standalone runtime with opening music support and rebuild.")
+	if attack_materials and not runtime.contains("MTE-OR-ATTACK/3".to_ascii_buffer().hex_encode()):
+		return _fail("Install the version 3 attack runtime for particle materials and rebuild.")
 	if ruby_attacks and not runtime.contains("MTE-OR-ATTACK/2".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching MTE-OR attack runtime in the CTR tools directory.")
 	if not battle_profiles.is_empty() and not runtime.contains("MTE-OR-BATTLE/1".to_ascii_buffer().hex_encode()):

@@ -113,9 +113,10 @@ static BattlePose partner_motion(const Partner *p, int lane, bool enter, bool fa
 	} else if ((actor || target) && move_hits > 0) {
 		// Use the same timeline as the strike effects. Retain the final
 		// endpoint instead of starting another hit at the end of the beat.
-		float steps = unit(u * strike_rate) * move_hits;
-		int strike = min2((int)steps, move_hits - 1);
-		float fraction = steps - strike;
+		bool sampled = phase == AFTER_MOVE && active_presentation && active_presentation->ruby();
+		float steps = unit(u * strike_rate) * (sampled ? 1 : move_hits);
+		int strike = sampled ? fight.strike : min2((int)steps, move_hits - 1);
+		float fraction = sampled ? steps : steps - strike;
 		if (target && fraction >= .44f && clips[PET_HIT].samples) {
 			slot = PET_HIT;
 			at = unit((fraction - .44f) / .56f);

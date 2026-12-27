@@ -33,6 +33,11 @@ def build(patch, tools):
         " \t\tw->nsamples = count;\n \t\tint16_t *dst = mix_buffer + next_wave * BLOCK;\n"
         " \t\tfor (unsigned j = 0; j < count; j++) {",
     ).replace("DSP_FlushDataCache(dst, BLOCK * 2);", "DSP_FlushDataCache(dst, count * 2);")
+    # Attack samples bypass the music queue on their own DSP channels.
+    # Reuse the same notebook setting when submitting those samples.
+    text = text.replace(' #include "sound.h"', '+#define MTE_NOTEBOOK_MUTE page_options[5]\n #include "sound.h"')
+    if text.count("+#define MTE_NOTEBOOK_MUTE") != 1:
+        raise ValueError("Missing notebook audio option.")
     tools = tools.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="mte-book-") as tmp:
         work = Path(tmp) / "misc/ctr"

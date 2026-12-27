@@ -90,7 +90,8 @@ existing move with the same serial keeps its project ID, stats and learnsets.
 Conflicting presentations or ambiguous serials stop the import before a write.
 The regular move expansion can be installed alongside the original profiles.
 
-Both CIA modes require a matching `MTE-OR-ATTACK/2` runtime. Update
+Both CIA modes require an `MTE-OR-ATTACK/3` runtime for the material update.
+Reimport the pack to attach material settings to existing pages. Update
 `mte.elf` and the notebook program together, then rebuild each CIA.
 ORF1 extends MFX1 with an RGBA4 atlas, cue tracks and camera samples.
 Bit 30 of the size word selects the asset stream. Bit 29 on the primary
@@ -99,6 +100,27 @@ word gives the entry count (1 to 4), with bit 8 reserved for the optional
 alternate camera. Each entry stores the sequence number and page length.
 The stream follows the same order. Inline effects, older streamed projects
 and the Psychic Terrain appendix keep their original layout.
+
+The optional `surface_modes` table uses the primary or alternate field name
+or a decimal variant ID. Each entry contains the SHA-256 of that page's
+base64 text, followed by one hex byte per cue. A mesh has code zero.
+Particle codes 1 through 5 select alpha, additive, reverse subtraction,
+replacement and multiplication. Bit 3 enables the opaque scene depth test.
+The compiler puts 0x4d and the mode byte above the original resource ID.
+No page grows. The source packet stays unchanged. Older packets keep
+their original alpha blending when no table is present.
+
+At display rates above 30 Hz, positions, size, tint, rotation and continuous
+camera motion interpolate between source samples. Sheet frames and camera
+cuts remain discrete. Multi-hit attacks reuse the loaded page per landed hit
+and display the HP recorded by the battle engine at each impact. Playback
+never calls the damage routine or spends additional PP.
+
+Attack audio uses the player's own DSP firmware at `/3ds/dspfirm.cdc`.
+Two DSP voices can overlap when a sound outlasts a page. These voices
+require 288,000 bytes of linear memory in a game with move audio. When
+that allocation fails, attacks use the queued software mixer. The private
+notebook build applies the same mute setting to both playback paths.
 
 The editor validates each `variants` key against its move number and page
 footer. Known earlier pages can be upgraded without overwriting edits to
