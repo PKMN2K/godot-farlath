@@ -2182,8 +2182,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 		}
 	}
 	int eject = -1, card = -1;
-	if (rule == 307 && (fight.horde || (fight.foes == 3 && pos == start_of(team_of(pos)) + 1) ||
-			!alive(start_of(team_of(pos)) + end_of(team_of(pos)) - 1 - pos) || fight.foes == 1)) {
+	if (rule == 307 && (fight.horde || (fight.foes == 3 && pos == start_of(team_of(pos)) + 1) || !alive(start_of(team_of(pos)) + end_of(team_of(pos)) - 1 - pos) || fight.foes == 1)) {
 		announce("The move failed.");
 		return;
 	}
