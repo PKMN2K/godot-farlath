@@ -192,7 +192,9 @@ func append_moves(rows: Dictionary) -> String:
 	var all:=Context.read_table("moves")
 	var types:=Records.Battle.current_types()
 	for key in rows:
-		if all.has(key) and not preload("move_profiles.gd").field_upgrade(key,all[key],rows[key]): continue
+		if all.has(key):
+			var profiles=preload("move_profiles.gd")
+			if not profiles.field_upgrade(key,all[key],rows[key]) and not profiles.attach_effects(all[key],rows[key]): continue
 		var issue:=Records.validate("moves",rows[key],types)
 		if issue: return key+" • "+issue
 		all[key]=rows[key]

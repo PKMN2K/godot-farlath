@@ -32,6 +32,7 @@ var field_actions := preload("field_actions.gd").new()
 const Profiles=preload("move_profiles.gd")
 var multi:=false
 var presentations:=false
+var ruby_attacks:=false
 var item_keys:=[]
 const KINDS := ["talk","heal","pickup","warp","trainer","shop","storage"]
 const Zones = preload("zone_data.gd")
@@ -613,15 +614,28 @@ func _moves(moves: Dictionary) -> bool:
 		if extended: _word(int(move.get("contact",false)))
 		if multi: Profiles.write(move,_word)
 		if presentations:
+			var primary_ruby:=false
 			for key in ["presentation","alternate"]:
 				if not move.has(key):
 					_word(0)
 					continue
 				var bytes:=Marshalls.base64_to_raw(move[key]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
-				if not Profiles.valid_presentation(bytes):
+				var serial:=int(move.get("serial",0))
+				if not Profiles.valid_presentation(bytes,serial,key=="alternate"):
 					return _fail("Invalid animation for "+move.name+".")
-				_word(bytes.size())
-				buffer.put_data(bytes)
+				var ruby:=bytes.decode_u32(28)==Profiles.RUBY
+				if key=="presentation": primary_ruby=ruby
+				elif ruby!=primary_ruby: return _fail("Mismatched alternate effect for "+move.name+".")
+				if key=="presentation" and ruby and Profiles.RELEASE.has(serial)!=move.has("alternate"):
+					return _fail("Incomplete two-turn effect for "+move.name+".")
+				ruby_attacks=ruby_attacks or ruby
+				if ruby and large:
+					# Standard and Large CIAs both use the external asset stream.
+					_word(0x40000000|bytes.size())
+					if not large.append(bytes): return _fail(large.error)
+				else:
+					_word(bytes.size())
+					buffer.put_data(bytes)
 	return true
 
 func _traits() -> void:
@@ -751,6 +765,7 @@ func compile_world() -> bool:
 func _compile_world(stream: Large) -> bool:
 	large = stream
 	battle_profiles.clear()
+	ruby_attacks=false
 	summary_models = false
 	usage = {"resident":{},"maps":[],"pages":0,"actors":0,"title":0,"scenery":0,"partners":0,"motion":0,"pcm":0,"ima":0}
 	position = 0
@@ -1055,7 +1070,7 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 	# Older embedded notebooks predate live 3D summaries. Plain projects
 	# use the standard program and keep the same species data.
 	var installed_book := tools_dir.path_join("mte-notebook-icons.elf")
-	if notebook_icons or ((summary_models or not battle_profiles.is_empty()) and not field_program.is_empty()) or (presentations and not field_program.is_empty() and FileAccess.file_exists(installed_book)):
+	if notebook_icons or ((ruby_attacks or summary_models or not battle_profiles.is_empty()) and not field_program.is_empty()) or (presentations and not field_program.is_empty() and FileAccess.file_exists(installed_book)):
 		# The old embedded notebook program predates KMI1. Load the matching
 		# runtime from the installed SDK only, never from a project path.
 		elf = installed_book
@@ -1068,7 +1083,9 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 		if not preload("ui_art.gd").approved_program(field_program) or not store._write(elf,field_program):
 			return _fail("Cannot verify and stage the project field runtime.")
 		if report.is_valid(): report.call("Using approved project field runtime")
-	var runtime := FileAccess.get_file_as_bytes(elf).hex_encode() if summary_models or wide_icons or not battle_profiles.is_empty() else ""
+	var runtime := FileAccess.get_file_as_bytes(elf).hex_encode() if ruby_attacks or summary_models or wide_icons or not battle_profiles.is_empty() else ""
+	if ruby_attacks and not runtime.contains("MTE-OR-ATTACK/1".to_ascii_buffer().hex_encode()):
+		return _fail("Install the matching MTE-OR attack runtime in the CTR tools directory.")
 	if not battle_profiles.is_empty() and not runtime.contains("MTE-OR-BATTLE/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching MTE-OR battle-scale runtime in the CTR tools directory.")
 	if summary_models and not runtime.contains("MTE-SUMMARY-3D/1".to_ascii_buffer().hex_encode()):

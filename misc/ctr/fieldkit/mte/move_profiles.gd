@@ -73,21 +73,41 @@ static func advanced(maps: Dictionary,species: Dictionary,trainers: Dictionary,m
 static func regular(serial: int, routine: int) -> bool:
 	return (serial <= 621 or (serial >= 659 and serial <= 694) or (serial >= 704 and serial <= 718) or (serial >= 720 and serial <= 722)) and (routine <= 411 or routine == 419)
 
-static func valid_presentation(b: PackedByteArray) -> bool:
+# ORF1 extends MFX1 with a 256-square atlas, a camera track and sampled
+# transforms. Primary pages use the release sequence of a two-turn move.
+const RUBY := 0x3146524f
+const RELEASE := {13:760,19:761,76:762,91:763,130:765,143:766,291:772,340:777,467:780,507:781,553:786,554:787,566:790,601:791}
+
+static func valid_presentation(b: PackedByteArray, serial: int = -1, alternate: bool = false) -> bool:
 	if b.size()<32800 or b.size()>393216 or b.decode_u32(0)!=0x3158464d: return false
 	var frames:=b.decode_u32(4)
 	var count:=b.decode_u32(8)
 	var verts:=b.decode_u32(12)
 	var indices:=b.decode_u32(16)
 	var samples:=b.decode_u32(20)
-	if frames<2 or frames>360 or count<1 or count>512 or verts>65535 or indices>65535 or samples>144000: return false
+	if frames<2 or frames>360 or count>512 or verts>65535 or indices>65535 or samples>144000: return false
 	if b.decode_u32(24)<1 or b.decode_u32(24)>=frames: return false
-	var at:=32800
+	var ruby:=b.decode_u32(28)==RUBY
+	if not ruby and not count: return false
+	var at:=131104 if ruby else 32800
+	var tiles:=16
+	var keys:=0
 	var faces:=at+count*20+verts*8
 	var stop:=faces+((indices*2+3)&~3)+((samples+3)&~3)
 	match b.decode_u32(28):
 		0:
 			if stop!=b.size(): return false
+		RUBY:
+			if stop+16+8*frames>b.size(): return false
+			var sequence:=b.decode_u32(stop)
+			var grid:=b.decode_u32(stop+4)
+			keys=b.decode_u32(stop+8)
+			var move:=b.decode_u32(stop+12)
+			if move<1 or move>621 or (serial!=-1 and serial!=move): return false
+			if alternate and not RELEASE.has(move): return false
+			if sequence!=(119+move if alternate else RELEASE.get(move,119+move)): return false
+			if grid not in [4,8,16] or stop+16+8*frames+20*keys!=b.size(): return false
+			tiles=grid*grid
 		0x31465450:
 			if stop+84844!=b.size(): return false
 			var digest:=HashingContext.new()
@@ -99,12 +119,23 @@ static func valid_presentation(b: PackedByteArray) -> bool:
 	for k in count:
 		var length:=b.decode_u16(at+10)
 		if b.decode_u16(at)>=b.decode_u16(at+2) or b.decode_u16(at+2)>frames: return false
-		if b.decode_u16(at+4)>15 or b.decode_u16(at+6)>3 or b.decode_u16(at+14)>400: return false
+		if b.decode_u16(at+4)>=tiles or b.decode_u16(at+6)>3 or b.decode_u16(at+14)>400: return false
 		if length%3 or b.decode_u16(at+8)+length>indices: return false
+		if ruby: keys-=b.decode_u16(at+2)-b.decode_u16(at)
 		at+=20
+	if keys!=0: return false
 	for k in indices:
 		if b.decode_u16(faces+k*2)>=verts: return false
 	return true
+
+# Existing gameplay data always wins, including user-defined IDs and stats.
+static func attach_effects(old: Dictionary, row: Dictionary) -> bool:
+	if old.has("presentation") or old.has("alternate") or not row.has("presentation"): return false
+	var copy:=row.duplicate()
+	copy.erase("presentation")
+	copy.erase("alternate")
+	var serial:=int(old.get("serial",0))
+	return copy==old and serial>=1 and serial<=621
 
 # Only replace the original, unmodified presentation on an otherwise identical record.
 static func field_upgrade(key: String, old: Dictionary, row: Dictionary) -> bool:
@@ -197,18 +228,33 @@ static func from_pack(path: String,existing: Dictionary) -> Dictionary:
 	var rows=JSON.parse_string(input.get_as_text())
 	if not rows is Dictionary or rows.is_empty() or rows.size()>1024: return {"error":"Invalid move pack."}
 	var serials:={}
+	var result:={}
 	for key in existing:
 		var n:=int(existing[key].get("serial",0))
-		if n: serials[n]=key
+		if n: serials[n]=null if serials.has(n) else key
 	for key in rows:
 		var row=rows[key]
 		if not row is Dictionary or not valid(row) or not row.has("presentation"): return {"error":"Invalid move profile in pack."}
 		var n:=int(row.get("serial",0))
 		if n<1 or key!="move_%03d"%n: return {"error":"Invalid move ID in pack."}
-		if serials.has(n) and serials[n]!=key: return {"error":"Move %d already uses another project ID."%n}
-		if existing.has(key) and existing[key]!=row and not field_upgrade(key,existing[key],row): return {"error":"Conflicting move entry %s."%key}
+		var ruby:=false
 		for part in ["presentation","alternate"]:
 			if not row.has(part): continue
 			var bytes:=Marshalls.base64_to_raw(row[part]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
-			if not valid_presentation(bytes): return {"error":"Invalid animation in %s."%key}
-	return rows
+			if not valid_presentation(bytes,n,part=="alternate"): return {"error":"Invalid animation in %s."%key}
+			if part=="presentation": ruby=bytes.decode_u32(28)==RUBY
+			elif ruby!=(bytes.decode_u32(28)==RUBY): return {"error":"Mismatched alternate in %s."%key}
+		if ruby and RELEASE.has(n)!=row.has("alternate"): return {"error":"Incomplete two-turn animation in %s."%key}
+		var dest=serials.get(n,key)
+		if dest==null or (dest!=key and not ruby): return {"error":"Move %d has conflicting project IDs."%n}
+		if existing.has(dest) and existing[dest]!=row:
+			if ruby and int(existing[dest].get("serial",0))==n:
+				var merged: Dictionary=existing[dest].duplicate()
+				for part in ["presentation","alternate"]:
+					if merged.has(part) and merged[part]!=row.get(part): return {"error":"Custom animation in %s. Resolve the conflict before importing."%dest}
+					if row.has(part): merged[part]=row[part]
+				row=merged
+			elif not field_upgrade(key,existing[dest],row): return {"error":"Conflicting move entry %s."%dest}
+		if result.has(dest): return {"error":"Duplicate move binding %s."%dest}
+		result[dest]=row
+	return result

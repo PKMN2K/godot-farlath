@@ -81,6 +81,34 @@ Roar and Whirlwind distinguish a wild single encounter from a trainer battle, wi
 
 Check both CIA sizes with a third party member. Use Spotlight on the other ally before the opposing Roar and check which member is forced out. Give the reserve a matching terrain Seed. Repeat with no living reserve and with Suction Cups. On a separate team, test U-turn into Red Card, then into Eject Button. The outgoing battler's item and stat changes must stay separate from the replacement's.
 
+### Omega Ruby attack presentations
+
+Use **Moves → Import moves…** in a standalone project and select the extracted
+`MTE/moves.json` from the private Omega Ruby attack pack. The image importer
+by itself reads battle properties. The move pack also provides effects. An
+existing move with the same serial keeps its project ID, stats and learnsets.
+Conflicting presentations or ambiguous serials stop the import before a write.
+The regular move expansion can be installed alongside the original profiles.
+
+Both CIA modes require a matching `MTE-OR-ATTACK/1` runtime. Update
+`mte.elf` and the notebook program together. Rebuild the CIA after an import.
+ORF1 extends MFX1 with an RGBA4 atlas, cue tracks and camera samples. Bit 30
+of the size word selects the asset stream. The stream directory follows move
+order, with release before charge. The native player verifies the page length,
+serial and sequence before use and retains one page through the action. Older
+inline effects and the Psychic Terrain appendix keep their original layout.
+
+For private gameplay checks, import the 621 profiles, then import again after
+renaming a move. Check Standard and Large with a beam, a model-based move,
+a spread attack and a charge turn followed by release. Check that selecting
+an action cannot dismiss its animation, that a protected target is skipped
+and that the previous texture does not persist on the next turn.
+
+The renderer uses source timing and sampled tracks. It does not execute the
+retail script interpreter. Some material effects, emitter distributions,
+sound programs and conditional camera or move variants differ. The pack
+includes an index of original resources and the converted pages.
+
 ### Regular move interactions in Azahar
 
 Use the 621 original profiles and the 54 regular additions from the protected move pack. The battle engine uses the English ability and held-item names below. The project can choose its own internal keys. Create the item with the Hold effect and leave the generic hold parameter unset. Assign abilities to species and items to trainers or inventory as needed. Loading the move book leaves those assignments unchanged.

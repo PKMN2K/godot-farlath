@@ -33,6 +33,40 @@
 #include "battle_camera.h"
 #include "move_drawing.h"
 
+// A flying or lunging partner can be well above its rest box. Read
+// the already skinned range without advancing the clip or allocating a
+// second copy. A static mesh retains its authored contact point.
+static Point attack_contact(int id, BattlePose pose, float size, float x, float y, float z, float angle) {
+	Point contact = contact_point(id, size, x, y, z, angle);
+	if (!active_presentation->ruby() || !pose.slot) {
+		return contact;
+	}
+	int art_id = species[id].art;
+	const Mesh &mesh = meshes[art_id];
+	if (!mesh.n) {
+		return contact;
+	}
+	for (int i = 0; i < skin_count; ++i) {
+		const SkinRange &range = frame_skins[i];
+		if (range.clip != motions[art_id].slot + pose.slot || range.sample != pose.sample) {
+			continue;
+		}
+		Point center = {};
+		// Bound the per-frame cost independently of the model's face count.
+		int stride = (mesh.n + 255) / 256, count = 0;
+		for (int j = 0; j < mesh.n; j += stride) {
+			const Point &p = stream[range.start + j].p;
+			center.x += p.x;
+			center.y += p.y;
+			center.z += p.z;
+			++count;
+		}
+		float c = size * cosf(angle) / count, s = size * sinf(angle) / count;
+		return pt(x + center.x * c + center.z * s, y + center.y * size / count, z + center.z * c - center.x * s);
+	}
+	return contact;
+}
+
 // Stagger wild groups so all five targets stay visible behind the player.
 static void arena_scene(int start, float t, bool field, uint32_t ground) {
 	float angle[LANES], x[LANES], y[LANES] = { 0 }, z[LANES], scale[LANES] = { 0 }, u = progress();
@@ -120,15 +154,17 @@ static void arena_scene(int start, float t, bool field, uint32_t ground) {
 		}
 	}
 	draw_impacts();
-	if (phase == AFTER_MOVE && active_presentation && fight.actor >= 0 && fight.actor < LANES && fight.hit) {
+	if (phase == AFTER_MOVE && active_presentation && fight.actor >= 0 && fight.actor < LANES && (fight.hit || active_presentation->ruby())) {
 		int i = fight.actor;
-		Point source = contact_point(unit_at(i)->p.id, scale[i], x[i], y[i], z[i], angle[i]);
+		Point source = attack_contact(unit_at(i)->p.id, poses[i], scale[i], x[i], y[i], z[i], angle[i]);
+		// Field effects may succeed without hitting a particular lane.
+		unsigned recipients = fight.hit ? fight.hit : 1u << i;
 		bool first = true;
 		for (int j = 0; j < LANES; j++) {
-			if (!(fight.hit & (1 << j))) {
+			if (!(recipients & (1 << j))) {
 				continue;
 			}
-			Point target = contact_point(unit_at(j)->p.id, scale[j], x[j], y[j], z[j], angle[j]);
+			Point target = attack_contact(unit_at(j)->p.id, poses[j], scale[j], x[j], y[j], z[j], angle[j]);
 			draw_move(active_presentation, u, source, target, first);
 			first = false;
 		}

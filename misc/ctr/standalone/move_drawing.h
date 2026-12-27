@@ -43,7 +43,7 @@ static Point move_offset(Point p, float dx, float dy, float dz) {
 	return pt(p.x + camRight * dx - camSin * camElev * dy + camSin * camCos * dz, p.y + camCos * dy + camElev * dz, p.z - camSin * dx - camRight * camElev * dy + camRight * camCos * dz);
 }
 static void prepare_move_atlas(uint16_t *dest, const MovePresentation *fx) {
-	memcpy(dest, fx->atlas(), 32768);
+	memcpy(dest, fx->atlas(), fx->atlas_bytes());
 	if (fx != mind_blown_heads) {
 		return;
 	}
@@ -64,11 +64,107 @@ static bool visible_move_cue(const MovePresentation *fx, unsigned index, bool sh
 	// Shared explosion particles follow the two four-mesh heads.
 	return fx != mind_blown_heads || index >= 8 || (index >= 4) == shiny;
 }
+// Positions are relative to the two active attachment points, so the same
+// page can play on either side and on any number of affected lanes.
+static void draw_attack(const MovePresentation &fx, unsigned frame, Point from, Point to, bool first) {
+	unsigned grid = fx.track()->grid;
+	float side = 1.f / grid;
+	const AttackKey *run = fx.keys();
+	for (unsigned i = 0; i < fx.count; ++i) {
+		const MoveCue &cue = fx.cues()[i];
+		const AttackKey *base = run;
+		run += cue.end - cue.start;
+		if (frame < cue.start || frame >= cue.end || (!first && cue.role == 0)) {
+			continue;
+		}
+		const AttackKey &key = base[frame - cue.start];
+		if (!(key.rgba >> 24) || !key.sx || !key.sy) {
+			continue;
+		}
+		// Billboards use the rotation word for the current frame of the
+		// texture sheet. Models use it for their rotation about the Y axis.
+		unsigned tile = cue.count ? cue.tile : key.yaw;
+		if (tile >= grid * grid) {
+			continue;
+		}
+		float u = (tile % grid) * side + .5f / 256, v = (tile / grid) * side + .5f / 256, w = side - 1.f / 256;
+		uint32_t color = (ink(key.rgba) & 0xffffff) | (key.rgba & 0xff000000);
+		float link = unit(key.link / 4096.f);
+		Point p = between(from, to, link);
+		float dx = key.x * .001f, dy = key.y * .001f, dz = key.z * .001f;
+		// Keep the authored offset in the attacker's local coordinate system.
+		float heading = atan2f(to.x - from.x, to.z - from.z);
+		float sn = sinf(heading), cs = cosf(heading);
+		p = pt(p.x + cs * dx + sn * dz, p.y + dy, p.z - sn * dx + cs * dz);
+		float depth = fmaxf(.1f, view_depth(p.x, p.y, p.z) - .25f);
+		float cap = depth * (cue.count ? .48f : .32f) / fmaxf(.2f, cameraLens);
+		float mult = fminf(1.f / 4096, cap / max2(key.sx, key.sy));
+		float rx = key.sx * mult, ry = key.sy * mult;
+		float roll = key.roll * .001f;
+		if (cue.count) {
+			if (cursor3d + cue.count > vertexLimit) {
+				continue;
+			}
+			int instances = bound(cue.group & 255, 1, 6);
+			for (int instance = 0; instance < instances && cursor3d + cue.count <= vertexLimit; instance++) {
+				float angle = instance * TAU / instances, radius = instances > 1 ? .5f * unit((frame - cue.start) / float(max2(1, cue.group >> 8))) : 0;
+				Point center = pt(p.x + radius * cosf(angle), p.y, p.z + radius * sinf(angle));
+				float yaw = key.yaw * .001f + heading + angle, cy = cosf(yaw), sy = sinf(yaw), cr = cosf(roll), sr = sinf(roll);
+				for (unsigned j = 0; j < cue.count; ++j) {
+					const MoveVertex &q = fx.points()[fx.faces()[cue.first + j]];
+					float x = (q.x * cr - q.y * sr) * rx / 116, y = (q.y * cr + q.x * sr) * ry / 116, z = q.z * rx / 116;
+					Point pos = pt(center.x + x * cy + z * sy, center.y + y, center.z + z * cy - x * sy);
+					vertex(move_offset(pos, 0, 0, .12f), u + w * q.u / 255, v + w * q.v / 255, color);
+				}
+			}
+			continue;
+		}
+		int amount = bound(cue.group & 255, 1, 9), life = max2(1, cue.group >> 8);
+		int age = frame - cue.start;
+		// A beam is a train of the original textured particles along a
+		// sampled path. Sample the whole train in the same animation clock.
+		if (cue.role == 3) {
+			amount = 7;
+		}
+		static const int order[] = { 0, 1, 2, 0, 2, 3 };
+		for (int j = 0; j < amount && cursor3d + 6 <= vertexLimit; ++j) {
+			float t = ((age + (life * j) / amount) % life) / float(life);
+			float spin = TAU * (j / float(amount) + .097f * (i % 11) + .12f * t);
+			float drift = j ? (.38f + 1.55f * t) : 0;
+			float scale = j ? .42f : 1.f;
+			Point at = p;
+			if (cue.role == 3) {
+				// Span the moving front back to the source. A depth bias
+				// keeps the emitter visible on long, forward-facing models.
+				at = between(from, to, link * (1.f - j * .14f));
+				drift *= .15f;
+				scale = .60f - j * .047f;
+			}
+			float a = roll + (amount > 1 ? spin : 0), ca = cosf(a), sa = sinf(a);
+			float x = cosf(spin) * drift * rx, y = sinf(spin) * drift * ry;
+			Point corners[4];
+			for (int n = 0; n < 4; ++n) {
+				float ox = (n == 1 || n == 2 ? rx : -rx) * scale, oy = (n < 2 ? -ry : ry) * scale;
+				corners[n] = move_offset(at, x + ox * ca - oy * sa, y + ox * sa + oy * ca, .32f + j * .006f);
+			}
+			for (int n : order) {
+				vertex(corners[n], u + (n == 1 || n == 2 ? w : 0), v + (n < 2 ? 0 : w), color);
+			}
+		}
+	}
+}
+
 static void draw_move(const MovePresentation *fx, float u, Point from, Point to, bool first) {
-	if (fx != uploaded_move) {
-		if (!uploaded_move && !textureInit(&move_texture, 128, 128, 1, GPU_RGBA4)) {
+	static unsigned uploaded_generation;
+	if (fx != uploaded_move || (fx->ruby() && uploaded_generation != attack_generation)) {
+		unsigned side = fx->ruby() ? 256 : 128;
+		if (uploaded_move && uploaded_move->ruby() != fx->ruby()) {
+			release_move_texture();
+		}
+		if (!uploaded_move && !textureInit(&move_texture, side, side, 1, GPU_RGBA4)) {
 			return;
 		}
+		uploaded_generation = attack_generation;
 		prepare_move_atlas(static_cast<uint16_t *>(move_texture.data), fx);
 		C3D_TexFlush(&move_texture);
 		uploaded_move = fx;
@@ -76,57 +172,63 @@ static void draw_move(const MovePresentation *fx, float u, Point from, Point to,
 	float frame = u * fx->frames;
 	int begin = cursor3d;
 	transform(0, 0, 0, 0, 1);
-	for (unsigned k = 0; k < fx->count; k++) {
-		const MoveCue &c = fx->cues()[k];
-		if (frame < c.start || frame >= c.end || (!first && (c.role == 0 || c.role == 3)) || !visible_move_cue(fx, k, shiny_move_user)) {
-			continue;
-		}
-		float t = (frame - c.start) / (c.end - c.start), s = sinf(.5f * TAU * t);
-		float f = c.role == 0 ? 0.f : c.role == 2 ? unit(t * 1.4f)
-				: c.role == 3					  ? .5f
-												  : 1.f;
-		Point p = pt(from.x + f * (to.x - from.x), from.y + f * (to.y - from.y) + (c.role == 2 ? .18f * s : 0), from.z + f * (to.z - from.z));
-		float x = ((c.tile % 4) * 32 + .5f) / 128, y = ((c.tile / 4) * 32 + .5f) / 128, w = 31.f / 128;
-		// Cap screen coverage on the close camera and reduce repeated soft layers.
-		float depth = fmaxf(.1f, view_depth(p.x, p.y, p.z) - .38f);
-		float cap = depth * (c.count ? .38f : c.role == 3 ? .45f
-														  : .26f) /
-				fmaxf(.2f, cameraLens);
-		float r = fminf(cap, c.scale * (c.count ? .0059f : .0053f)) * (.68f + .32f * s);
-		uint32_t color = (ink(c.rgb) & 0xffffff) | (uint32_t((c.count ? 248 : c.role == 3 ? 46
-																						  : 155) *
-															unit(s * 3))
-														   << 24);
-		if (c.count) {
-			if (cursor3d + c.count > vertexLimit) {
+	if (fx->ruby()) {
+		draw_attack(*fx, bound(int(frame), 0, int(fx->frames) - 1), from, to, first);
+	} else {
+		for (unsigned k = 0; k < fx->count; k++) {
+			const MoveCue &c = fx->cues()[k];
+			if (frame < c.start || frame >= c.end || (!first && (c.role == 0 || c.role == 3)) || !visible_move_cue(fx, k, shiny_move_user)) {
 				continue;
 			}
-			float angle = c.role == 2 ? 0 : TAU * (.18f * t + .12f * (c.group % 5));
-			float ca = cosf(angle), sa = sinf(angle);
-			for (int j = 0; j < c.count; j++) {
-				const MoveVertex &q = fx->points()[fx->faces()[c.first + j]];
-				Point v = move_offset(p, (q.x * ca + q.z * sa) * r / 116, q.y * r / 116, .24f + (q.z * ca - q.x * sa) * r / 116);
-				vertex(v, x + w * q.u / 255, y + w * q.v / 255, color);
-			}
-		} else {
-			int amount = c.role == 3 ? 1 : bound(c.group >> 8, 1, 4);
-			static const int order[] = { 0, 1, 2, 0, 2, 3 };
-			for (int j = 0; j < amount && cursor3d + 6 <= vertexLimit; j++) {
-				float a = TAU * (j / (float)amount + .127f * (c.group % 13) + .27f * t), radius = j ? r * (.15f + t) : 0.f;
-				float dx = cosf(a) * radius, dy = sinf(a) * radius, sz = r * (j ? .48f : 1.f) * (.45f + .55f * s);
-				Point corners[4];
-				for (int n = 0; n < 4; n++) {
-					corners[n] = move_offset(p, dx + (n == 1 || n == 2 ? sz : -sz), dy + (n < 2 ? -sz : sz), .32f + j * .012f);
+			float t = (frame - c.start) / (c.end - c.start), s = sinf(.5f * TAU * t);
+			float f = c.role == 0 ? 0.f : c.role == 2 ? unit(t * 1.4f)
+					: c.role == 3					  ? .5f
+													  : 1.f;
+			Point p = pt(from.x + f * (to.x - from.x), from.y + f * (to.y - from.y) + (c.role == 2 ? .18f * s : 0), from.z + f * (to.z - from.z));
+			float x = ((c.tile % 4) * 32 + .5f) / 128, y = ((c.tile / 4) * 32 + .5f) / 128, w = 31.f / 128;
+			// Cap screen coverage on the close camera and reduce repeated soft layers.
+			float depth = fmaxf(.1f, view_depth(p.x, p.y, p.z) - .38f);
+			float cap = depth * (c.count ? .38f : c.role == 3 ? .45f
+															  : .26f) /
+					fmaxf(.2f, cameraLens);
+			float r = fminf(cap, c.scale * (c.count ? .0059f : .0053f)) * (.68f + .32f * s);
+			uint32_t color = (ink(c.rgb) & 0xffffff) | (uint32_t((c.count ? 248 : c.role == 3 ? 46
+																							  : 155) *
+																unit(s * 3))
+															   << 24);
+			if (c.count) {
+				if (cursor3d + c.count > vertexLimit) {
+					continue;
 				}
-				for (int n : order) {
-					vertex(corners[n], x + (n == 1 || n == 2 ? w : 0), y + (n < 2 ? 0 : w), color);
+				float angle = c.role == 2 ? 0 : TAU * (.18f * t + .12f * (c.group % 5));
+				float ca = cosf(angle), sa = sinf(angle);
+				for (int j = 0; j < c.count; j++) {
+					const MoveVertex &q = fx->points()[fx->faces()[c.first + j]];
+					Point v = move_offset(p, (q.x * ca + q.z * sa) * r / 116, q.y * r / 116, .24f + (q.z * ca - q.x * sa) * r / 116);
+					vertex(v, x + w * q.u / 255, y + w * q.v / 255, color);
+				}
+			} else {
+				int amount = c.role == 3 ? 1 : bound(c.group >> 8, 1, 4);
+				static const int order[] = { 0, 1, 2, 0, 2, 3 };
+				for (int j = 0; j < amount && cursor3d + 6 <= vertexLimit; j++) {
+					float a = TAU * (j / (float)amount + .127f * (c.group % 13) + .27f * t), radius = j ? r * (.15f + t) : 0.f;
+					float dx = cosf(a) * radius, dy = sinf(a) * radius, sz = r * (j ? .48f : 1.f) * (.45f + .55f * s);
+					Point corners[4];
+					for (int n = 0; n < 4; n++) {
+						corners[n] = move_offset(p, dx + (n == 1 || n == 2 ? sz : -sz), dy + (n < 2 ? -sz : sz), .32f + j * .012f);
+					}
+					for (int n : order) {
+						vertex(corners[n], x + (n == 1 || n == 2 ? w : 0), y + (n < 2 ? 0 : w), color);
+					}
 				}
 			}
 		}
 	}
 	if (cursor3d > begin) {
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
-		C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_COLOR);
+		// The sampled sprites are composited after the opaque actors.
+		// A beam aimed down the camera axis should still reach the near actor.
+		C3D_DepthTest(true, fx->ruby() ? GPU_ALWAYS : GPU_GREATER, GPU_WRITE_COLOR);
 		sendBatch(begin, &move_texture);
 		C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_ALL);
 	}

@@ -2093,8 +2093,13 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 			a->charging = a->locked = 0;
 			a->vanished = false;
 			b->carrier = -1;
-		} else if (rule == 151 && charging_move(rule) && active_item(a, "Power Herb")) {
+		} else if (rule != 311 && charging_move(rule) && active_item(a, "Power Herb")) {
+			// Skip the charge turn except Sky Drop. A sunny Solar Beam
+			// already bypasses charging and does not consume the item.
 			spend_held(a);
+			if (rule == 145) {
+				stage_change(a, 2, 1);
+			}
 		} else if (charging_move(rule)) {
 			if (rule == 311) {
 				if (b->weight >= 2000 || b->sub) {
@@ -2108,6 +2113,9 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 			a->vanished = rule == 155 || rule == 255 || rule == 256 || rule == 263 || rule == 272 || rule == 311;
 			if (rule == 145) {
 				stage_change(a, 2, 1);
+			}
+			if (!m.alternate) {
+				m.alternate = load_attack(id, true);
 			}
 			if (m.alternate) {
 				last_category = 2;
@@ -2328,6 +2336,11 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 		}
 		if (m.serial == 721) {
 			fight.ion = true;
+		}
+		// Resolve the move actually used (including calls and reflected
+		// moves) only after accuracy, protection and target checks.
+		if (!m.presentation) {
+			m.presentation = load_attack(id, false);
 		}
 		if (m.presentation) {
 			active_presentation = m.presentation;

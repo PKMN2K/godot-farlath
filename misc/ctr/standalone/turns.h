@@ -484,7 +484,7 @@ static void arena_next(void) {
 					default:
 						use_attack(c.actor, c.slot, c.target, 0);
 						start_move_sound(active_presentation);
-						beat(fight.retreat ? int(ESCAPED) : int(AFTER_MOVE), active_presentation ? bound(active_presentation->frames * 1000 / 30, 850, 12000) : 850 + max2(0, move_hits - 1) * 165);
+						beat(fight.retreat ? int(ESCAPED) : int(AFTER_MOVE), active_presentation ? bound(active_presentation->frames * 1000 / 30, active_presentation->ruby() ? 1 : 850, 12000) : 850 + max2(0, move_hits - 1) * 165);
 						return;
 				}
 			}
@@ -596,9 +596,12 @@ static int arena_count(void) {
 	}
 	return page_size();
 }
+static bool playing_attack() {
+	return phase == AFTER_MOVE && active_presentation && active_presentation->ruby();
+}
 static void arena_commands(uint32_t keys, int tx, int ty) {
 	if (phase != READY) {
-		if (clock_ms - beat_start >= beat_length || (keys & (KEY_A | KEY_B | KEY_TOUCH))) {
+		if (clock_ms - beat_start >= beat_length || (!playing_attack() && (keys & (KEY_A | KEY_B | KEY_TOUCH)))) {
 			advance_arena();
 		}
 		return;

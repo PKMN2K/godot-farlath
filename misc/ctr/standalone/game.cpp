@@ -461,6 +461,35 @@ static bool read_ui(void) {
 	return true;
 }
 static bool read_defaults();
+
+// Both CIA layouts keep the attack directory resident. The mixer and
+// renderer share one immutable page for the duration of AFTER_MOVE.
+// turns.h releases both references before the next combatant acts.
+struct AttackPage {
+	uint64_t offset;
+	uint32_t length;
+};
+static AttackPage attack_pages[MAX_MOVES][2];
+alignas(4) static uint8_t attack_buffer[393216];
+static unsigned attack_generation;
+static const MovePresentation *load_attack(int id, bool charge) {
+	static const volatile char protocol[] = "MTE-OR-ATTACK/1";
+	if (protocol[0] != 'M' || unsigned(id) >= unsigned(num_moves)) {
+		return nullptr;
+	}
+	const AttackPage &page = attack_pages[id][charge];
+	if (!page.length || !stream_read(page.offset, attack_buffer, page.length)) {
+		return nullptr;
+	}
+	const MovePresentation *fx = reinterpret_cast<const MovePresentation *>(attack_buffer);
+	if (!fx->valid(page.length) || !fx->ruby() || !fx->matches(moves[id].serial, charge)) {
+		stream_error = true;
+		return nullptr;
+	}
+	++attack_generation;
+	return fx;
+}
+
 static int load_world(void) {
 	uint32_t format = open_world() ? word() : 0;
 	paged_world = format == ZONE_MAGIC;
@@ -699,14 +728,28 @@ static int load_world(void) {
 			}
 		}
 		m->presentation = m->alternate = nullptr;
+		attack_pages[i][0] = attack_pages[i][1] = {};
 		if (presentations) {
 			for (int k = 0; k < 2; k++) {
-				int size = bounded(0, 393216);
+				unsigned desc = word();
+				bool streamed = (desc & 0x40000000u) != 0;
+				unsigned size = desc & ~0x40000000u;
+				if (size > sizeof attack_buffer || (size & 3)) {
+					return 0;
+				}
+				if (streamed) {
+					if (!paged_world || size < 131136 || m->serial < 1 || m->serial > 621 || (k && !attack_pages[i][0].length)) {
+						return 0;
+					}
+					attack_pages[i][k] = { stream_range(size), size };
+					has_move_sound = true;
+					continue;
+				}
 				if (!size) {
 					continue;
 				}
 				const MovePresentation *fx = static_cast<const MovePresentation *>(take(size));
-				if (!fx || !fx->valid(size)) {
+				if (!fx || !fx->valid(size) || !fx->matches(m->serial, k != 0)) {
 					return 0;
 				}
 				if (k == 0) {

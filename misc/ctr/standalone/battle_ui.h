@@ -282,7 +282,9 @@ static void combat_hud(void) {
 	}
 	rect(bottom, 18, 207, 284, 2, INK);
 	rect(bottom, 18, 207, (int)(284 * progress()), 2, MINT);
-	center(bottom, 160, 221, "A or tap to advance", 1, CYAN, 44);
+	if (!playing_attack()) {
+		center(bottom, 160, 221, "A or tap to advance", 1, CYAN, 44);
+	}
 }
 static void arena_stats(void) {
 	for (int i = 0; i < LANES; i++) {

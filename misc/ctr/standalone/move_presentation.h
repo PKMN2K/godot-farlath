@@ -42,15 +42,53 @@ struct MoveVertex {
 	int8_t x, y, z;
 	uint8_t u, v, pad[3];
 };
+// ORF1 appends camera samples, then one contiguous run per active cue.
+// Position is in thousandths of a world unit, angles in milliradians.
+// Scales and the user-to-target interpolation fraction use 12 fractional bits.
+struct AttackTrack {
+	uint32_t sequence, grid, keys, serial;
+};
+struct AttackView {
+	int16_t x, y, focus, strength;
+};
+struct AttackKey {
+	int16_t x, y, z, roll;
+	uint16_t sx, sy, link, yaw;
+	uint32_t rgba;
+};
+static_assert(sizeof(AttackTrack) == 16 && sizeof(AttackView) == 8 && sizeof(AttackKey) == 20, "ORF1 layout");
 // Read-only, word-aligned MFX1. All arrays are bounds-checked before the
-// battle renderer or audio mixer can retain a pointer into the resident world.
+// battle renderer or audio mixer can retain a pointer into an inline or streamed page.
 struct MovePresentation {
 	uint32_t magic, frames, count, vertices, indices, samples, impact, reserved;
+	static constexpr uint32_t RUBY = 0x3146524f;
+	bool ruby() const { return reserved == RUBY; }
+	unsigned atlas_bytes() const { return ruby() ? 131072 : 32768; }
 	const uint8_t *atlas() const { return reinterpret_cast<const uint8_t *>(this + 1); }
-	const MoveCue *cues() const { return reinterpret_cast<const MoveCue *>(atlas() + 32768); }
+	const MoveCue *cues() const { return reinterpret_cast<const MoveCue *>(atlas() + atlas_bytes()); }
 	const MoveVertex *points() const { return reinterpret_cast<const MoveVertex *>(cues() + count); }
 	const uint16_t *faces() const { return reinterpret_cast<const uint16_t *>(points() + vertices); }
 	const int8_t *audio() const { return reinterpret_cast<const int8_t *>(faces() + ((indices + 1) & ~1u)); }
+	const AttackTrack *track() const { return reinterpret_cast<const AttackTrack *>(audio() + ((samples + 3) & ~3u)); }
+	const AttackView *camera() const { return reinterpret_cast<const AttackView *>(track() + 1); }
+	const AttackKey *keys() const { return reinterpret_cast<const AttackKey *>(camera() + frames); }
+	bool matches(unsigned serial, bool charge) const {
+		if (!ruby()) {
+			return true;
+		}
+		if (track()->serial != serial) {
+			return false;
+		}
+		// Keep in sync with move_profiles.gd RELEASE. A strike and charge
+		// share a move number, so validating the number alone is insufficient.
+		static const uint16_t pairs[][2] = { { 13, 760 }, { 19, 761 }, { 76, 762 }, { 91, 763 }, { 130, 765 }, { 143, 766 }, { 291, 772 }, { 340, 777 }, { 467, 780 }, { 507, 781 }, { 553, 786 }, { 554, 787 }, { 566, 790 }, { 601, 791 } };
+		for (const auto &pair : pairs) {
+			if (pair[0] == serial) {
+				return track()->sequence == (charge ? serial + 119 : pair[1]);
+			}
+		}
+		return !charge && track()->sequence == serial + 119;
+	}
 	// Imported Mind Blown stores both head palettes as matching mesh runs.
 	// Recognize the pair only after valid() has checked the complete buffer.
 	bool paired_heads() const {
@@ -107,20 +145,43 @@ struct MovePresentation {
 		return mesh == data + FIELD_BYTES;
 	}
 	bool valid(unsigned size) const {
-		if (size < 32800 || size > 393216 || magic != 0x3158464d || frames < 2 || frames > 360 || !count || count > 512 || vertices > 65535 || indices > 65535 || samples > 144000 || !impact || impact >= frames || (reserved && reserved != FIELD)) {
+		if (size < 32800 || size > 393216 || magic != 0x3158464d || frames < 2 || frames > 360 || (!count && !ruby()) || count > 512 || vertices > 65535 || indices > 65535 || samples > 144000 || !impact || impact >= frames || (reserved && reserved != FIELD && !ruby())) {
 			return false;
 		}
-		if (size != 32800 + count * 20 + vertices * 8 + ((indices * 2 + 3) & ~3u) + ((samples + 3) & ~3u) + (reserved ? FIELD_BYTES : 0)) {
+		unsigned payload = 32 + atlas_bytes() + count * 20 + vertices * 8 + ((indices * 2 + 3) & ~3u) + ((samples + 3) & ~3u);
+		unsigned tiles = 16, remaining = 0;
+		if (ruby()) {
+			payload += sizeof(AttackTrack) + frames * sizeof(AttackView);
+			if (payload > size) {
+				return false;
+			}
+			const AttackTrack &h = *track();
+			if (!h.serial || h.serial > 621 || (h.grid != 4 && h.grid != 8 && h.grid != 16) || h.keys > (size - payload) / sizeof(AttackKey) || payload + h.keys * sizeof(AttackKey) != size) {
+				return false;
+			}
+			tiles = h.grid * h.grid;
+			remaining = h.keys;
+		} else if (size != payload + (reserved == FIELD ? FIELD_BYTES : 0)) {
 			return false;
 		}
-		if (reserved && !valid_field(terrain())) {
+		if (reserved == FIELD && !valid_field(terrain())) {
 			return false;
 		}
 		for (unsigned k = 0; k < count; k++) {
 			const MoveCue &c = cues()[k];
-			if (c.start >= c.end || c.end > frames || c.tile > 15 || c.role > 3 || c.scale > 400 || c.count % 3 || c.first + c.count > indices) {
+			if (c.start >= c.end || c.end > frames || c.tile >= tiles || c.role > 3 || c.scale > 400 || c.count % 3 || c.first + c.count > indices) {
 				return false;
 			}
+			if (ruby()) {
+				unsigned duration = c.end - c.start;
+				if (duration > remaining) {
+					return false;
+				}
+				remaining -= duration;
+			}
+		}
+		if (remaining) {
+			return false;
 		}
 		for (unsigned k = 0; k < indices; k++) {
 			if (faces()[k] >= vertices) {

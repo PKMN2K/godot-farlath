@@ -38,7 +38,50 @@ func _check_battle_fields(packet: PackedByteArray) -> void:
 		assert(Profiles.from_pack(path, edited).has("error"))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
+func _check_omega() -> void:
+	# One two-frame cue, no audio or geometry. The final track has exactly
+	# two 20-byte keys after the 16-byte header and two camera keys.
+	var packet:=PackedByteArray()
+	var tail:=131104+20
+	packet.resize(tail+16+16+40)
+	packet.encode_u32(0,0x3158464d)
+	packet.encode_u32(4,2)
+	packet.encode_u32(8,1)
+	packet.encode_u32(24,1)
+	packet.encode_u32(28,Profiles.RUBY)
+	packet.encode_u16(131106,2)
+	packet.encode_u16(131108,63)
+	packet.encode_u32(tail,152)
+	packet.encode_u32(tail+4,8)
+	packet.encode_u32(tail+8,2)
+	packet.encode_u32(tail+12,33)
+	assert(Profiles.valid_presentation(packet,33))
+	assert(not Profiles.valid_presentation(packet,34))
+	assert(not Profiles.valid_presentation(packet,33,true))
+	assert(not Profiles.valid_presentation(packet.slice(0,-4),33))
+	for offset in [131106,131108,tail,tail+4,tail+8,tail+12]:
+		var broken:=packet.duplicate()
+		broken.encode_u16(offset,0xffff)
+		assert(not Profiles.valid_presentation(broken,33))
+	var path:="user://omega-import-%d.json"%OS.get_process_id()
+	var row:={"serial":33,"power":50,"presentation":Marshalls.raw_to_base64(packet.compress(FileAccess.COMPRESSION_DEFLATE))}
+	var file:=FileAccess.open(path,FileAccess.WRITE)
+	file.store_string(JSON.stringify({"move_033":row}))
+	file.close()
+	var existing:={"my_tackle":{"serial":33,"power":49,"name":"Tackle"}}
+	var upgraded:=Profiles.from_pack(path,existing)
+	assert(upgraded.has("my_tackle") and upgraded.my_tackle.power==49)
+	assert(Profiles.attach_effects(existing.my_tackle,upgraded.my_tackle))
+	assert(not existing.my_tackle.has("presentation"))
+	assert(Profiles.from_pack(path,upgraded)==upgraded)
+	existing.my_tackle.presentation="custom"
+	assert(Profiles.from_pack(path,existing).has("error"))
+	existing.second={"serial":33}
+	assert(Profiles.from_pack(path,existing).has("error"))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
 func _initialize() -> void:
+	_check_omega()
 	var allowed := 0
 	for id in range(622, 729):
 		var expected := (id >= 659 and id <= 694) or (id >= 704 and id <= 718) or (id >= 720 and id <= 722)

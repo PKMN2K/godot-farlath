@@ -389,6 +389,25 @@ static void battle_view(bool group, float u, float zoom) {
 		return;
 	}
 	BattleView v = command_view(active_size(0), active_size(1), n);
+	if (phase == AFTER_MOVE && active_presentation && active_presentation->ruby() && unsigned(fight.actor) < LANES) {
+		const MovePresentation &fx = *active_presentation;
+		const AttackView &key = fx.camera()[bound(int(u * fx.frames), 0, int(fx.frames) - 1)];
+		if (key.focus) {
+			Point target = battle_lane(fight.actor);
+			if (key.focus == 2) {
+				int count = 0;
+				for (int k = 0; k < LANES; k++) {
+					if (fight.hit & (1 << k)) {
+						target = between(target, battle_lane(k), 1.f / ++count);
+					}
+				}
+			}
+			target.y = v.aim.y;
+			v.aim = between(v.aim, target, bound(key.strength, 0, 1230) / 4096.f);
+		}
+		v.aim.x += bound(key.x, -512, 512) / 4096.f;
+		v.aim.y += bound(key.y, -512, 512) / 4096.f;
+	}
 	if (zoom > 0) {
 		// Project throws, escapes and registration share the same target.
 		v.eye = between(v.eye, pt(.33f, .97f, .48f), zoom);
