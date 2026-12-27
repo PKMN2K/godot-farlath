@@ -459,6 +459,7 @@ static void exercise_interactions() {
 	Trainer saved_trainer = trainers[0];
 	trainers[0].n = 2;
 	trainers[0].pairs = 1;
+	trainers[0].triples = 0;
 	for (int k = 0; k < 2; ++k) {
 		trainers[0].party[k] = Member{ .id = 0, .level = 40 };
 	}
@@ -597,8 +598,15 @@ static void exercise_interactions() {
 	cast_move(1, 33, FOES);
 	previous_pp = ally->p.pp[0];
 	cast_move(FOES + 1, 266, FOES + 1);
+	// Instruct itself is a single-target move. With Follow Me active the
+	// opponent repeats its move instead of forcing our ally to attack.
+	int center_pp = c->p.pp[0];
 	cast_move(0, 689, 1);
-	REQUIRE(ally->p.pp[0] == previous_pp - 1 && c->p.hp < c->before && b->p.hp == b->before);
+	REQUIRE(ally->p.pp[0] == previous_pp && c->p.pp[0] == center_pp - 1);
+	REQUIRE(c->p.hp == c->before && b->p.hp == b->before);
+	c->redirect = 0;
+	cast_move(0, 689, 1);
+	REQUIRE(ally->p.pp[0] == previous_pp - 1 && b->p.hp < b->before && c->p.hp == c->before);
 	// Keep wild single exits distinct from reserve selection, even when the
 	// player has a healthy bench. In a wild pair, the original format matters.
 	int card = local_item("Red Card"), cups = local_ability("Suction Cups");
@@ -708,6 +716,7 @@ static void exercise_interactions() {
 	Trainer old = trainers[0];
 	trainers[0].n = 3;
 	trainers[0].pairs = 1;
+	trainers[0].triples = 0;
 	for (int k = 0; k < 3; ++k) {
 		trainers[0].party[k] = Member{ .id = 0, .level = 40, .held = k == 2 ? psychic : 0 };
 	}
@@ -1212,6 +1221,150 @@ static void exercise_trap_switching() {
 	num_abilities = prior_abilities;
 }
 
+static void triple_fixture() {
+	fixture(1);
+	roster.count = 4;
+	roster.team[3] = new_member(0, 40);
+	init_history(3, 0, rng);
+	trainer_id = 0;
+	trainers[0].n = 4;
+	trainers[0].pairs = 0;
+	trainers[0].triples = 1;
+	for (int i = 0; i < 4; ++i) {
+		trainers[0].party[i] = Member{ .id = 0, .level = 40 };
+	}
+	start_arena(0, 40, NULL);
+}
+static void exercise_triples() {
+	const Trainer prior = trainers[0];
+	const int ni = num_items, na = num_abilities;
+	const int seed = local_item("Psychic Seed"), klutz = local_ability("Klutz");
+	const Move *tackle = moves + serial_index(33), *ace = moves + serial_index(332);
+	const Move *puff = moves + serial_index(676), *surf = moves + serial_index(57);
+	const Move *pulse = moves + serial_index(505);
+	int list[LANES];
+	triple_fixture();
+	REQUIRE(fight.foes == 3 && fight.players == 3 && opponent_reserve() == 3 && reserve(-1) == 3);
+	for (int i = 0; i < 6; ++i) {
+		int rank = i % FOES, opposite = start_of(!team_of(i));
+		REQUIRE(unit_at(i)->index == rank);
+		REQUIRE(allowed_targets(i, tackle, list) == (rank == 1 ? 5 : 3));
+		REQUIRE(allowed_targets(i, ace, list) == 5);
+		REQUIRE(allowed_targets(i, pulse, list) == 5);
+		REQUIRE(allowed_targets(i, puff, list) == (rank == 1 ? 5 : 3));
+		int mask = target_mask(i, opposite, surf, move_rule(surf));
+		for (int j = 0; j < 6; ++j) {
+			bool near = abs(rank - j % FOES) <= 1;
+			REQUIRE(bool(mask & (1 << j)) == (near && j != i));
+			if (team_of(i) == team_of(j)) {
+				continue;
+			}
+			REQUIRE(target_mask(i, j, ace, 17) == 1 << j);
+			REQUIRE((target_mask(i, j, tackle, 0) == (1 << j)) == near);
+		}
+	}
+	for (int edge : (int[]){ 0, 2 }) {
+		const int far = 2 - edge, foe = FOES + edge;
+		triple_fixture();
+		cast_move(edge, 502, edge);
+		REQUIRE(unit_at(edge)->index == far && unit_at(far)->index == edge && unit_at(1)->index == 1);
+		cast_move(1, 502, 1);
+		REQUIRE(!fight.hit && unit_at(1)->index == 1);
+		cast_move(edge, 33, FOES + far);
+		REQUIRE(!fight.hit && unit_at(edge)->p.pp[0] == tackle->pp - 1);
+		REQUIRE(target_mask(edge, FOES + far, tackle, 89) == 1 << (FOES + far));
+		cast_move(foe, 33, foe);
+		REQUIRE(!fight.hit);
+		cast_move(1, 266, 1);
+		REQUIRE(target_mask(foe, FOES + 1, tackle, 0) == 2);
+		triple_fixture();
+		cast_move(1, 481, FOES + 1);
+		REQUIRE(unit_at(foe)->p.hp < unit_at(foe)->before && unit_at(FOES + far)->p.hp < unit_at(FOES + far)->before);
+		triple_fixture();
+		cast_move(1, 481, foe);
+		REQUIRE(unit_at(FOES + far)->p.hp == unit_at(FOES + far)->before && unit_at(FOES + 1)->p.hp < unit_at(FOES + 1)->before);
+		triple_fixture();
+		unit_at(1)->heal_block = 2;
+		REQUIRE(allowed_targets(edge, puff, list) == 2);
+		REQUIRE(allowed_targets(1, puff, list) == 3);
+		unit_at(1)->heal_block = 0;
+		unit_at(edge)->heal_block = 2;
+		REQUIRE(allowed_targets(1, puff, list) == 4);
+		cast_move(1, 671, far);
+		REQUIRE(target_mask(foe, 1, tackle, 0) == 2);
+		REQUIRE(target_mask(foe, 1, ace, 17) == 1 << far);
+		cast_move(1, 266, 1);
+		REQUIRE(target_mask(foe, edge, tackle, 0) == 2);
+		REQUIRE(target_mask(foe, edge, ace, 17) == 1 << far);
+		triple_fixture();
+		cast_move(1, 266, 1);
+		cast_move(1, 671, edge);
+		REQUIRE(target_mask(foe, 1, tackle, 0) == 1 << edge);
+		switch_to(edge, 3, true);
+		REQUIRE(!unit_at(edge)->redirect && target_mask(foe, edge, tackle, 0) == 2);
+		triple_fixture();
+		unit_at(far)->p.changed_ability = local_ability("Lightning Rod");
+		const Move *bolt = moves + serial_index(85);
+		REQUIRE(target_mask(foe, 1, bolt, 0) == 2);
+		REQUIRE(target_mask(FOES + 1, edge, bolt, 0) == 1 << far);
+		for (int j = FOES; j < FOES + 3; ++j) {
+			unit_at(j)->p.changed_ability = local_ability("Pressure");
+		}
+		cast_move(edge, 57, FOES);
+		REQUIRE(unit_at(edge)->p.pp[0] == surf->pp - 3);
+		REQUIRE(unit_at(FOES + far)->p.hp == unit_at(FOES + far)->before);
+		REQUIRE(unit_at(foe)->p.hp < unit_at(foe)->before);
+		cast_move(1, 57, FOES);
+		REQUIRE(unit_at(1)->p.pp[0] == surf->pp - 4);
+		triple_fixture();
+		cast_move(edge, 46, foe);
+		REQUIRE(unit_at(foe)->index == 3 && fight.bench[edge].hp && !fight.bench[3].hp);
+		for (int gift : (int[]){ 271, 415, 516 }) {
+			for (int leave = 0; leave < 2; ++leave) {
+				triple_fixture();
+				unit_at(foe)->p.changed_ability = klutz;
+				unit_at(foe)->held = seed;
+				cast_move(far, 678, far);
+				cast_move(1, 671, edge);
+				if (leave) {
+					switch_to(edge, 3, false);
+				}
+				cast_move(foe, gift, 1);
+				REQUIRE(!unit_at(foe)->held && !unit_at(edge)->held && !unit_at(1)->held);
+				REQUIRE(unit_at(leave ? 1 : edge)->spent == seed);
+				REQUIRE(unit_at(1)->stage[4] == leave && unit_at(edge)->stage[4] == 1 - leave);
+			}
+		}
+		triple_fixture();
+		fight.plan[1] = Choice{ .actor = 1, .kind = CHANGE, .target = 3 };
+		REQUIRE(reserved_actions(2, CHANGE, -1, 3) == 1);
+		unit_at(edge)->held = seed;
+		unit_at(edge)->wish = 2;
+		unit_at(1)->stage[2] = 3;
+		unit_at(foe)->trap = edge + 1;
+		fight.total = 2;
+		fight.order[0] = Choice{ .actor = 1, .kind = STRIKE, .target = foe };
+		fight.order[1] = Choice{ .actor = foe, .kind = STRIKE, .target = edge };
+		shift_center(edge);
+		REQUIRE(unit_at(1)->index == edge && unit_at(1)->held == seed && !unit_at(1)->wish);
+		REQUIRE(unit_at(edge)->index == 1 && unit_at(edge)->stage[2] == 3 && unit_at(edge)->wish == 2);
+		REQUIRE(unit_at(foe)->trap == 2 && fight.order[0].actor == edge && fight.order[1].target == edge);
+		save_team();
+		REQUIRE(journey.partners[edge].held == seed);
+		triple_fixture();
+		for (int k : (int[]){ 1, far, FOES + 1, foe }) {
+			unit_at(k)->p.hp = 0;
+			fight.dead |= 1 << k;
+		}
+		center_survivors();
+		REQUIRE(alive(1) && alive(FOES + 1) && !alive(edge) && !alive(FOES + far));
+	}
+	trainers[0] = prior;
+	num_items = ni;
+	num_abilities = na;
+	trainer_id = -1;
+}
+
 static void verify_multi(void) {
 	REQUIRE(advanced && num_species >= 2 && num_moves == 675 && ruby_terrain);
 	if (!problem) {
@@ -1226,6 +1379,7 @@ static void verify_multi(void) {
 				exercise_prerequisites();
 				exercise_stat_transfer();
 				exercise_trap_switching();
+				exercise_triples();
 			}
 		}
 	}
@@ -1235,12 +1389,25 @@ static void verify_multi(void) {
 	if (problem) {
 		snprintf(line, sizeof line, "Lines %d, %d. Move %d / %d.", problem, additional, bad, now);
 	} else {
-		snprintf(line, sizeof line, "%d checks passed. %d moves, %d effect IDs. Switch, redirect, transfer.", tests_run, catalog, distinct);
+		snprintf(line, sizeof line, "%d checks passed. %d moves, %d effect IDs. Switch, redirect, transfer, triples.", tests_run, catalog, distinct);
 	}
 	say(problem ? "Move check failed" : "Move checks passed", line, FIELD);
 }
 extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
-	int r = application_play(upper, lower, 0, -1, -1);
+	// After the report, Y opens an interactive triple for screen and controller checks.
+	static bool interactive;
+	int r = application_play(upper, lower, interactive ? held : 0, tx, ty);
+	if (frame > 30 && !problem && !interactive && (held & KEY_Y)) {
+		triple_fixture();
+		for (int k = 0; k < 6; ++k) {
+			Unit *u = unit_at(k);
+			u->p.id = u->base = team_of(k);
+			for (int i = 0; i < 4; ++i) {
+				teach(&u->p, i, serial_index((int[]){ 671, 676, 678, 33 }[i]));
+			}
+		}
+		interactive = true;
+	}
 	if (frame == 6) {
 		verify_multi();
 	}

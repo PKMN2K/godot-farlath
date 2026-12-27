@@ -279,14 +279,12 @@ func _draw_fields() -> void:
 			_add("Effect chance (%)",_number(row,"chance",1,100,100))
 		"trainers":
 			if Context.read_table("adventure").has("standalone"):
-				var pairs:=CheckBox.new()
-				pairs.text="Double battle"
-				pairs.button_pressed=row.get("double",false)
-				pairs.toggled.connect(func(v):
-					row.double=v
-					_changed()
-				)
-				_add("Format",pairs)
+				var format_id := "triple" if row.get("triple",false) else ("double" if row.get("double",false) else "single")
+				_add("Format",_pick({"single":"Single","double":"Double","triple":"Triple"},format_id,func(v):
+					row.double=v=="double"
+					if v=="triple": row.triple=true
+					else: row.erase("triple")
+				))
 				_trainer_tactics()
 			_add("Reward",_number(row,"reward",0,999999))
 			_text("Before battle","before")

@@ -60,7 +60,7 @@ static func advanced(maps: Dictionary,species: Dictionary,trainers: Dictionary,m
 		for e in m.get("encounters",[]):
 			if e.get("formation","single")!="single": return true
 	for t in trainers.values():
-		if t.has("ai") or not t.get("bag",[]).is_empty() or t.get("double",false) or t.party.any(func(p): return p.get("held","")!=""): return true
+		if t.has("ai") or not t.get("bag",[]).is_empty() or t.get("triple",false) or t.get("double",false) or t.party.any(func(p): return p.get("held","")!=""): return true
 	for p in species.values():
 		if p.get("mega","") or p.get("song_form","") or not p.get("egg",[]).is_empty(): return true
 	for m in moves.values():

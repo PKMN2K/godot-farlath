@@ -33,8 +33,8 @@
 
 // The active positions are independent of party order. Commands refer to a
 // position so switching redirects a queued attack to the incoming partner.
-enum { LANES = 7,
-	FOES = 2,
+enum { LANES = 8,
+	FOES = 3,
 	TRANSFORM_BEAT = 40,
 	AFTER_MOVE,
 	AFTER_ROUND,
@@ -58,6 +58,7 @@ enum { STRIKE,
 	MEDICATE,
 	CAPSULE_USE,
 	RUN_AWAY,
+	SHIFT_CENTER,
 	PASS };
 typedef struct {
 	int actor, kind, slot, target, priority, speed, tie;
@@ -73,7 +74,7 @@ typedef struct {
 	int silence, laser_focus;
 	bool shell_hit, failed;
 	int old_move, old_pp, temporary, weight, carrier;
-	bool done, flinch, helping, endure, destiny, grudge, root, ring, nightmare, torment, imprison, identified, grounded, minimized, curled, consumed, transformed, rage, magic_coat, snatch, powder, electrified, roost, redirect_powder, vanished;
+	bool done, flinch, helping, endure, destiny, grudge, root, ring, nightmare, torment, imprison, identified, grounded, minimized, curled, consumed, transformed, rage, magic_coat, snatch, powder, electrified, roost, redirect_powder, spotlight, vanished;
 	int redirect;
 	Partner original;
 } Unit;
@@ -85,7 +86,7 @@ typedef struct {
 typedef struct {
 	Unit u[LANES];
 	TeamSide side[2];
-	Choice order[LANES], plan[2];
+	Choice order[LANES], plan[FOES];
 	int players, foes, next, owner, actor, hit, mega_slot, mega_form, mega_enemy, total, current, dead, replace, swap, selected_move, targets[6], count;
 	int trick, gravity, magic, wonder, water, mud, lock, echo, last, bonus, heal_wish[LANES], round, switch_after;
 	Partner bench[6];
@@ -132,6 +133,14 @@ static int choose_live(int side, bool random) {
 		}
 	}
 	return pick;
+}
+// Rank zero is screen left on both sides. A horde has no range limit.
+static bool adjacent(int from, int to) {
+	int a = from - start_of(team_of(from)), b = to - start_of(team_of(to));
+	return fight.foes != 3 || (a - b <= 1 && b - a <= 1);
+}
+static bool in_range(int from, int to, const Move *m) {
+	return adjacent(from, to) || (m->flags & 0x800);
 }
 static int mate(int pos) {
 	for (int i = start_of(team_of(pos)); i < end_of(team_of(pos)); i++) {
@@ -427,7 +436,12 @@ static bool can_mega(int i) {
 	if (team_of(i)) {
 		return trainer_id >= 0;
 	}
-	return (!s->key_stone || game.stock[s->key_stone - 1]) && (!i || !fight.plan[0].mega);
+	for (int j = 0; j < i; ++j) {
+		if (alive(j) && fight.plan[j].mega) {
+			return false;
+		}
+	}
+	return !s->key_stone || game.stock[s->key_stone - 1];
 }
 static void transform_mega(int i) {
 	Unit *u = unit_at(i);
@@ -471,7 +485,7 @@ static void start_arena(int idx, int level, const WildPlan *plan) {
 	fight.horde = trainer_id < 0 && wild_group == 2;
 	fight.mega_slot = fight.mega_enemy = fight.last = fight.switch_after = -1;
 	fight.players = 1;
-	fight.foes = fight.horde ? 5 : pairs ? 2
+	fight.foes = fight.horde ? 5 : (trainer_id >= 0 && trainers[trainer_id].triples) ? 3 : pairs ? 2
 										 : 1;
 	// Build each trainer member once. Reserve evaluation must never reroll
 	// natures, stats, gender or abilities when a switch is chosen.
@@ -503,10 +517,16 @@ static void start_arena(int idx, int level, const WildPlan *plan) {
 	battle_terrain = tile_terrain();
 	arena_active = true;
 	field_unit(0, lead, 0, journey.partners[0].held);
-	int second = reserve(-1);
-	if (pairs && second >= 0) {
-		fight.players = 2;
-		field_unit(1, roster.team[second], second, journey.partners[second].held);
+	if (fight.foes == 3) {
+		fight.players = 3;
+	}
+	for (int i = 1; !fight.horde && i < fight.foes; ++i) {
+		int next = reserve(-1);
+		if (next < 0) {
+			break;
+		}
+		fight.players = fight.foes;
+		field_unit(i, roster.team[next], next, journey.partners[next].held);
 	}
 	for (int i = 0; i < fight.foes; i++) {
 		if (trainer_id >= 0) {
@@ -526,6 +546,8 @@ static void start_arena(int idx, int level, const WildPlan *plan) {
 	enemy = fight.u[FOES].p;
 	if (fight.horde) {
 		feedback_line("A wild horde appeared!");
+	} else if (fight.foes == 3) {
+		feedback_line("A triple battle begins!");
 	} else if (pairs) {
 		feedback_line(trainer_id < 0 ? "A wild pair appeared!" : "A double battle begins!");
 	} else if (search.hidden) {
@@ -669,6 +691,45 @@ static void announce(const char *text) {
 }
 static void use_attack(int pos, int slot, int target, int depth);
 static bool can_pick(int pos, int slot);
+// Shift is movement, not a withdrawal. Future attacks and wishes belong
+// to the position. Committed actors and battler-specific links move with them.
+static void exchange_positions(int pos, int mid) {
+	auto moved = [=](int slot) { return slot == pos ? mid : slot == mid ? pos : slot; };
+	Unit *a = unit_at(pos), *b = unit_at(mid);
+	Unit tmp = *a;
+	*a = *b;
+	*b = tmp;
+	b->wish = a->wish;
+	b->heal = a->heal;
+	b->delayed = a->delayed;
+	b->damage_later = a->damage_later;
+	a->wish = tmp.wish;
+	a->heal = tmp.heal;
+	a->delayed = tmp.delayed;
+	a->damage_later = tmp.damage_later;
+	int type = fight.last_damage_type[pos];
+	fight.last_damage_type[pos] = fight.last_damage_type[mid];
+	fight.last_damage_type[mid] = type;
+	if (!!(fight.dead & (1 << mid)) != !!(fight.dead & (1 << pos))) {
+		fight.dead ^= (1 << mid) | (1 << pos);
+	}
+	for (int i = 0; i < fight.total; ++i) {
+		Choice &c = fight.order[i];
+		if (c.kind == STRIKE && c.actor == c.target && c.slot >= 0) {
+			c.target = moved(c.target);
+		}
+		c.actor = moved(c.actor);
+	}
+	for (int i = 0; i < LANES; ++i) {
+		Unit *u = unit_at(i);
+		u->trap = moved(u->trap - 1) + 1;
+		u->attracted = moved(u->attracted);
+		u->carrier = moved(u->carrier);
+		u->focus_pos = moved(u->focus_pos - 1) + 1;
+		u->source = moved(u->source);
+	}
+	fight.actor = mid;
+}
 #include "move_effects.h"
 #include "turns.h"
 

@@ -144,7 +144,7 @@ typedef struct {
 } Member;
 typedef struct {
 	Text name, before, after;
-	int reward, n, pairs, ai, bag[4];
+	int reward, n, pairs, triples, ai, bag[4];
 	Member party[6];
 } Trainer;
 enum { SINGLE_DOOR = 8192,
@@ -403,7 +403,13 @@ enum { AI_BASIC = 1,
 	AI_LENIENT = 256,
 	AI_LAYOUT = 65536 };
 static bool read_tactics(Trainer *t, uint32_t layout) {
+	// Bit 10 is independent of the original double flag and AI mask.
+	t->triples = !!(layout & 1024);
+	layout &= ~1024u;
 	t->pairs = layout & 1;
+	if (t->triples && (t->pairs || t->n < 3)) {
+		return false;
+	}
 	t->ai = AI_BASIC | AI_STRONG | AI_EXPERT;
 	memset(t->bag, 0, sizeof t->bag);
 	if (layout > 1) {
@@ -425,7 +431,7 @@ static bool read_tactics(Trainer *t, uint32_t layout) {
 			t->bag[j] = id;
 		}
 	}
-	if (t->pairs) {
+	if (t->pairs || t->triples) {
 		t->ai |= AI_DOUBLE;
 	}
 	return !failures && (!t->pairs || t->n >= 2);

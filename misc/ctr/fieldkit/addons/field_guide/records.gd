@@ -197,6 +197,7 @@ static func validate(table: String, row: Dictionary, available_types := []) -> S
 				return "Provide a reward and dialog before and after the battle."
 			if not row.get("party") is Array or not _integer(row.party.size(), 1, 6):
 				return "Trainer parties need one to six members."
+			if not row.get("triple",false) is bool or (row.get("triple",false) and (row.get("double",false) or row.party.size()<3)): return "Triple battles need three trainer partners and only one format."
 			if not row.get("double",false) is bool or (row.get("double",false) and row.party.size()<2): return "Double battles need at least two trainer partners."
 			if row.has("ai") and (not _integer(row.ai,0,257) or not Profiles.TrainerAI.has(str(int(row.ai)))):
 				return "Choose a supported trainer AI."

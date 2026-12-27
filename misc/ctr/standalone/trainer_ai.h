@@ -207,7 +207,7 @@ static Choice trainer_command(int pos) {
 		return (Choice){ .actor = pos, .kind = CHANGE, .target = index };
 	}
 
-	TrainerOption options[4 * 3];
+	TrainerOption options[4 * 5];
 	int count = 0, fallback_slot = -1;
 	for (int k = 0; k < slots(&u->p); k++) {
 		if (!can_pick(pos, k)) {
@@ -230,7 +230,7 @@ static Choice trainer_command(int pos) {
 				break;
 			default:
 				for (int j = 0; j < fight.players; j++) {
-					if (alive(j)) {
+					if (alive(j) && (m->aim == EVERYONE || m->aim == FOE_FIELD || in_range(pos, j, m))) {
 						targets[n++] = j;
 					}
 				}

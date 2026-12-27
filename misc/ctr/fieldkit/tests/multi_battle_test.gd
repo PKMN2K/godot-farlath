@@ -75,6 +75,15 @@ func route(image: String) -> void:
 	var trainers := Context.read_table("trainers")
 	trainers.scout.double=true
 	trainers.scout.party.append_array([{"id":"dew","level":4,"held":"cord"},{"id":"moss","level":4}])
+	trainers.scout.triple=true
+	check(not Records.validate("trainers",trainers.scout).is_empty(),"No mixed formats")
+	trainers.scout.double=false
+	check(Records.validate("trainers",trainers.scout).is_empty(),"Three-member trainer")
+	var last_member = trainers.scout.party.pop_back()
+	check(not Records.validate("trainers",trainers.scout).is_empty(),"Reject short triple roster")
+	trainers.scout.party.append(last_member)
+	trainers.scout.erase("triple")
+	trainers.scout.double=true
 	trainers.scout.ai=2
 	check(not Records.validate("trainers",trainers.scout).is_empty(),"Unsupported AI rejected")
 	trainers.scout.ai=7

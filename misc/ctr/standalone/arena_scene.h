@@ -55,6 +55,9 @@ static void arena_scene(int start, float t, uint32_t ground) {
 		if (fight.horde) {
 			x[k] = foe ? 1.13f * (rank - 2) - (active_size(1) ? .32f : 1.1f) : 0;
 			z[k] = foe ? -1.35f - (rank % 2) * .68f : 1.24f;
+		} else if (fight.foes == 3) {
+			x[k] = (foe ? 1.65f : 1.38f) * (rank - 1);
+			z[k] = foe ? -1.7f : 1.16f;
 		} else if (fight.foes == 2) {
 			x[k] = n == 1 ? 0 : foe ? (rank ? 1.24f : -1.24f)
 									: (rank ? .93f : -1.19f);
@@ -67,7 +70,7 @@ static void arena_scene(int start, float t, uint32_t ground) {
 		if (!lane_on_stage(k) || (!foe && phase == ARRIVE_FOE) || (foe && caught_rewards())) {
 			continue;
 		}
-		float r = n == 5 ? .65f : n == 2 ? 1.07f
+		float r = n == 5 ? .65f : n == 3 ? .78f : n == 2 ? 1.07f
 										 : 1.27f;
 		if (!ruby_terrain) {
 			disc(x[k], .006f, z[k], r, r * .86f, ink(0xc5e580));
@@ -99,7 +102,7 @@ static void arena_scene(int start, float t, uint32_t ground) {
 		}
 		scale[k] = amount * body_scale(a->p.id);
 		y[k] = .04f + (poses[k].slot ? 0 : .054f * fabsf(sinf(t + k)));
-		if (fight.horde) {
+		if (fight.horde || fight.foes == 3) {
 			// Keep a large player form below the distant encounter row.
 			scale[k] = fminf((foe ? .88f : .82f) * amount, scale[k]);
 		}

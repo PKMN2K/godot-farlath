@@ -125,7 +125,7 @@ static int trainer_score(int flags, const Partner *user, const TrainerOption *o,
 // The maximum is over pairs, not over four moves followed by a target roll.
 // An ally below the starting score is ineligible even if all foes score less.
 static int trainer_pick(const Partner *user, const TrainerOption *options, int count, int age, bool reserve_available) {
-	int ties[4 * 3], n = 0, best = 0;
+	int ties[4 * 5], n = 0, best = 0;
 	int flags = trainers[trainer_id].ai;
 	int shared = flags & AI_DOUBLE ? roll(256) : 0;
 	for (int i = 0; i < count; i++) {

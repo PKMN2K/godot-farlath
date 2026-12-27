@@ -48,6 +48,9 @@ static BattleView command_view(int near_size, int far_size, int foes) {
 		{ { { 2.00f, 2.80f, 6.20f }, { -.30f, .40f, 0 } }, { { 3.27f, 3.23f, 6.52f }, { -.30f, .75f, 0 } }, { { 3.53f, 3.48f, 6.98f }, { -.30f, .80f, 0 } } },
 		{ { { 2.77f, 3.88f, 6.50f }, { -.70f, .20f, 0 } }, { { 2.76f, 4.20f, 7.29f }, { -.70f, .55f, 0 } }, { { 3.97f, 3.63f, 7.60f }, { -.70f, .90f, 0 } } }
 	};
+	if (foes == 3) {
+		return (BattleView){ { .23f, 2.98f, 5.87f }, { 0, .40f, 0 } };
+	}
 	if (foes == 5) {
 		Point eye = far_size ? pt(1.30f, 2.80f, 5.70f) : pt(2.50f, 2.40f, 4.80f);
 		return (BattleView){ eye, { 0, .50f, 0 } };

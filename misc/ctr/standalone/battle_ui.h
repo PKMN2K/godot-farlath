@@ -292,8 +292,8 @@ static void arena_stats(void) {
 		if (!lane_on_stage(i) || (foe && (phase == THROW || phase == REGISTER || caught_rewards())) || (!foe && phase == ARRIVE_FOE)) {
 			continue;
 		}
-		int n = foe ? fight.foes : fight.players, j = i - start_of(foe), width = n == 5 ? 79 : 155;
-		int x = foe ? (n == 5 ? 3 + j * 79 : n == 2 ? 9 + j * 228
+		int n = foe ? fight.foes : fight.players, j = i - start_of(foe), width = n == 5 ? 79 : n == 3 ? 132 : 155;
+		int x = n == 3 ? 2 + 132 * j : foe ? (n == 5 ? 3 + j * 79 : n == 2 ? 9 + j * 228
 													: 236)
 					: 9 + 228 * i,
 			y = foe ? 4 : 195;
@@ -396,7 +396,7 @@ static void battle(void) {
 	ui_draw(bottom, UI_BAR, 160, 0, 160, 32, true);
 	snprintf(s, sizeof s, "TURN %02d", turns_done + 1);
 	label(bottom, 10, 4, s, 1, CYAN, 11);
-	center(bottom, 160, 4, arena_active && fight.horde ? "WILD HORDE" : arena_active && fight.foes == 2 ? "DOUBLE BATTLE"
+	center(bottom, 160, 4, arena_active && fight.horde ? "WILD HORDE" : arena_active && fight.foes == 3 ? "TRIPLE BATTLE" : arena_active && fight.foes == 2 ? "DOUBLE BATTLE"
 					: trainer_id < 0																	? "WILD ENCOUNTER"
 																										: trainers[trainer_id].name,
 			1, GOLD, 25);
@@ -405,7 +405,10 @@ static void battle(void) {
 		Pixel state = i < party_index ? INK : i == party_index ? GOLD
 															   : WHITE;
 		if (arena_active) {
-			bool active = (alive(FOES) && unit_at(FOES)->index == i) || (alive(FOES + 1) && unit_at(FOES + 1)->index == i);
+			bool active = false;
+			for (int k = FOES; k < FOES + fight.foes; ++k) {
+				active |= alive(k) && unit_at(k)->index == i;
+			}
 			state = trainer_id < 0 || fight.bench[i].hp ? WHITE : active ? GOLD
 																		 : INK;
 		}
@@ -502,6 +505,10 @@ static void battle(void) {
 				m->power, m->accuracy);
 		center(bottom, 160, 173, s, 1, GOLD, 45);
 	} else if (menu == COMMAND) {
+		if (arena_active && can_shift(fight.owner)) {
+			panel(bottom, 230, 46, 88, 28, NIGHT);
+			center(bottom, 274, 56, "Y  Shift", 1, GOLD, 16);
+		}
 		for (int i = 0; i < 2; i++) {
 			if (frame < ability_until[i]) {
 				panel(bottom, 7, 40 + i * 14, 306, 14, NIGHT);

@@ -344,8 +344,8 @@ static int raw_speed(Partner p) {
 	p.changed_ability = -1;
 	return stat_value(&p, 5, 0);
 }
-static void draw_attention(Unit *u, bool powder) {
-	if (u->redirect) {
+static void draw_attention(Unit *u, bool powder, bool spotlight = false) {
+	if (u->redirect && (!spotlight || u->spotlight)) {
 		return;
 	}
 	int order = 0;
@@ -354,6 +354,7 @@ static void draw_attention(Unit *u, bool powder) {
 	}
 	u->redirect = order + 1;
 	u->redirect_powder = powder;
+	u->spotlight = spotlight;
 }
 static void field_effect(int pos, int target, int effect, const Move *m, int slot) {
 	Unit *a = unit_at(pos), *b = unit_at(target);
@@ -803,16 +804,9 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 			own->quick = true;
 			break;
 		case 307: {
-			int j = mate(pos);
-			if (j >= 0) {
-				Unit old = *a;
-				*a = fight.u[j];
-				fight.u[j] = old;
-				for (int k = fight.current; k < fight.total; k++) {
-					if (fight.order[k].actor == j) {
-						fight.order[k].actor = pos;
-					}
-				}
+			int opposite = start_of(side) + end_of(side) - 1 - pos;
+			if (!fight.horde && opposite != pos && alive(opposite)) {
+				exchange_positions(pos, opposite);
 			}
 			break;
 		}
@@ -859,7 +853,7 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 			}
 		} break;
 		case 388:
-			draw_attention(b, false);
+			draw_attention(b, false, true);
 			break;
 		case 390:
 			a->laser_focus = 2;
@@ -1451,9 +1445,10 @@ static void apply_secondary(int pos, int target, int rule, const Move *m, int sl
 			b->levitate = b->telekinesis = 0;
 			break;
 		case 289: {
-			int other = mate(target);
-			if (other >= 0) {
-				hurt_unit(unit_at(other), ceiling_hp(&unit_at(other)->p) / 16);
+			for (int other = start_of(team_of(target)); other < end_of(team_of(target)); ++other) {
+				if (target != other && alive(other) && adjacent(target, other)) {
+					hurt_unit(unit_at(other), ceiling_hp(&unit_at(other)->p) / 16);
+				}
 			}
 			break;
 		}
@@ -1794,16 +1789,16 @@ static int redirect_target(int pos, int dst, const Move *m) {
 	int center = -1;
 	// A center of attention draws opposing single-target attacks first.
 	// A replacement never inherits a departing battler's attention.
-	if (dst >= 0 && team_of(dst) != side) {
+	if (dst >= 0) {
 		for (int k = start_of(!side); k < end_of(!side); ++k) {
 			Unit *u = unit_at(k);
-			if (!alive(k) || !u->redirect || alive(u->carrier)) {
+			if (!alive(k) || !u->redirect || !in_range(pos, k, m) || alive(u->carrier)) {
 				continue;
 			}
 			if (u->redirect_powder && (has_type(&user->p, 4) || named_ability(user, "Overcoat") || active_item(user, "Safety Goggles"))) {
 				continue;
 			}
-			if (center < 0 || u->redirect < unit_at(center)->redirect) {
+			if (center < 0 || (u->spotlight != unit_at(center)->spotlight ? u->spotlight : u->redirect < unit_at(center)->redirect)) {
 				center = k;
 			}
 		}
@@ -1816,11 +1811,20 @@ static int redirect_target(int pos, int dst, const Move *m) {
 	}
 	int fastest = -1;
 	for (int k = 0; k < LANES; ++k) {
-		if (k != pos && alive(k) && draws_element(unit_at(k), m->type) && (fastest < 0 || agent_speed(k) > agent_speed(fastest))) {
+		if (k != pos && alive(k) && in_range(pos, k, m) && draws_element(unit_at(k), m->type) && (fastest < 0 || agent_speed(k) > agent_speed(fastest))) {
 			fastest = k;
 		}
 	}
 	return fastest >= 0 ? fastest : dst;
+}
+static int pick_opponent(int pos, const Move *m) {
+	int side = !team_of(pos), dst = -1, count = 0;
+	for (int k = start_of(side); k < end_of(side); ++k) {
+		if (alive(k) && in_range(pos, k, m) && !roll(++count)) {
+			dst = k;
+		}
+	}
+	return dst;
 }
 static int target_mask(int pos, int dst, const Move *m, int rule) {
 	int side = team_of(pos), mask = 0;
@@ -1829,7 +1833,7 @@ static int target_mask(int pos, int dst, const Move *m, int rule) {
 		case ALL_FOES:
 		case EVERYONE:
 			for (int k = 0; k < LANES; k++) {
-				if (alive(k) && (m->aim == EVERYONE || (m->aim == ALL_OTHER ? k != pos : team_of(k) != side))) {
+				if (alive(k) && (m->aim == EVERYONE || in_range(pos, k, m)) && (m->aim == EVERYONE || (m->aim == ALL_OTHER ? k != pos : team_of(k) != side))) {
 					mask |= 1 << k;
 				}
 			}
@@ -1840,9 +1844,9 @@ static int target_mask(int pos, int dst, const Move *m, int rule) {
 		case WHOLE_FIELD:
 			return 1 << pos;
 		case ALLY_ONLY:
-			return alive(dst) && dst != pos && team_of(dst) == side ? 1 << dst : 0;
+			return alive(dst) && in_range(pos, dst, m) && dst != pos && team_of(dst) == side ? 1 << dst : 0;
 		case SELF_OR_ALLY:
-			return alive(dst) && team_of(dst) == side ? 1 << dst : 0;
+			return alive(dst) && in_range(pos, dst, m) && team_of(dst) == side ? 1 << dst : 0;
 		case FOE_FIELD:
 			dst = choose_live(!side, false);
 			break;
@@ -1852,15 +1856,21 @@ static int target_mask(int pos, int dst, const Move *m, int rule) {
 			}
 		// fall through
 		case RANDOM_FOE:
-			dst = choose_live(!side, true);
+			dst = pick_opponent(pos, m);
 			break;
 		default:
+			if (rule == 89 || rule == 144 || rule == 227 || rule == 26) {
+				return alive(dst) && team_of(dst) != side ? 1 << dst : 0;
+			}
+			if (fight.foes == 3 && alive(dst) && (dst == pos || !in_range(pos, dst, m))) {
+				return 0;
+			}
 			if (!alive(dst) || dst == pos || (m->aim == ONE_FOE && team_of(dst) == side)) {
-				dst = choose_live(!side, true);
+				dst = pick_opponent(pos, m);
 			}
 			break;
 	}
-	if (m->aim != FOE_FIELD && m->aim != REACTIVE && rule != 89 && rule != 144 && rule != 227) {
+	if (m->aim != FOE_FIELD && m->aim != REACTIVE) {
 		dst = redirect_target(pos, dst, m);
 	}
 	return dst < 0 ? 0 : 1 << dst;
@@ -1887,7 +1897,7 @@ static void spend_move_pp(int pos, int slot, int target, Move m) {
 	}
 	int side = !team_of(pos);
 	for (int i = start_of(side); i < end_of(side); ++i) {
-		if ((all || i == dst) && alive(i) && named_ability(unit_at(i), "Pressure")) {
+		if ((all || i == dst) && ((m.aim != ALL_FOES && m.aim != ALL_OTHER) || in_range(pos, i, &m)) && alive(i) && named_ability(unit_at(i), "Pressure")) {
 			++cost;
 		}
 	}
@@ -1963,7 +1973,11 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 	m.called = called;
 	int rule = id < 0 ? 254 : move_rule(moves + id);
 	if (!alive(target)) {
-		target = choose_live(!team_of(pos), true);
+		if (fight.foes == 3 && (m.aim == SELECT_ONE || m.aim == ONE_FOE)) {
+			target = pick_opponent(pos, &m);
+		} else {
+			target = choose_live(!team_of(pos), true);
+		}
 	}
 	if (target < 0) {
 		return;
@@ -2168,6 +2182,11 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 		}
 	}
 	int eject = -1, card = -1;
+	if (rule == 307 && (fight.horde || (fight.foes == 3 && pos == start_of(team_of(pos)) + 1) ||
+			!alive(start_of(team_of(pos)) + end_of(team_of(pos)) - 1 - pos) || fight.foes == 1)) {
+		announce("The move failed.");
+		return;
+	}
 	int mask = target_mask(pos, target, &m, rule);
 	if (rule == 366 || rule == 391) {
 		for (int i = 0; i < LANES; i++) {

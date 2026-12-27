@@ -36,7 +36,7 @@
 static int allowed_targets(int pos, const Move *m, int *out) {
 	int n = 0;
 	for (int j = 0; j < LANES; j++) {
-		if (alive(j)) {
+		if (alive(j) && in_range(pos, j, m)) {
 			bool ally = team_of(pos) == team_of(j);
 			switch (m->aim) {
 				case SELF_OR_ALLY:
@@ -154,7 +154,7 @@ static void queue_action(Choice c) {
 	c.speed = agent_speed(i);
 	c.tie = roll(65536);
 	c.priority = c.kind == RUN_AWAY ? 10 : c.kind == CHANGE ? 8
-			: c.kind == STRIKE								? 0
+			: (c.kind == STRIKE || c.kind == SHIFT_CENTER)								? 0
 															: 9;
 	if (c.kind == STRIKE && c.slot >= 0) {
 		const Move *m = technique(&u->p, c.slot);
@@ -179,6 +179,33 @@ static void order_actions(void) {
 		fight.order[j] = c;
 	}
 }
+static bool can_shift(int pos) {
+	return fight.foes == 3 && alive(pos) && pos != start_of(team_of(pos)) + 1;
+}
+static void shift_center(int pos) {
+	if (can_shift(pos)) {
+		exchange_positions(pos, start_of(team_of(pos)) + 1);
+	}
+}
+static void center_survivors() {
+	if (fight.foes == 3 && living(0) == 1 && living(1) == 1) {
+		int a = choose_live(0, false), b = choose_live(1, false);
+		if (!adjacent(a, b)) {
+			shift_center(a);
+			shift_center(b);
+		}
+	}
+}
+static int reserved_actions(int owner, int kind, int slot, int target) {
+	int count = 0;
+	for (int j = 0; j < owner; ++j) {
+		const Choice &p = fight.plan[j];
+		if (alive(j) && p.kind == kind && (slot < 0 || p.slot == slot) && (target < 0 || p.target == target)) {
+			++count;
+		}
+	}
+	return count;
+}
 static void arena_next(void);
 static void start_turn(void) {
 	fight.current = fight.total = 0;
@@ -189,7 +216,7 @@ static void start_turn(void) {
 		Unit *u = unit_at(i);
 		u->chosen = -1;
 		u->redirect = 0;
-		u->flinch = u->redirect_powder = u->helping = u->endure = u->magic_coat = u->snatch = u->powder = u->electrified = u->roost = false;
+		u->flinch = u->spotlight = u->redirect_powder = u->helping = u->endure = u->magic_coat = u->snatch = u->powder = u->electrified = u->roost = false;
 		u->received = u->guard = 0;
 		u->shell_hit = false;
 		if (!u->bide) {
@@ -359,6 +386,14 @@ static void arena_next(void) {
 				switch (c.kind) {
 					case PASS:
 						continue;
+					case SHIFT_CENTER:
+						if (!can_shift(c.actor)) {
+							continue;
+						}
+						shift_center(c.actor);
+						feedback_line("Shifted to the center!");
+						beat(SWITCH_IN, 550);
+						return;
 					case CHANGE:
 						if (team_of(c.actor)) {
 							if (c.target < 0 || c.target >= trainers[trainer_id].n || !fight.bench[c.target].hp || switch_blocked(c.actor)) {
@@ -494,6 +529,7 @@ static void arena_next(void) {
 				return;
 			}
 		}
+		center_survivors();
 		save_team();
 		turns_done++;
 		memset(fight.plan, 0, sizeof fight.plan);
@@ -504,7 +540,7 @@ static void arena_next(void) {
 static void advance_arena(void) {
 	switch (phase) {
 		case ARRIVE_FOE:
-			feedback_line(fight.players == 2 ? "Go, team!" : "Go, partner!");
+			feedback_line(fight.players > 1 ? "Go, team!" : "Go, partner!");
 			beat(ARRIVE_PLAYER, 580);
 			break;
 		case ARRIVE_PLAYER:
@@ -566,6 +602,10 @@ static void arena_commands(uint32_t keys, int tx, int ty) {
 		return;
 	}
 	if (menu == COMMAND) {
+		if (can_shift(fight.owner) && ((keys & KEY_Y) || ((keys & KEY_TOUCH) && ty >= 46 && ty < 74 && tx >= 230))) {
+			plan_command(SHIFT_CENTER, 0, 0);
+			return;
+		}
 		keys = ui_command_input(keys, tx, ty, &option);
 	}
 	int count = arena_count(), i = fight.owner;
@@ -647,9 +687,13 @@ static void arena_commands(uint32_t keys, int tx, int ty) {
 			option = fight.selected_move;
 			return;
 		}
-		if (menu == COMMAND && i && alive(0) && !unit_at(0)->locked && !unit_at(0)->charge) {
-			ask_actor(0);
-			return;
+		if (menu == COMMAND) {
+			for (int j = i - 1; j >= 0; --j) {
+				if (alive(j) && !unit_at(j)->locked && !unit_at(j)->charge) {
+					ask_actor(j);
+					return;
+				}
+			}
 		}
 		ask_actor(i);
 		return;
@@ -658,7 +702,7 @@ static void arena_commands(uint32_t keys, int tx, int ty) {
 		return;
 	}
 	if (menu == REPLACE || menu == PIVOT || menu == SWITCH) {
-		if (active_partner(option) || !roster.team[option].hp || (menu == SWITCH && i && fight.plan[0].kind == CHANGE && fight.plan[0].target == option)) {
+		if (active_partner(option) || !roster.team[option].hp || (menu == SWITCH && reserved_actions(i, CHANGE, -1, option))) {
 			feedback_line("Choose a healthy reserve.");
 			return;
 		}
@@ -684,12 +728,8 @@ static void arena_commands(uint32_t keys, int tx, int ty) {
 				feedback_line("You cannot run away.");
 				return;
 			}
-			fight.plan[0] = (Choice){ .actor = alive(0) ? 0 : i, .kind = RUN_AWAY };
-			if (fight.players == 2) {
-				fight.plan[1] = (Choice){ .actor = 1, .kind = PASS };
-			}
-			if (!alive(0)) {
-				fight.plan[1] = fight.plan[0];
+			for (int j = 0; j < fight.players; ++j) {
+				fight.plan[j] = (Choice){ .actor = j, .kind = j == i ? RUN_AWAY : PASS };
 			}
 			start_turn();
 			return;
@@ -718,8 +758,8 @@ static void arena_commands(uint32_t keys, int tx, int ty) {
 		}
 		const Move *m = technique(&a->p, option);
 		int n = allowed_targets(i, m, fight.targets);
-		if (m->aim == ALLY_ONLY && !n) {
-			feedback_line("No ally is in range.");
+		if (!n && (m->aim == ALLY_ONLY || m->aim == ONE_FOE || m->aim == SELECT_ONE)) {
+			feedback_line("No target is in range.");
 			return;
 		}
 		if (n > 1) {
@@ -748,7 +788,7 @@ static void arena_commands(uint32_t keys, int tx, int ty) {
 		if (item < 0) {
 			return;
 		}
-		if (i && fight.plan[0].kind == MEDICATE && fight.plan[0].slot == item && game.stock[item] < 2) {
+		if (reserved_actions(i, MEDICATE, item, -1) >= game.stock[item]) {
 			feedback_line("Already selected the last one.");
 			return;
 		}
@@ -765,7 +805,7 @@ static void arena_commands(uint32_t keys, int tx, int ty) {
 				feedback_line("Storage is full.");
 				return;
 			}
-			if (i && fight.plan[0].kind == CAPSULE_USE) {
+			if (reserved_actions(i, CAPSULE_USE, -1, -1)) {
 				feedback_line("Only one throw per turn.");
 				return;
 			}

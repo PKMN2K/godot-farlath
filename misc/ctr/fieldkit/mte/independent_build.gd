@@ -430,7 +430,7 @@ func _party(trainer: Dictionary, ids: Array, alternative: int) -> void:
 	_word(trainer.reward)
 	_word(trainer.party.size())
 	if multi:
-		var layout := int(trainer.get("double",false))
+		var layout := 1024 if trainer.get("triple",false) else int(trainer.get("double",false))
 		var bag: Array = trainer.get("bag",[])
 		if trainer.has("ai") or not bag.is_empty():
 			# Old MTEA files store just 0 or 1 here. Keep their layout intact.
