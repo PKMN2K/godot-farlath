@@ -679,8 +679,8 @@ fresh automatic adjustment unless a battle height is supplied. Settings are
 per form. An existing explicit Small, Medium or Large selection is preserved.
 Older compiled worlds and flat sprites retain their preset sizes.
 
-Plain glTF uses metres. Legacy MTE battler exports and Blender ORAS exports
-use centimetres. A GLB can provide a top-level extras object like this one.
+Plain glTF uses meters. Legacy MTE battler exports and Blender ORAS exports
+use centimeters. A GLB can provide a top-level extras object like this one.
 
 ```json
 {"extras":{"MTE_OR_battle":{"cm_per_unit":1,"cm_height":200,"cm_adjust_height":130,"camera_class":1}}}
@@ -690,7 +690,7 @@ The material converter accepts `--battle-config` pointing to the eighth
 member of the matching model group from a local Rev 2 archive. It reads a
 raw or compressed configuration. The model record takes precedence over
 measurement. When no height is supplied, MTE measures the transformed
-upright mesh in centimetres. For a long-bodied model with a native length
+upright mesh in centimeters. For a long-bodied model with a native length
 reference, carry that reference in the GLB. Never interpret the entire tail
 as standing height.
 
