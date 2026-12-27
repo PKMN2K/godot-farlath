@@ -295,7 +295,7 @@ func run() -> void:
 		bytes=build.buffer.data_array
 		var offset := 4
 		if "--trainer-ai" in args and args.size()>3:
-			check(bytes.decode_u32(offset)==0x4245544d,"GLB size classes")
+			check(bytes.decode_u32(offset)==Build.BattleScale.MAGIC,"GLB size classes and spans")
 			offset+=4
 		check(bytes.decode_u32(0)==0x4345544d and bytes.decode_u32(offset)==(0x4145544d if "--pacing" in args or "--generation" in args or "--trainer-ai" in args else 0x3945544d),"Surf pace preserves battle format")
 		var path := args[0] if args.size()>=2 else dir.path_join("trail.mtepack")

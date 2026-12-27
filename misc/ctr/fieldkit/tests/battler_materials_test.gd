@@ -1,6 +1,7 @@
 extends SceneTree
 ## Synthetic packet checks. Optionally pass a private project root with
 ## regenerated GLBs in models/ to exercise both storage modes.
+const Art = preload("res://mte/independent_art.gd")
 const Materials = preload("res://mte/battler_materials.gd")
 const Build = preload("res://mte/independent_build.gd")
 const Context = preload("res://mte/context.gd")
@@ -31,6 +32,13 @@ func fixture() -> PackedByteArray:
 	return b
 
 func synthetic() -> void:
+	# Two coincident leaves must keep opposing normals even across a UV seam.
+	var leaf := PackedFloat32Array([0,0,0,0,0, 0,0,1,1,0, 1,0,0,0,1, 1,
+			0,0,0,1,1, 1,0,0,0,0, 0,0,1,0,1, 1])
+	var normals := Art.object_normals(leaf)
+	check(normals.size()==6,"one normal per corner")
+	for i in normals.size():
+		check(normals[i]==Art.pack_normal(Vector3.UP if i<3 else Vector3.DOWN),"leaf orientation")
 	var counts := PackedInt32Array([3])
 	var b := fixture()
 	check(Materials.validate(b,counts)==128,"one active palette")
@@ -40,6 +48,31 @@ func synthetic() -> void:
 		var copy := b.duplicate()
 		copy.encode_u32(at,0xffffffff)
 		check(Materials.validate(copy,counts)<0,"bad packet at "+str(at))
+	var mapped := b.duplicate()
+	mapped.encode_u32(36,Materials.BIND_NORMAL)
+	check(Materials.validate(mapped,counts)<0,"normal map missing")
+	mapped.encode_u32(96,1)
+	check(Materials.validate(mapped,counts)<0,"unsupported normal format")
+	for bank in 2:
+		mapped.encode_u32(256+bank*16,0)
+		mapped.encode_u32(260+bank*16,0)
+	check(Materials.validate(mapped,counts)==256,"normal on unit 2")
+	var lit := mapped.duplicate()
+	lit.encode_u32(36,Materials.BIND_NORMAL|Materials.REFLECTION)
+	check(Materials.validate(lit,counts)<0,"missing response tables")
+	lit.resize(600+Materials.TABLE_BYTES)
+	lit.encode_u32(4,lit.size())
+	check(Materials.validate(lit,counts)<0,"image overlaps the table data")
+	for bank in 2:
+		lit.encode_u32(260+bank*16,Materials.TABLE_BYTES)
+	check(Materials.validate(lit,counts)==256+Materials.TABLE_BYTES,"separate lookup and image data")
+	lit.encode_u32(344,0x1000000)
+	check(Materials.validate(lit,counts)<0,"response entries must fit in 24 bits")
+	lit.encode_u32(344,0)
+	lit.encode_u32(136,15<<16)
+	check(Materials.validate(lit,counts)<0,"intermediate alpha is active on opaque surfaces")
+	mapped.encode_u32(36,Materials.BIND_NORMAL|1)
+	check(Materials.validate(mapped,counts)<0,"effect and normal conflict")
 	var animation := Animation.new()
 	animation.length=2.0/30
 	var actions := {9:{"animation":animation}}
@@ -67,14 +100,18 @@ func compile_model(name: String, inline_data: bool) -> Dictionary:
 	DirAccess.make_dir_recursive_absolute(folder)
 	if not check(build.large.begin(folder,"",Callable()),build.large.error): return {}
 	var result := {}
-	if check(build._partners(data,[key]),name+" "+build.error):
+	if check(build._partners(data,[key],{"check":{}}),name+" "+build.error):
 		var desc := build.buffer.data_array
-		check(desc.decode_u32(20)==7 and desc.decode_u32(24)>=32 and desc.decode_u32(28)==12,name+" material descriptor")
+		var glb := FileAccess.get_file_as_bytes(Context.root.path_join("models").path_join(name))
+		var doc: Dictionary = JSON.parse_string(glb.slice(20,20+glb.decode_u32(12)).get_string_from_utf8())
+		var expected := 7 if doc.get("extensions",{}).has("KHR_materials_variants") else 3
+		check(desc.decode_u32(20)==expected and desc.decode_u32(24)>=32 and desc.decode_u32(28)==12,name+" material descriptor")
 		build.large.file.close()
 		var stream := FileAccess.get_file_as_bytes(build.large.root.path_join("stream.bin"))
 		if not inline_data: stream=stream.slice(20)
 		check(stream.size()==build.large.size,name+" stream length")
-		result={"descriptor":desc,"stream":stream}
+		check(build.battle_profiles.has("check"),name+" battle measurement")
+		result={"descriptor":desc,"stream":stream,"profile":build.battle_profiles.get("check",{})}
 	DirAccess.remove_absolute(build.large.root.path_join("stream.bin"))
 	DirAccess.remove_absolute(build.large.root)
 	DirAccess.remove_absolute(folder)

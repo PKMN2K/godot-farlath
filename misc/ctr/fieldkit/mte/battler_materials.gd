@@ -8,6 +8,9 @@ const BPP := [32,24,16,16,16,16,16,8,8,8,4,4,4,8]
 const SURFACE := 216
 const HEADER := 32
 const UNITS := 3
+const BIND_NORMAL := 32
+const REFLECTION := 64
+const TABLE_BYTES := 3072
 
 static func extract(data: PackedByteArray, doc: Dictionary, parts: Array) -> Dictionary:
 	var extensions = doc.get("extensions",{})
@@ -44,7 +47,7 @@ static func extract(data: PackedByteArray, doc: Dictionary, parts: Array) -> Dic
 	return {"data":bytes,"budget":budget}
 
 static func valid_stages(b: PackedByteArray, at: int) -> bool:
-	var effect := bool(b.decode_u32(at+4)&1)
+	var effect := bool(b.decode_u32(at+4)&(1|REFLECTION))
 	var alpha := bool(b.decode_u32(at+8)&1)
 	if not effect and not alpha: return true
 	for stage in range(at+96,at+SURFACE,20):
@@ -71,9 +74,18 @@ static func validate(b: PackedByteArray, counts: PackedInt32Array) -> int:
 	var samples := tracks + curves*16
 	if uv<samples or (uv-samples)%8 or pixels!=uv+vertices*8 or pixels>b.size(): return -1
 	var total := 0
+	var prefix := 0
 	for i in parts:
 		var p := HEADER + i*SURFACE
-		if counts[i]<=0 or counts[i]%3 or b.decode_u32(p)!=counts[i] or b.decode_u32(p+4)>31 or not valid_stages(b,p): return -1
+		if counts[i]<=0 or counts[i]%3 or b.decode_u32(p)!=counts[i] or b.decode_u32(p+4)>127 or not valid_stages(b,p): return -1
+		if b.decode_u32(p+4)&REFLECTION:
+			prefix=parts*TABLE_BYTES
+			if not b.decode_u32(p+4)&BIND_NORMAL or pixels+prefix>b.size(): return -1
+		if b.decode_u32(p+4)&BIND_NORMAL:
+			var normal := b.decode_u32(p+64)
+			if b.decode_u32(p+4)&1 or not normal or normal>textures: return -1
+			for bank in 2:
+				if b.decode_u32(images+(normal-1)*32+bank*16+8)>1: return -1
 		total+=counts[i]
 		for unit in UNITS:
 			var j := p+16+24*unit
@@ -81,7 +93,9 @@ static func validate(b: PackedByteArray, counts: PackedInt32Array) -> int:
 			for k in range(j+8,j+24,4):
 				if not absf(b.decode_float(k))<4096: return -1
 	if total!=vertices: return -1
-	var cost := [0,0]
+	for word in range(pixels,pixels+prefix,4):
+		if b.decode_u32(word)>0xffffff: return -1
+	var cost := [prefix,prefix]
 	for i in textures:
 		for palette in 2:
 			var p := images + i*32 + palette*16
@@ -91,7 +105,7 @@ static func validate(b: PackedByteArray, counts: PackedInt32Array) -> int:
 			var offset := b.decode_u32(p+12)
 			if mini(w,h)<8 or maxi(w,h)>1024 or w!=nearest_po2(w) or h!=nearest_po2(h) or format>=BPP.size(): return -1
 			var size: int = (w*h*BPP[format])>>3
-			if offset%4 or pixels+offset+size>b.size(): return -1
+			if offset<prefix or offset%4 or pixels+offset+size>b.size(): return -1
 			cost[palette]+=size
 	var next := 0
 	var seen := {}

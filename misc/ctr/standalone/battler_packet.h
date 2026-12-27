@@ -43,7 +43,12 @@ enum { EFFECT = 1,
 	BLEND = 2,
 	DEPTH_WRITE = 4,
 	IRIS = 8,
-	CULL = 16 };
+	CULL = 16,
+	BIND_NORMAL = 32,
+	REFLECTION = 64 };
+
+// Signed red, green and blue PICA lookup tables precede the image data.
+constexpr unsigned TABLE_BYTES = 3 * 256 * sizeof(uint32_t);
 
 struct Header {
 	uint32_t magic, bytes, pixels, vertices, surfaces, textures, tracks, corners;
@@ -94,7 +99,7 @@ inline bool header_ok(const Header &h, unsigned bytes, unsigned vertices) {
 inline bool valid_stages(const Surface &s) {
 	for (const auto &stage : s.stages) {
 		for (unsigned channel = 0; channel < 2; ++channel) {
-			if (!(s.flags & EFFECT) && (!channel || !(s.alpha & 1))) {
+			if (!(s.flags & (EFFECT | REFLECTION)) && (!channel || !(s.alpha & 1))) {
 				continue;
 			}
 			unsigned shift = channel * 16;
@@ -135,10 +140,24 @@ struct View {
 		values = reinterpret_cast<const Offset *>(tracks + h->tracks);
 		corners = reinterpret_cast<const Corner *>(static_cast<const uint8_t *>(data) + h->corners);
 		unsigned remaining = vertices;
+		unsigned prefix = 0;
 		for (unsigned i = 0; i < h->surfaces; ++i) {
 			const Surface &s = surfaces[i];
-			if (!s.count || s.count > remaining || s.count % 3 || s.flags > 31 || !valid_stages(s)) {
+			if (!s.count || s.count > remaining || s.count % 3 || s.flags > 127 || !valid_stages(s)) {
 				return false;
+			}
+			if (s.flags & REFLECTION) {
+				prefix = h->surfaces * TABLE_BYTES;
+				if (!(s.flags & BIND_NORMAL) || prefix > bytes - h->pixels) {
+					return false;
+				}
+			}
+			if (s.flags & BIND_NORMAL) {
+				unsigned image = s.unit[2].image;
+				if ((s.flags & EFFECT) || !image || image > h->textures ||
+						images[2 * image - 2].format > 1 || images[2 * image - 1].format > 1) {
+					return false;
+				}
 			}
 			remaining -= s.count;
 			for (const Unit &u : s.unit) {
@@ -156,7 +175,7 @@ struct View {
 			const Image &im = images[i];
 			if (im.w < 8 || im.h < 8 || im.w > 1024 || im.h > 1024 ||
 					(im.w & (im.w - 1)) || (im.h & (im.h - 1)) || !im.size() ||
-					(im.start & 3) || im.start > bytes - h->pixels || im.size() > bytes - h->pixels - im.start) {
+					im.start < prefix || (im.start & 3) || im.start > bytes - h->pixels || im.size() > bytes - h->pixels - im.start) {
 				return false;
 			}
 		}

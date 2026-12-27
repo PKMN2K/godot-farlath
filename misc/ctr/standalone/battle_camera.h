@@ -80,8 +80,61 @@ static int active_size(int side) {
 	return largest;
 }
 static float body_scale(int id) {
+	// MTBS restores the physical span removed by vertex quantization.
+	// Legacy worlds and flat sprites keep their original size presets.
+	static const volatile char protocol[] = "MTE-OR-BATTLE/1";
+	if (protocol[0] == 'M' && species[id].battle_span > 0.f) {
+		return species[id].battle_span;
+	}
 	static const float sizes[] = { .62f, 1.02f, 1.47f };
 	return sizes[species[id].battle_size];
+}
+// Match the actual lane positions, including asymmetric and horde formations.
+static Point battle_lane(int k) {
+	float x, z;
+	bool foe = team_of(k);
+	int n = foe ? fight.foes : fight.players, rank = k - start_of(foe);
+	// Keep five lanes clear of the touch-target labels. The single
+	// lanes are identical to those in the legacy single-battle path.
+	if (fight.horde) {
+		x = foe ? 1.13f * (rank - 2) - (active_size(1) ? .32f : 1.1f) : 0;
+		z = foe ? -1.35f - (rank % 2) * .68f : 1.24f;
+	} else if (fight.foes == 3) {
+		x = (foe ? 1.65f : 1.38f) * (rank - 1);
+		z = foe ? -1.7f : 1.16f;
+	} else if (fight.foes == 2) {
+		x = n == 1 ? 0 : foe ? (rank ? 1.24f : -1.24f)
+							 : (rank ? .93f : -1.19f);
+		z = foe ? -1.82f : 1.16f;
+	} else {
+		x = 0;
+		z = foe ? -2.2f : 2.f;
+	}
+	return pt(x, 0.f, z);
+}
+// Preserve the proportions within a group if the formation is crowded.
+// A single multiplier keeps every model and hit anchor in the same units.
+static float formation_scale(void) {
+	if (!arena_active || fight.foes < 2) {
+		return 1.f;
+	}
+	float limit = 1.f;
+	for (int k = 0; k < LANES; ++k) {
+		if (!lane_on_stage(k)) {
+			continue;
+		}
+		int id = unit_at(k)->p.id;
+		float span = body_scale(id);
+		if (fight.horde || fight.foes == 3) {
+			limit = fminf(limit, (team_of(k) ? .88f : .82f) / span);
+		} else {
+			const Mesh *m = meshes + species[id].art;
+			if (m->n && m->radius > 0.f) {
+				limit = fminf(limit, (team_of(k) ? 1.20f : 1.02f) / (m->radius * span));
+			}
+		}
+	}
+	return limit;
 }
 static Point between(Point a, Point b, float t) {
 	return pt(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), a.z + t * (b.z - a.z));
@@ -111,19 +164,73 @@ static float mesh_distance(float x, float y, float z, float yaw, float pitch, fl
 	}
 	return distance;
 }
+// Sample a fixed pair of idle poses once per resident mesh. In particular,
+// fins and hovering bodies can sit well above their bind-pose box. Return
+// the scratch range right away and never advance the animation clock.
+static const Mesh *idle_bounds(int art_id) {
+	Mesh *m = meshes + art_id;
+	if (!m->n || m->idle_radius >= 0.f) {
+		return m;
+	}
+	m->idle_min = 0.f;
+	m->idle_max = m->height;
+	m->idle_radius = m->radius;
+	int samples = motions[art_id].slot[PET_IDLE].samples;
+	if (!samples || !motions[art_id].weights) {
+		return m;
+	}
+	int cursor = cursor3d, count = skin_count;
+	float low = 1e6f, high = -1e6f, r2 = 0.f;
+	for (int frame = 0; frame < samples; frame += (samples + 1) / 2) {
+		int start = skin_vertices(art_id, PET_IDLE, (float)frame);
+		if (start < 0) {
+			break;
+		}
+		for (int i = 0; i < m->n; ++i) {
+			Point p = stream[start + i].p;
+			low = fminf(low, p.y);
+			high = fmaxf(high, p.y);
+			r2 = fmaxf(r2, p.x * p.x + p.z * p.z);
+		}
+		cursor3d = cursor;
+		skin_count = count;
+	}
+	if (high > low) {
+		m->idle_min = low;
+		m->idle_max = high;
+		m->idle_radius = sqrtf(r2);
+	}
+	return m;
+}
 static float fit_model(int id, float z, Point aim, float yaw, float pitch, float lens, float distance) {
-	const Mesh *m = meshes + species[id].art;
+	const Mesh *m = idle_bounds(species[id].art);
 	if (!m->n) {
 		return distance;
 	}
 	float size = body_scale(id);
-	return fmaxf(distance, mesh_distance(-aim.x, -aim.y, z - aim.z, yaw, pitch, lens, m->radius * size, m->height * size));
+	float low = m->idle_min * size, high = m->idle_max * size;
+	return fmaxf(distance, mesh_distance(-aim.x, low - aim.y, z - aim.z, yaw, pitch, lens, m->idle_radius * size, high - low));
+}
+// On a 400 x 240 command screen keep the opponent below its top HP
+// plate and the near partner above the lower plate. Only the dolly moves.
+static float plate_distance(int id, bool near_side, Point aim, float yaw, float pitch, float lens) {
+	const Mesh *m = idle_bounds(species[id].art);
+	if (!m->n) {
+		return 0.f;
+	}
+	float size = body_scale(id);
+	float y = (near_side ? m->idle_min : m->idle_max) * size + (near_side ? .04f : .11f);
+	float z = near_side ? 2.f : -2.2f;
+	float front = cosf(yaw) * (z - aim.z) - sinf(yaw) * aim.x;
+	float dy = y - aim.y, e = sinf(pitch), h = cosf(pitch);
+	float gain = near_side ? -lens * (120.f / 74.f) : lens * (120.f / 78.f);
+	return (front * h + dy * e) + (dy * h - front * e) * gain + m->idle_radius * size * fabsf(h - e * gain);
 }
 static float fit_pair(int near_id, int far_id, Point aim, float yaw, float pitch, float lens, float distance) {
 	distance = fit_model(near_id, 2.f, aim, yaw, pitch, lens, distance);
 	return fit_model(far_id, -2.2f, aim, yaw, pitch, lens, distance);
 }
-static void look_at(BattleView view, float lens, float bank, int near_id, int far_id) {
+static void look_at(BattleView view, float lens, float bank, int near_id, int far_id, bool formation = false) {
 	Point e = view.eye, a = view.aim;
 	float x = e.x - a.x, y = e.y - a.y, z = e.z - a.z;
 	float horizontal = sqrtf(x * x + z * z);
@@ -131,6 +238,23 @@ static void look_at(BattleView view, float lens, float bank, int near_id, int fa
 	float distance = sqrtf(x * x + y * y + z * z);
 	if (near_id >= 0 && far_id >= 0) {
 		distance = fit_pair(near_id, far_id, a, yaw, pitch, lens, distance);
+		distance = fmaxf(distance, plate_distance(near_id, true, a, yaw, pitch, lens));
+		distance = fmaxf(distance, plate_distance(far_id, false, a, yaw, pitch, lens));
+	}
+	if (formation && arena_active) {
+		float scale = formation_scale();
+		for (int k = 0; k < LANES; ++k) {
+			if (!lane_on_stage(k)) {
+				continue;
+			}
+			Point p = battle_lane(k);
+			int id = unit_at(k)->p.id;
+			const Mesh *m = idle_bounds(species[id].art);
+			if (m->n) {
+				float factor = body_scale(id) * scale;
+				distance = fmaxf(distance, mesh_distance(p.x - a.x, m->idle_min * factor - a.y, p.z - a.z, yaw, pitch, lens, m->idle_radius * factor, (m->idle_max - m->idle_min) * factor));
+			}
+		}
 	}
 	banked_pose(a.x, a.y, a.z, yaw, pitch, distance, lens, bank);
 }
@@ -169,8 +293,9 @@ static void wild_view(float u, int id, LandingBounds shape) {
 	float distance = 1.87f + .40f * (1 - t) * (1 - t);
 	yaw *= TAU / 360;
 	float pitch = (3.51f + .42f * t) * TAU / 360, lens = focal_length(39.89f);
-	Point aim = pt(0, .54f * size, -2.2f);
-	distance *= fmaxf(1.f, size);
+	float height = model_height(id, size);
+	Point aim = pt(0, .54f * height, -2.2f);
+	distance *= fmaxf(1.f, height);
 	if (shape.high > shape.low) {
 		aim.y = .045f + .5f * (shape.high + shape.low);
 		distance = fmaxf(distance, mesh_distance(0, shape.low - aim.y, 0, yaw, pitch, lens, shape.radius, shape.high - shape.low));
@@ -200,8 +325,10 @@ static bool idle_view(int near_id, int id, uint32_t elapsed) {
 		float size = body_scale(id);
 		float lens = focal_length(12.82f) * (1 - t) + focal_length(31.76f) * t;
 		float yaw = (30.09f + .82f * t) * TAU / 360, pitch = (1.35f + 1.54f * t) * TAU / 360;
-		float distance = (2.8f + .65f * t) * fmaxf(1.f, size / .67f);
-		Point aim = pt(0, .57f * size, -2.2f);
+		const Mesh *m = idle_bounds(species[id].art);
+		float height = m->n ? (m->idle_max - m->idle_min) * size : model_height(id, size);
+		float distance = (2.8f + .65f * t) * fmaxf(1.f, height / .67f);
+		Point aim = pt(0, (m->n ? m->idle_min * size : 0.f) + .57f * height, -2.2f);
 		distance = fit_model(id, aim.z, aim, yaw, pitch, lens, distance);
 		pose(0, aim.y, aim.z, yaw, pitch, distance, lens);
 	}
@@ -220,8 +347,9 @@ static void entrance_view(bool player_side, float u, int id, LandingBounds shape
 	float yaw = (33.f - 2.7f * tail) * TAU / 360;
 	float pitch = -3.23f * TAU / 360;
 	float bank = (player_side ? 7.03f : -5.8f - .4f * tail) * TAU / 360;
-	float d = distance * fmaxf(.82f, size);
-	Point aim = pt(0, .55f * size, z);
+	float standing = model_height(id, size);
+	float d = distance * fmaxf(.82f, standing);
+	Point aim = pt(0, .55f * standing, z);
 	if (shape.high > shape.low) {
 		float height = shape.high - shape.low;
 		aim.y = .045f + .5f * (shape.high + shape.low);
@@ -266,7 +394,7 @@ static void battle_view(bool group, float u, float zoom) {
 		v.eye = between(v.eye, pt(.33f, .97f, .48f), zoom);
 		v.aim = between(v.aim, pt(0, .49f, -2.2f), zoom);
 	}
-	bool fit = n == 1 && phase != THROW && phase != BREAK_OUT && phase != REGISTER && !caught_rewards();
-	look_at(v, 3.73205081f, 0, fit ? near_id : -1, fit ? far_id : -1);
+	bool fit = phase != THROW && phase != BREAK_OUT && phase != REGISTER && !caught_rewards();
+	look_at(v, 3.73205081f, 0, fit && n == 1 ? near_id : -1, fit && n == 1 ? far_id : -1, fit && n > 1);
 }
 #endif // BATTLE_CAMERA_H

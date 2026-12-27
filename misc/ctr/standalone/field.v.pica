@@ -1,12 +1,19 @@
 ; Coordinates are in local space. The first matrix places a reusable mesh
 ; in the world and the second projects that world onto the rotated upper LCD.
-.fvec model[3], camera[4], tint, paint, maps[3]
+.fvec model[3], camera[4], tint, paint, maps[3], sun, eyeDir
+.bool shaded, mapped
+.constf rim(1.8, 0.0, 0.0, 0.0)
+.constf decode(-128.0, 0.5, -2.0, 0.000001)
+.constf shadow(0.715, 0.778, 0.846, 0.0)
+.constf ramp(4.0, 0.44, 1.0, 0.0)
 .constf unit(0.0, 1.0, 0.00392156863, 0.0)
 .out pos position
 .out uv texcoord0
 .out uv1 texcoord1
 .out uv2 texcoord2
 .out col color
+.out rot nquat
+.out look view
 .proc main
     ; paint.xy unpack a signed hull offset, zero for ordinary geometry.
     mul r3.xyz, paint.xxxx, v2
@@ -32,6 +39,72 @@
     mul r2.xyz, paint.zzzz, v2
     add r2.xyz, paint.wwww, r2
     mul r2.w, unit.zzzz, v2
-    mul col, tint, r2
+    mov r9.xyz, eyeDir
+    ifu shaded
+        ; v2 is the posed unit normal scaled for outline extrusion.
+        add r5.xyz, decode.xxx, v2
+        dp3 r5.w, r5, r5
+        max r5.w, decode.wwww, r5.wwww
+        rsq r5.w, r5.wwww
+        mul r5.xyz, r5.wwww, r5
+        ifu mapped
+            ; v3 aliases the immutable rest normal. Two reflections carry
+            ; the key back to bind space without translating it with a bone.
+            add r6.xyz, decode.xxx, v3
+            dp3 r6.w, r6, r6
+            max r6.w, decode.wwww, r6.wwww
+            rsq r6.w, r6.wwww
+            mul r6.xyz, r6.wwww, r6
+            add r7.xyz, r5, r6
+            dp3 r7.w, r7, r7
+            max r7.w, decode.wwww, r7.wwww
+            rsq r7.w, r7.wwww
+            mul r7.xyz, r7.wwww, r7
+            dp3 r8.w, sun, r7
+            mul r8.xyz, decode.zzz, r8.www
+            mul r8.xyz, r8, r7
+            add r8.xyz, sun, r8
+            dp3 r8.w, r6, r8
+            mul r7.xyz, decode.zzz, r8.www
+            mul r7.xyz, r7, r6
+            add r8.xyz, r7, r8
+            ; Carry the key to the signed normal-view tables.
+            mov r9.xyz, r8
+            mul r8.xyz, decode.yyy, r8
+            add r2.xyz, decode.yyy, r8
+            dp3 r10.w, eyeDir, r5
+            max r10.w, r10.wwww, -r10.wwww
+            add r10.w, unit.yyyy, -r10.wwww
+            max r10.w, decode.wwww, r10.wwww
+            lg2 r10.w, r10.wwww
+            mul r10.w, rim.xxxx, r10.wwww
+            ex2 r10.w, r10.wwww
+            mul r2.w, eyeDir.wwww, r10.wwww
+        .else
+            ; A short transition between cool shadow and native pigment.
+            dp3 r6.x, sun, r5
+            mul r6.x, ramp.x, r6.x
+            add r6.x, ramp.y, r6.x
+            max r6.x, unit.x, r6.x
+            min r6.x, unit.y, r6.x
+            add r7.xyz, unit.yyy, -r6.xxx
+            mul r7.xyz, shadow, r7
+            add r2.xyz, r7, r6.xxx
+            ; Scenery alone stores the original occlusion in vertex alpha.
+            add r6.x, unit.y, -r2.w
+            mul r6.x, sun.w, r6.x
+            add r6.x, unit.y, -r6.x
+            mul r2.xyz, r6.xxx, r2
+            add r6.w, sun.w, r2.w
+            add r2.w, sun.w, r6.w
+            min r2.w, unit.y, r2.w
+            mul r2, tint, r2
+        .end
+    .else
+        mul r2, tint, r2
+    .end
+    mov rot, unit.xxxy
+    mov look.xyz, r9
+    mov col, r2
     end
 .end

@@ -411,7 +411,7 @@ func _preview() -> void:
 				animate.set_pressed_no_signal(current.get("animated",false))
 				animate.disabled = not clips.has(1) and not animate.button_pressed
 				animate.text = "Use battle animations (%d)" % clips.size() if clips.has(1) else "Requires a rig and 01 Idle action"
-				animate.tooltip_text = "\n".join(titles)
+				animate.tooltip_text = "Play the assigned idle on the Stats and Moves pages.\n"+"\n".join(titles)
 			assigned.text = entry.get("name",current.file.get_file().left(12)+"."+current.file.get_extension())
 			if (_key()=="hero" or _key().begins_with("actor:")) and current.file.ends_with(".glb"):
 				var hero := _key()=="hero"

@@ -89,13 +89,16 @@ static void draw_building(int id, float x, float y, float z, float scale) {
 		d = m.after;
 	}
 	transform(x, y, z, 0, scale);
+	surface_light(mesh.normals, false, .55f);
 	draw(mesh.start, a, mesh.tex);
 	draw(mesh.start + b, c - b, mesh.tex);
 	draw(mesh.start + d, mesh.n - d, mesh.tex);
 	float angle = -1.53589f * door_pass.swing;
 	float s = sinf(angle), q = 1 - cosf(angle);
 	transform(x + m.right * q - m.rear * s, y, z + m.rear * q + m.right * s, angle, scale);
+	surface_light(mesh.normals, false, .55f);
 	draw(mesh.start + m.first, m.end - m.first, mesh.tex);
+	surface_light(false);
 }
 
 // An unpainted linked tile gets a complete door of its own. Never put

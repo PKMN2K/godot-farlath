@@ -121,7 +121,20 @@ def coords(model, name, binary, doc, primitive):
     return np.concatenate([st.view("u1"), rgb], axis=-1).tobytes()
 
 
-def encode(glb, bch, pc, regular, shiny, reader):
+def battle_record(source, reader):
+    """Read a Rev 2 model group's final PC member, with or without LZ."""
+    raw = source if source[:2] == b"PC" else reader[0].decompress(source)
+    require(len(raw) >= 28 and raw[:4] == b"PC\x02\x00", "Expected an ORAS battle configuration")
+    start, second, end = struct.unpack_from("<III", raw, 4)
+    require(
+        start == 16 and second == 80 and end == len(raw) and end >= 88 and end % 8 == 0, "Invalid configuration offsets"
+    )
+    height, adjusted, camera = struct.unpack_from("<III", raw, start)
+    require(0 <= height <= 65535 and adjusted <= 65535 and camera <= 2, "Invalid battle dimensions")
+    return dict(cm_per_unit=1, cm_height=height or 100, cm_adjust_height=adjusted, camera_class=camera if height else 1)
+
+
+def encode(glb, bch, pc, regular, shiny, reader, lighting_reference=None, battle_config=None):
     ra, rp, ma = reader
     json_size = struct.unpack_from("<I", glb, 12)[0]
     doc = json.loads(glb[20 : 20 + json_size])
@@ -152,12 +165,36 @@ def encode(glb, bch, pc, regular, shiny, reader):
     model_file = ra.H3D(bch)
     model = model_file.model(next(model_file.entries(0)))
     materials = states(pc, reader)
+    # Custom test packs prefix their native materials to avoid collisions
+    # with a simultaneously loaded opponent. Preserve the original GLB names.
+    if lighting_reference is not None:
+        materials = {name.removeprefix("GJ_"): data for name, data in materials.items()}
     banks = [textures(src, reader) for src in (regular, shiny)]
     clips = list(ma.clips(model_file))
     primitives = doc["meshes"][0]["primitives"]
     names = [doc["materials"][p["material"]]["name"] for p in primitives]
     require(0 < len(names) <= 16 and len(names) == len(set(names)), "Unexpected material layout")
     views, pixels, uv, surfaces = {}, bytearray(), bytearray(), bytearray()
+
+    lit = set()
+    if lighting_reference is not None:
+        references = states(lighting_reference, reader)
+        # One fixed-size record per surface keeps image offsets unambiguous
+        # for mixed materials. No table prefix is added to legacy packets.
+        for name in names:
+            target = materials[name][0]
+            src = references.get("GJ_" + name) or references.get(name)
+            if not target.textures[2].lower().endswith("nor"):
+                pixels.extend(bytes(3072))
+                continue
+            require(src and src[0].textures == target.textures, "Unmatched lighting reference for " + name)
+            channels = getattr(src[0], "reflection", ())
+            require(len(channels) == 3 and all(channels), "Missing signed lighting tables for " + name)
+            for _, data in channels:
+                require(len(data) == 256 and max(data) <= 0xFFFFFF, "Bad response table")
+                pixels.extend(words(*data))
+            lit.add(name)
+        require(lit, "No normal-mapped materials in lighting reference")
 
     def register(name):
         if not name:
@@ -192,15 +229,26 @@ def encode(glb, bch, pc, regular, shiny, reader):
         flags |= 4 if reg.get(0x107, 0x1F51) & 4096 else 0
         flags |= 8 if "iris" in name.lower() else 0
         flags |= 16 if reg.get(0x40, 0) else 0
+        # Only the named third-unit bind normals use the DOT3 path. Never
+        # reinterpret a stencil texture, dummy, iris mask or fire as a vector.
+        normal = not effect and mat.textures[2].lower().endswith("nor")
+        if normal:
+            require(all(b[mat.textures[2]][2] in (0, 1) for b in banks), "Expected RGB8 or RGBA8 normal map")
+            flags |= 32
+            if name in lit:
+                flags |= 64
         surfaces.extend(words(len(raw) // 8, flags, reg.get(0x104, 0), reg.get(0x105, 0)))
         for i in range(3):
             mode, x, y, rot, s, t = mat.uv[6 * i : 6 * i + 6]
             require(not rot and not mode, "Unsupported UV rotation or mapping mode on " + name)
             u, v = mat.wrap[2 * i : 2 * i + 2]
             tex = mat.textures[i]
-            # The watercolor shader uses the color map. Effects consume all
-            # three native units, including their independently moving mask.
-            active = i == 0 or effect or mat.cutout or (name, i) in animated
+            active = i == 0 or effect or mat.cutout or (name, i) in animated or (normal and i == 2)
+            # Static color stages can mix the second texture into a lit body.
+            if i == 1 and name in lit and tex:
+                active |= any(
+                    ((stage[0] >> shift) & 15) == 4 for stage in mat.tev["stages"] for shift in (0, 4, 8, 16, 20, 24)
+                )
             surfaces.extend(struct.pack("<II4f", register(tex) if active else 0, u | v << 2, x, y, s, t))
         tev = mat.tev
         surfaces.extend(words(tev["update"], tev["buffer"]))
@@ -236,6 +284,9 @@ def encode(glb, bch, pc, regular, shiny, reader):
         require(clip.name in actions, "Material action has no pose " + clip.name)
         slot = int(clip.name.split("_", 1)[0])
         for track in clip.tracks:
+            if track.target == 7 and lighting_reference is not None:
+                # BMT1 supports UV offsets only. Keep constant emission.
+                continue
             require(track.target in (21, 24, 27), "Unsupported track type")
             if track.material not in names:
                 continue
@@ -278,6 +329,10 @@ def encode(glb, bch, pc, regular, shiny, reader):
         doc["extensionsUsed"].append(VARIANT)
     doc["buffers"][0]["byteLength"] = len(binary)
     binary.extend(bytes(-len(binary) % 4))
+    if battle_config is not None:
+        doc.setdefault("extras", {})["MTE_OR_battle"] = battle_record(battle_config, reader)
+    else:
+        doc.setdefault("extras", {}).setdefault("MTE_OR_battle", {"cm_per_unit": 1})
     data = json.dumps(doc, separators=(",", ":"), allow_nan=False).encode()
     data += b" " * (-len(data) % 4)
     result = (
@@ -304,6 +359,8 @@ if __name__ == "__main__":
     args.add_argument("pack", type=Path)
     args.add_argument("output", type=Path)
     args.add_argument("--reader", required=True, type=Path)
+    args.add_argument("--lighting-reference", type=Path, help="Matching PC or BCH with PokePack reflection tables")
+    args.add_argument("--battle-config", type=Path, help="ORAS model group's eighth PC member (raw or LZ)")
     options = args.parse_args()
 
     def one(pattern):
@@ -318,6 +375,8 @@ if __name__ == "__main__":
         one("ORAS/Source/*-Regular.pt.lz"),
         one("ORAS/Source/*-Shiny.pt.lz"),
         load_reader(options.reader),
+        options.lighting_reference.read_bytes() if options.lighting_reference else None,
+        options.battle_config.read_bytes() if options.battle_config else None,
     )
     with options.output.open("xb") as output:
         output.write(result)

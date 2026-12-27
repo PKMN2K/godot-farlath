@@ -604,8 +604,20 @@ func _profile() -> void:
 	if card:
 		_note(data,"For a single regular ability, choose the same one in both regular slots.")
 	else:
-		_field(data,"Battle size",_enum(_indices(["Small","Medium","Large"]),int(row.get("battle_size",0)),func(v): row.battle_size=v))
-		_note(data,"The largest active partner on each side determines camera framing. Set each form separately.")
+		_label(data,"Battle model",TEAL,18)
+		_field(data,"Camera",_enum({-1:"Automatic",0:"Small",1:"Medium",2:"Large"},int(row.get("battle_size",-1)),func(v):
+			if v==-1: row.erase("battle_size")
+			else: row.battle_size=v
+		))
+		_field(data,"Reference height (cm)",_number(row.get("battle_height_cm",0),0,65535,func(v):
+			if v==0: row.erase("battle_height_cm")
+			else: row.battle_height_cm=v
+		))
+		_field(data,"Battle height (cm)",_number(row.get("battle_adjust_cm",0),0,65535,func(v):
+			if v==0: row.erase("battle_adjust_cm")
+			else: row.battle_adjust_cm=v
+		))
+		_note(data,"Leave heights at 0 to use the GLB and Omega Ruby defaults. The largest active camera class on each side frames the shot. Set each form separately.")
 		_field(data,"Surf pace",_enum(_indices(["Standard","Slow","Swift","Fast"]),int(row.get("surf_pace",0)),func(v): row.surf_pace=v))
 		_note(data,"The lead partner sets your cruising speed on water. Push the Circle Pad gently to sneak.")
 		_label(stats,"Mega Evolution",TEAL,18)

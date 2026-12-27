@@ -153,7 +153,9 @@ func test_partners(dir: String) -> void:
 	var build := Build.new()
 	check(build.compile_world(),build.error)
 	var old := build.buffer.data_array
-	check(old.decode_u32(0)==0x3745544d,"Static partner preserves MTE7 ability rules")
+	check(old.decode_u32(0)==Build.BattleScale.MAGIC and old.decode_u32(4)==0x3745544d,"Static partner preserves MTE7 ability rules after battle dimensions")
+	var static_span: int = build.battle_profiles.get("dew",{}).get("span",0)
+	check(static_span>0,"Static partner has a measured span")
 	panel.animate.button_pressed = true
 	check(panel._save(),panel.status.text)
 	check(not Context.read_table("adventure").standalone.assets[key].has("watercolor"),"Keep unmarked assignments intact")
@@ -208,7 +210,8 @@ func test_partners(dir: String) -> void:
 		check(frames==4 and is_equal_approx(bytes.decode_float(x+(frames-1)*stride)-bytes.decode_float(x),0.5),"Animated child translation normalized to mesh size")
 		start += 8+frames*stride
 	check(start==bytes.size(),"No extra grip data on partner")
-	check(build.compile_world() and build.buffer.data_array.decode_u32(0)==0x3845544d,"Partner-only animation block")
+	check(build.compile_world() and build.buffer.data_array.decode_u32(0)==Build.BattleScale.MAGIC and build.buffer.data_array.decode_u32(4)==0x3845544d,"Partner-only animation block after battle dimensions")
+	check(build.battle_profiles.get("dew",{}).get("span",0)==static_span,"Playing actions preserves the partner's battle dimensions")
 	var animated := build.buffer.data_array
 	var pack := dir.path_join("partners.mtepack")
 	check(store.pack(pack),store.error)

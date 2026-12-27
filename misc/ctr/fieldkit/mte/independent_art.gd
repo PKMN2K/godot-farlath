@@ -165,6 +165,7 @@ func glb_bytes(data: PackedByteArray, rig = null, preview := "", painted := fals
 	var alternate := {} if materials.is_empty() else Battler.portrait_images(info,state,surfaces.size())
 	var filled := {}
 	var ink := PackedInt32Array()
+	var surface_normals := PackedInt32Array()
 	var tex := Image.create(side*128,side*128,false,Image.FORMAT_RGBA8)
 	var shiny := Image.create(side*128,side*128,false,Image.FORMAT_RGBA8) if not alternate.is_empty() else null
 	var low := Vector3(INF,INF,INF)
@@ -203,7 +204,7 @@ func glb_bytes(data: PackedByteArray, rig = null, preview := "", painted := fals
 					shiny.blit_rect(tex,cell,cell.position)
 		var normals = surface.arrays[Mesh.ARRAY_NORMAL]
 		var normal_matrix := Basis.IDENTITY
-		if painted and normals!=null:
+		if normals!=null:
 			if absf(surface.transform.basis.determinant())<1e-20: return _fail("Check the scale of the painted mesh.")
 			normal_matrix=surface.transform.basis.inverse().transposed()
 		var verts = surface.arrays[Mesh.ARRAY_VERTEX]
@@ -226,16 +227,13 @@ func glb_bytes(data: PackedByteArray, rig = null, preview := "", painted := fals
 				tri.append(pos)
 				points.append_array(PackedFloat32Array([pos.x,pos.y,pos.z,coord.x,coord.y]))
 			var normal := (tri[2]-tri[0]).cross(tri[1]-tri[0]).normalized()
+			for j in 3:
+				var k: int = ids[face+j] if ids != null else face+j
+				var n: Vector3 = (normal_matrix*normals[k]).normalized() if normals!=null else normal
+				if not n.is_finite(): return _fail("Invalid mesh normal.")
+				surface_normals.append(pack_normal(n))
 			if painted:
-				# Preserve the hand-painted light. Pack smooth normals for the
-				# second draw into the spare seven bits per UV component.
 				points.append(1.0)
-				for j in 3:
-					var k: int = ids[face+j] if ids != null else face+j
-					var n: Vector3 = (normal_matrix*normals[k]).normalized() if normals!=null else normal
-					if not n.is_finite(): return _fail("Invalid painted mesh normal.")
-					var oct := n.octahedron_encode() if not n.is_zero_approx() else Vector2(0.5,0.5)
-					ink.append(roundi(oct.x*127) | (roundi(oct.y*127)<<7))
 			else:
 				points.append(0.69+0.31*maxf(0,normal.dot(Vector3(-0.4,0.8,0.45).normalized())))
 	if points.is_empty() or (high-low).length() < 0.0001:
@@ -248,8 +246,40 @@ func glb_bytes(data: PackedByteArray, rig = null, preview := "", painted := fals
 	var npc_duplicates := {}
 	var hero := Motion.player_clips(titles,false,player_duplicates)
 	var npc := Motion.player_clips(titles,true,npc_duplicates)
+	if painted: ink=surface_normals
 	if shiny: materials.portrait=shiny
-	return {"name":"GLB","materials":materials,"ink":ink,"actions":actions,"player_clips":hero,"npc_clips":npc,"player_duplicates":player_duplicates,"npc_duplicates":npc_duplicates,"low":low,"size":high-low,"faces":points,"tex":tex}
+	return {"name":"GLB","battle_profile":preload("battle_scale.gd").metadata(info),"normals":surface_normals,"materials":materials,"ink":ink,"actions":actions,"player_clips":hero,"npc_clips":npc,"player_duplicates":player_duplicates,"npc_duplicates":npc_duplicates,"low":low,"size":high-low,"faces":points,"tex":tex}
+
+static func pack_normal(n: Vector3) -> int:
+	var oct := n.octahedron_encode() if not n.is_zero_approx() else Vector2(0.5,0.5)
+	return roundi(oct.x*127) | (roundi(oct.y*127)<<7)
+
+# MTB1 stores positions and per-face light. Reconstruct shared normals across
+# UV seams, excluding reverse faces of leaves and sharp corners of buildings.
+static func object_normals(points: PackedFloat32Array) -> PackedInt32Array:
+	var corners := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var adjacent := {}
+	for face in range(0,points.size(),16):
+		for i in [face,face+5,face+10]:
+			corners.append(Vector3(points[i],points[i+1],points[i+2]))
+		var n := (corners[-2]-corners[-3]).cross(corners[-1]-corners[-3]).normalized()
+		if n.is_zero_approx(): n=Vector3.UP
+		normals.append(n)
+		for i in range(corners.size()-3,corners.size()):
+			var key := Vector3i((corners[i]*4096).round())
+			if not adjacent.has(key): adjacent[key]=[]
+			var group: Array = adjacent[key]
+			if group.size()<48: group.append(n)
+	var result := PackedInt32Array()
+	for i in corners.size():
+		var n := normals[i/3]
+		var sum := n
+		var key := Vector3i((corners[i]*4096).round())
+		for neighbor: Vector3 in adjacent[key]:
+			if n.dot(neighbor)>0.72: sum+=neighbor
+		result.append(pack_normal(sum.normalized()))
+	return result
 
 func _collect(node: Node, parent: Transform3D, list: Array) -> void:
 	if node is Node3D:

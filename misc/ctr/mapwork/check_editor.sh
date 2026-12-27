@@ -74,6 +74,8 @@ cc -std=c11 standalone/tests/ui_controls.c -o "$work/ui_controls"
 "$work/ui_controls"
 c++ -std=c++17 -Wall -Wextra -Werror standalone/tests/menu_icons_test.cpp -o "$work/menu_icons"
 "$work/menu_icons"
+c++ -std=c++17 -Wall -Wextra -Werror standalone/tests/summary_view_test.cpp -o "$work/summary_view"
+"$work/summary_view"
 c++ -std=c++17 -Wall -Wextra -Werror standalone/tests/battler_packet_test.cpp -o "$work/battler_packet"
 "$work/battler_packet"
 c++ -std=c++17 -Wall -Wextra -Werror standalone/tests/regional_forms_test.cpp -o "$work/forms"
@@ -83,7 +85,7 @@ c++ -std=c++17 -Wall -Wextra -Werror standalone/tests/single_door_test.cpp -o "$
 editor_check --import
 editor_check --quit-after 3
 mkdir -p "$work/fieldkit/tests"
-for name in ctr_source ctr_maps mte_project paint_tools paint_document terrain room scenery opening standalone home_menu ui_art pokemon regional_forms battle_database move_pack ability_rules motion battler_materials field_battle multi_battle evolution audio sound_banks world world_capacity navigation github_assets asset_backup project_open; do
+for name in ctr_source ctr_maps mte_project paint_tools paint_document terrain room scenery opening standalone home_menu ui_art pokemon regional_forms battle_database move_pack ability_rules motion battler_materials battle_scale field_battle multi_battle evolution audio sound_banks world world_capacity navigation github_assets asset_backup project_open; do
     file="tests/${name}_test.gd"
     cp "fieldkit/$file" "$work/fieldkit/$file"
     editor_check --script "res://$file"

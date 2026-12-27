@@ -121,7 +121,7 @@ static int skin_vertices(int id, int slot, float sample) {
 		const Influence *skin = rig->weights + i;
 		Point p = src->p, q = { 0 };
 		Point normal = { 0 }, posed = { 0 };
-		if (art[id].custom == ART_PAINTED) {
+		if (mesh->normals) {
 			normal = read_vector(src->rgba);
 		}
 		for (int j = 0; j < 4; j++) {
@@ -133,7 +133,7 @@ static int skin_vertices(int id, int slot, float sample) {
 			q.x += w * (m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3]);
 			q.y += w * (m[4] * p.x + m[5] * p.y + m[6] * p.z + m[7]);
 			q.z += w * (m[8] * p.x + m[9] * p.y + m[10] * p.z + m[11]);
-			if (art[id].custom == ART_PAINTED) {
+			if (mesh->normals) {
 				// Skin the extrusion as a direction, without translation.
 				posed.x += w * (m[0] * normal.x + m[1] * normal.y + m[2] * normal.z);
 				posed.y += w * (m[4] * normal.x + m[5] * normal.y + m[6] * normal.z);
@@ -141,7 +141,7 @@ static int skin_vertices(int id, int slot, float sample) {
 			}
 		}
 		uint32_t color = src->rgba;
-		if (art[id].custom == ART_PAINTED) {
+		if (mesh->normals) {
 			color = (ink_vector(posed) & 0xffffff) | (src->rgba & 0xff000000);
 		}
 		vertex(q, src->u, src->v, color);

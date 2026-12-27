@@ -68,6 +68,7 @@ static int event_stride(void) {
 #define SURF_MAGIC 0x4345544d
 #define FORM_MAGIC 0x4645544d
 #define CAMERA_MAGIC 0x4245544d
+#define BATTLE_SPAN_MAGIC 0x5342544d // MTBS: class plus uniform 16.16 battle span
 #define PRESENTATION_MAGIC 0x5845544d
 #include "move_presentation.h"
 static const MovePresentation *active_presentation, *mind_blown_heads;
@@ -130,6 +131,7 @@ typedef struct {
 typedef struct {
 	Text name, types, category, entry;
 	int number, growth, yield[6], wild[3], battle_size, surf_pace;
+	float battle_span;
 	int mega, song_form, stone, key_stone, mega_move, weight, egg_count;
 	const int *egg;
 	int nature, slot, abilities[3];
@@ -537,7 +539,8 @@ static int load_world(void) {
 	if (surf_paces) {
 		format = word();
 	}
-	bool camera_sizes = format == CAMERA_MAGIC;
+	bool battle_spans = format == BATTLE_SPAN_MAGIC;
+	bool camera_sizes = battle_spans || format == CAMERA_MAGIC;
 	if (camera_sizes) {
 		format = word();
 	}
@@ -769,6 +772,7 @@ static int load_world(void) {
 		s->name = text();
 		s->surf_pace = surf_paces ? bounded(0, 3) : 0;
 		s->battle_size = camera_sizes ? bounded(0, 2) : 0;
+		s->battle_span = battle_spans ? bounded(0, 65536 * 64) / 65536.f : 0.f;
 		s->weight = 100;
 		if (advanced) {
 			s->mega = bounded(0, num_species);
@@ -2615,9 +2619,18 @@ static void inventory(void) {
 		for (int i = 0; i < team_size(); i++) {
 			party_strip |= MenuIcons::number(roster.team[i].id) != 0;
 		}
-		if (ui_put(top, UI_PARTY_TOP, 0, 0)) {
+		bool live = prepare_summary(p, party_strip ? MenuIcons::side + 15 : 0);
+		bool background = ui_put(top, UI_PARTY_TOP, 0, 0);
+		if (background || live) {
 			showHud = true;
-			creature(top, p->id, 200, party_strip ? 166 : 141, 118, p->training.shiny);
+			if (!background) {
+				rect(top, 0, 0, 400, 240, RGB(0xe3f3f8));
+			}
+			if (live) {
+				summary_shadow();
+			} else {
+				creature(top, p->id, 200, party_strip ? 166 : 141, 118, p->training.shiny);
+			}
 			panel(top, 32, 190, 336, 34, NIGHT);
 			snprintf(s, sizeof s, "%.18s   Lv %d", mon->name, p->level);
 			center(top, 200, 200, s, 2, WHITE, 27);

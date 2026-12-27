@@ -34,7 +34,13 @@
 // Only active opponents and allies need their UV records. Palettes are
 // independent of the pose cache so identical species can share one pose.
 namespace Battler {
+struct Response {
+	C3D_LightLut red, green, blue;
+};
+static_assert(sizeof(Response) == TABLE_BYTES);
+
 struct Active {
+	Response *tables;
 	uint8_t *data;
 	View view;
 	C3D_Tex palette[2][MAX_TEXTURES];
@@ -53,6 +59,7 @@ static void release(int id) {
 			}
 		}
 	}
+	free(a->tables);
 	free(a->data);
 	free(a);
 	active[id] = nullptr;
@@ -85,6 +92,27 @@ static bool prepare(int id) {
 		}
 	}
 	WorldVertex *v = stream + meshes[id].start;
+	for (unsigned i = 0; i < h.surfaces; ++i) {
+		if (a->view.surfaces[i].flags & REFLECTION) {
+			unsigned size = h.surfaces * TABLE_BYTES;
+			a->tables = static_cast<Response *>(malloc(size));
+			if (!a->tables || !stream_read(p.material + h.pixels, a->tables, size)) {
+				return false;
+			}
+			for (unsigned n = 0; n < h.surfaces; ++n) {
+				Response &r = a->tables[n];
+				C3D_LightLut *channels[] = { &r.red, &r.green, &r.blue };
+				for (C3D_LightLut *lut : channels) {
+					for (uint32_t &v : lut->data) {
+						if (v > 0xffffff) {
+							return false;
+						}
+					}
+				}
+			}
+			break;
+		}
+	}
 	const Corner *corner = a->view.corners;
 	for (unsigned i = 0; i < h.surfaces; ++i) {
 		const Surface &s = a->view.surfaces[i];
@@ -121,7 +149,38 @@ static C3D_Tex *texture_for(int id, const Unit &binding, bool shiny) {
 	return &tex;
 }
 
+static void lighting(Response *tables) {
+	static C3D_LightEnv env;
+	static C3D_Light key;
+	if (!tables) {
+		C3D_LightEnvBind(nullptr);
+		return;
+	}
+	if (!key.parent) {
+		C3D_LightEnvInit(&env);
+		C3D_LightInit(&key, &env);
+		C3D_Material surface = {};
+		for (int i = 0; i < 3; ++i) {
+			surface.diffuse[i] = 1;
+			surface.specular1[i] = 1;
+		}
+		C3D_LightEnvMaterial(&env, &surface);
+		C3D_LightEnvBumpMode(&env, GPU_BUMP_AS_BUMP);
+		C3D_LightEnvBumpSel(&env, 2);
+		C3D_LightEnvBumpNormalZ(&env, true);
+		C3D_LightEnvClampHighlights(&env, false);
+	}
+	C3D_FVec dir = FVec4_New(local_key.x, local_key.y, local_key.z, 0);
+	C3D_LightPosition(&key, &dir);
+	C3D_LightEnvLut(&env, GPU_LUT_RR, GPU_LUTINPUT_NV, true, &tables->red);
+	C3D_LightEnvLut(&env, GPU_LUT_RG, GPU_LUTINPUT_NV, true, &tables->green);
+	C3D_LightEnvLut(&env, GPU_LUT_RB, GPU_LUTINPUT_NV, true, &tables->blue);
+	C3D_LightEnvBind(&env);
+}
+
 static void reset() {
+	lighting(nullptr);
+	surface_light(false);
 	for (int i = 0; i < 3; ++i) {
 		uniform(locUV + i, 1, 1, 0, 0);
 		C3D_TexBind(i, &paper);
@@ -143,7 +202,8 @@ static void reset() {
 	uniform(locPaint, 0, 0, 1.f / 255, 0);
 }
 
-static void combine(const Surface &s, bool hull) {
+static void combine(const Surface &s, bool hull, Response *tables) {
+	lighting(tables);
 	// Restore all six combiner stages on fire and smoke. For watercolor
 	// keep the authored pigment, retaining the native alpha chain on masks,
 	// including the iris alpha multiplied by the animated eyelid mask.
@@ -151,7 +211,7 @@ static void combine(const Surface &s, bool hull) {
 		const uint32_t *stage = s.stages[i];
 		C3D_TexEnv *env = C3D_GetTexEnv(i);
 		C3D_TexEnvInit(env);
-		if (s.flags & EFFECT) {
+		if (tables || (s.flags & EFFECT)) {
 			env->srcRgb = stage[0] & 0xfff;
 			env->opRgb = stage[1] & 0xfff;
 			env->funcRgb = stage[2] & 15;
@@ -160,7 +220,8 @@ static void combine(const Surface &s, bool hull) {
 			C3D_TexEnvSrc(env, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR);
 			C3D_TexEnvFunc(env, C3D_RGB, GPU_MODULATE);
 		}
-		if ((s.flags & EFFECT) || (s.alpha & 1)) {
+		// Stage 2 reads the intermediate alpha even for opaque surfaces.
+		if (tables || (s.flags & EFFECT) || (s.alpha & 1)) {
 			env->srcAlpha = (stage[0] >> 16) & 0xfff;
 			env->opAlpha = (stage[1] >> 12) & 0xfff;
 			env->funcAlpha = (stage[2] >> 16) & 15;
@@ -170,9 +231,32 @@ static void combine(const Surface &s, bool hull) {
 		}
 		env->color = stage[3];
 	}
-	C3D_TexEnvBufUpdate(C3D_RGB, (s.update >> 8) & 15);
+	// A signed DOT3 reads the third unit in bind space. Leave the alpha
+	// combiner, expression mask, effect stages and hull entirely independent.
+	const bool mapped = !hull && !tables && (s.flags & BIND_NORMAL);
+	if (mapped) {
+		C3D_TexEnv *env = C3D_GetTexEnv(0);
+		C3D_TexEnvSrc(env, C3D_RGB, GPU_TEXTURE2, GPU_PRIMARY_COLOR);
+		C3D_TexEnvFunc(env, C3D_RGB, GPU_DOT3_RGB);
+		C3D_TexEnvScale(env, C3D_RGB, GPU_TEVSCALE_4);
+		env = C3D_GetTexEnv(1);
+		C3D_TexEnvSrc(env, C3D_RGB, GPU_CONSTANT, GPU_PREVIOUS_BUFFER, GPU_PREVIOUS);
+		C3D_TexEnvFunc(env, C3D_RGB, GPU_INTERPOLATE);
+		env->color = (env->color & 0xff000000) | light_tint;
+		env = C3D_GetTexEnv(2);
+		C3D_TexEnvSrc(env, C3D_RGB, GPU_PREVIOUS, GPU_TEXTURE0);
+		C3D_TexEnvFunc(env, C3D_RGB, GPU_MODULATE);
+	}
+	C3D_TexEnvBufUpdate(C3D_RGB, mapped ? 0 : (s.update >> 8) & 15);
 	C3D_TexEnvBufUpdate(C3D_Alpha, (s.update >> 12) & 15);
-	C3D_TexEnvBufColor(s.buffer);
+	uint32_t buffer = s.buffer;
+	if (mapped) {
+		unsigned red = (light_tint & 255) * 182 / 255;
+		unsigned green = ((light_tint >> 8) & 255) * 198 / 255;
+		unsigned blue = ((light_tint >> 16) & 255) * 216 / 255;
+		buffer = (buffer & 0xff000000) | red | (green << 8) | (blue << 16);
+	}
+	C3D_TexEnvBufColor(buffer);
 	const bool blend = (s.flags & BLEND) && !hull;
 	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, blend ? GPU_SRC_ALPHA : GPU_ONE,
 			blend ? GPU_ONE_MINUS_SRC_ALPHA : GPU_ZERO, GPU_ONE, GPU_ZERO);
@@ -255,7 +339,8 @@ static bool render(int id, int start, unsigned slot, float sample, bool shiny,
 			for (int j = 1; j < 3; ++j) {
 				C3D_TexBind(j, maps[j]);
 			}
-			combine(s, hull);
+			const bool native = !hull && (s.flags & REFLECTION) && light_tint == 0xffffff;
+			combine(s, hull, native ? &active[id]->tables[i] : nullptr);
 			uint32_t stencil = hull ? 0 : s.stencil;
 			GPU_TESTFUNC test = (GPU_TESTFUNC)((stencil >> 4) & 7);
 			bool core = effect && (stencil & 1) && test == GPU_ALWAYS;
@@ -305,7 +390,19 @@ static bool render(int id, int start, unsigned slot, float sample, bool shiny,
 			} else {
 				uniform(locPaint, 0, 0, 1.f / 255, 0);
 			}
-			if (core && s.alpha == 0x3361 && !s.unit[1].image) {
+			const bool mapped = !hull && (s.flags & BIND_NORMAL);
+			surface_light(!hull && !effect && (meshes[id].normals || mapped), mapped);
+			if (mapped && meshes[id].normals && start != meshes[id].start) {
+				// Match each deformed corner with its original extrusion.
+				// Keep both sources read-only so opposite lanes can share a pose.
+				C3D_BufInfo pair;
+				BufInfo_Init(&pair);
+				BufInfo_Add(&pair, stream + first, sizeof(WorldVertex), 3, 0x210);
+				BufInfo_Add(&pair, &stream[meshes[id].start + (first - start)].rgba, sizeof(WorldVertex), 1, 3);
+				C3D_SetBufInfo(&pair);
+				draw(0, s.count, maps[0]);
+				C3D_SetBufInfo(&default_stream);
+			} else if (core && s.alpha == 0x3361 && !s.unit[1].image) {
 				float time = haze ? -(frame % 48) / 48.f : offset[3 * i].u;
 				emit(first, s.count, angle, meshes[id].height, time, maps[0]);
 			} else {

@@ -9,7 +9,7 @@ PIC := build/picasso
 ARCH := -marm -march=armv6k -mtune=mpcore -mfpu=vfp -mfloat-abi=hard -mtp=soft -mword-relocations
 FLAGS := $(ARCH) -O2 -ffunction-sections -fdata-sections -fno-strict-aliasing \
          -D__3DS__ -I$(LIB)/include -I$(LIB)/source -I$(C3D)/include
-MODULES := attribs base buffers drawArrays effect immediate framebuffer renderqueue texenv texture uniforms
+MODULES := attribs base buffers drawArrays effect immediate framebuffer light lightenv renderqueue texenv texture uniforms
 DRIVERS := gpu gx gxqueue shaderProgram shbin
 OBJECTS := $(addprefix build/c3d-,$(addsuffix .o,$(MODULES))) \
            $(addprefix build/driver-,$(addsuffix .o,$(DRIVERS))) build/shader.o \

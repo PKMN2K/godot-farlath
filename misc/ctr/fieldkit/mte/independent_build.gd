@@ -12,6 +12,7 @@ const HomeMenu = preload("home_menu.gd")
 var large: Large
 const Rig = preload("trainer_rig.gd")
 const Art = preload("independent_art.gd")
+const BattleScale = preload("battle_scale.gd")
 const Scenery = preload("res://addons/map_painter/scenery.gd")
 const FPS40_MAGIC := 0x3034544d # MT40, optional render cap before UI and world data.
 const OBJECT_MAGIC := 0x4f45544d # MTEO, optional paged scenery and 10-bit event references.
@@ -96,6 +97,8 @@ var buffer := StreamPeerBuffer.new()
 var field_program := PackedByteArray()
 var notebook_icons := false
 var wide_icons := false
+var summary_models := false
+var battle_profiles := {}
 var asset_ids := {}
 var world_triangles := 0
 var battle := Battle.defaults({})
@@ -183,6 +186,11 @@ func _sprite(entry: Dictionary, ground: bool, cover: bool, custom: bool, impact 
 		var sx := 1024.0/size.x if ground else scale
 		var sz := 1024.0/size.z if ground else scale
 		var p: PackedFloat32Array = entry.faces
+		# Keep lighting independent of the optional character outline. The
+		# upper seven bits per UV are unused even on 512-pixel atlases.
+		if ink.is_empty() and entry.has("normals") and not ground and not cover and not ruby_brush and impact<0:
+			ink = entry.normals
+			if ink.size()!=count*3: return _fail("Invalid mesh normals.")
 		for i in range(0,p.size(),16):
 			for j in [i,i+5,i+10]:
 				buffer.put_16(roundi((p[j]-size.x*0.5)*sx))
@@ -194,9 +202,18 @@ func _sprite(entry: Dictionary, ground: bool, cover: bool, custom: bool, impact 
 			buffer.put_u16(roundi(p[i+15]*256))
 	return true
 
-func _partners(data: Dictionary, slots: Array) -> bool:
+func _measure(slot: String, entry: Dictionary, species: Dictionary) -> bool:
+	if not slot.begins_with("species:") or not entry.has("battle_profile"): return true
+	var id := slot.trim_prefix("species:")
+	var profile := BattleScale.resolve(entry.size,entry.battle_profile,species[id])
+	if profile.has("error"): return _fail(slot+" • "+profile.error)
+	battle_profiles[id] = profile
+	return true
+
+func _partners(data: Dictionary, slots: Array, species: Dictionary) -> bool:
 	# Keep only dimensions and clip descriptors resident. Process one model
 	# at a time, including its baked poses, even for a full species library.
+	summary_models = false
 	_word(slots.size())
 	var counts := []
 	var textures := []
@@ -208,12 +225,14 @@ func _partners(data: Dictionary, slots: Array) -> bool:
 		var source := Art.new()
 		var model := rig.load_model(ref,"",true) if animated else source.resolve(ref,slot)
 		if model.is_empty(): return _fail(slot+": "+(rig.error if animated else source.error))
+		if not _measure(slot,model,species): return false
 		var world := buffer
 		buffer = StreamPeerBuffer.new()
 		world_triangles = 0
 		var ok := _sprite(model,false,false,true)
 		var sprite := buffer.data_array
 		buffer = world
+		summary_models = summary_models or world_triangles>0
 		counts.append(world_triangles)
 		var materials: Dictionary = model.get("materials",{})
 		textures.append(materials.get("budget",_texture_size(model)))
@@ -276,7 +295,7 @@ func _art(data: Dictionary,species: Dictionary,maps: Dictionary) -> bool:
 		var saved := buffer
 		buffer = StreamPeerBuffer.new()
 		var before := large.size
-		var ok := _partners(data,partners)
+		var ok := _partners(data,partners,species)
 		descriptors = buffer.data_array
 		buffer = saved
 		if not ok: return false
@@ -290,6 +309,7 @@ func _art(data: Dictionary,species: Dictionary,maps: Dictionary) -> bool:
 				return _fail(slot+": "+art.error)
 		else:
 			entry = {"tex":Tiles._build(slot.right(1),0).get_image()}
+		if not _measure(slot,entry,species): return false
 		var extra := Brush.Terrain.from_slot(slot)
 		var kind := 0
 		if extra != "":
@@ -329,6 +349,9 @@ func _object_library(assets: Dictionary) -> bool:
 		var entry: Dictionary = room_models[slot] if room_models.has(slot) else source.resolve(binding,slot)
 		if not entry.has("faces"): return _fail(binding.label+" • "+source.error)
 		if entry.has("role"): entry = Art.ground_region(entry)
+		if not entry.has("normals"):
+			entry = entry.duplicate()
+			entry.normals = Art.object_normals(entry.faces)
 		var saved := buffer
 		buffer = StreamPeerBuffer.new()
 		world_triangles = 0
@@ -727,6 +750,8 @@ func compile_world() -> bool:
 
 func _compile_world(stream: Large) -> bool:
 	large = stream
+	battle_profiles.clear()
+	summary_models = false
 	usage = {"resident":{},"maps":[],"pages":0,"actors":0,"title":0,"scenery":0,"partners":0,"motion":0,"pcm":0,"ima":0}
 	position = 0
 	partner_triangles = 0
@@ -858,7 +883,9 @@ func _compile_world(stream: Large) -> bool:
 	var surf_paces := species.values().any(func(s): return s.get("surf_pace",0)!=0)
 	if surf_paces: _word(0x4345544d)
 	var camera_sizes := species.values().any(func(s): return s.get("battle_size",0)!=0)
-	if camera_sizes: _word(0x4245544d)
+	var spans: bool = data.assets.keys().any(func(k): return k.begins_with("species:") and str(data.assets[k].get("file","")).ends_with(".glb"))
+	if spans: _word(BattleScale.MAGIC)
+	elif camera_sizes: _word(0x4245544d)
 	if permanent: _word(Forms.MAGIC)
 	_word(0x5845544d if presentations else 0x4145544d if multi else 0x3945544d if field_rules else 0x3845544d if has_motion else (0x3745544d if extended else 0x3645544d))
 	_word(data.uid.hex_to_int())
@@ -889,7 +916,11 @@ func _compile_world(stream: Large) -> bool:
 			return _fail("Limit each partner to 64 learned moves.")
 		_text(s.name)
 		if surf_paces: _word(s.get("surf_pace",0))
-		if camera_sizes: _word(s.get("battle_size",0))
+		if spans:
+			var profile: Dictionary = battle_profiles.get(id,{})
+			_word(profile.get("class",s.get("battle_size",0)))
+			_word(profile.get("span",0))
+		elif camera_sizes: _word(s.get("battle_size",0))
 		if multi:
 			_word(species.keys().find(s.get("mega",""))+1)
 			_word(species.keys().find(s.get("song_form",""))+1)
@@ -1021,23 +1052,28 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 	stream.inline_data = not big
 	if not stream.begin(folder,maker,report): return _fail(stream.error)
 	if not _compile_world(stream): return false
-	# Prefer the matching installed notebook when the theme predates the
-	# regular move runtime. A plain project still uses the standard program.
+	# Older embedded notebooks predate live 3D summaries. Plain projects
+	# use the standard program and keep the same species data.
 	var installed_book := tools_dir.path_join("mte-notebook-icons.elf")
-	if notebook_icons or (presentations and not field_program.is_empty() and FileAccess.file_exists(installed_book)):
+	if notebook_icons or ((summary_models or not battle_profiles.is_empty()) and not field_program.is_empty()) or (presentations and not field_program.is_empty() and FileAccess.file_exists(installed_book)):
 		# The old embedded notebook program predates KMI1. Load the matching
 		# runtime from the installed SDK only, never from a project path.
 		elf = installed_book
 		if not FileAccess.file_exists(elf):
-			return _fail("Install the icon-enabled notebook runtime in the CTR tools directory. See standalone/README.md.")
-		if report.is_valid(): report.call("Using the installed notebook runtime with menu icons")
+			return _fail("Install the 3D summary notebook runtime in the CTR tools directory. See standalone/README.md.")
+		if report.is_valid(): report.call("Using the installed notebook runtime")
 	elif not field_program.is_empty():
 		# Stage only in this temporary CIA directory. Never replace the SDK's ELF.
 		elf = folder.path_join("field.elf")
 		if not preload("ui_art.gd").approved_program(field_program) or not store._write(elf,field_program):
 			return _fail("Cannot verify and stage the project field runtime.")
 		if report.is_valid(): report.call("Using approved project field runtime")
-	if wide_icons and not FileAccess.get_file_as_bytes(elf).hex_encode().contains("KMI1/48".to_ascii_buffer().hex_encode()):
+	var runtime := FileAccess.get_file_as_bytes(elf).hex_encode() if summary_models or wide_icons or not battle_profiles.is_empty() else ""
+	if not battle_profiles.is_empty() and not runtime.contains("MTE-OR-BATTLE/1".to_ascii_buffer().hex_encode()):
+		return _fail("Install the matching MTE-OR battle-scale runtime in the CTR tools directory.")
+	if summary_models and not runtime.contains("MTE-SUMMARY-3D/1".to_ascii_buffer().hex_encode()):
+		return _fail("Install the matching 3D summary runtime in the CTR tools directory. See standalone/README.md.")
+	if wide_icons and not runtime.contains("KMI1/48".to_ascii_buffer().hex_encode()):
 		return _fail("Install the 48-pixel version of the CTR runtime before building this theme.")
 	if not store._write(root.path_join("world.bin"),buffer.data_array):
 		return _fail("Could not stage the native project.")

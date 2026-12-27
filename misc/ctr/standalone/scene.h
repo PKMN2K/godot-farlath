@@ -53,12 +53,17 @@ typedef struct {
 typedef struct {
 	int start, n;
 	float height, radius, center_x, center_z;
+	float idle_min, idle_max, idle_radius;
 	C3D_Tex *tex;
+	bool normals;
 } Mesh;
 
 static C3D_RenderTarget *screen;
 static shaderProgram_s shader;
-static int locModel, locCamera, locTint, locPaint, locUV;
+static int locModel, locCamera, locTint, locPaint, locUV, locSun, locEye, locShaded, locMapped;
+static C3D_BufInfo default_stream;
+static uint32_t light_tint;
+static Point local_key;
 static float cameraLens;
 static WorldVertex *stream;
 static int cursor3d, staticEnd, vertexLimit;
@@ -187,7 +192,11 @@ static int graphics_init(void) {
 	locTint = shaderInstanceGetUniformLocation(shader.vertexShader, "tint");
 	locPaint = shaderInstanceGetUniformLocation(shader.vertexShader, "paint");
 	locUV = shaderInstanceGetUniformLocation(shader.vertexShader, "maps");
-	if (locUV < 0 || locModel < 0 || locCamera < 0 || locTint < 0 || locPaint < 0) {
+	locSun = shaderInstanceGetUniformLocation(shader.vertexShader, "sun");
+	locShaded = shaderInstanceGetUniformLocation(shader.vertexShader, "shaded");
+	locMapped = shaderInstanceGetUniformLocation(shader.vertexShader, "mapped");
+	locEye = shaderInstanceGetUniformLocation(shader.vertexShader, "eyeDir");
+	if (locEye < 0 || locSun < 0 || locShaded < 0 || locMapped < 0 || locUV < 0 || locModel < 0 || locCamera < 0 || locTint < 0 || locPaint < 0) {
 		return 0;
 	}
 	stream = static_cast<WorldVertex *>(linearAlloc(CAPACITY * sizeof(WorldVertex)));
@@ -202,11 +211,15 @@ static int graphics_init(void) {
 	AttrInfo_AddLoader(attr, 0, GPU_FLOAT, 3);
 	AttrInfo_AddLoader(attr, 1, GPU_FLOAT, 2);
 	AttrInfo_AddLoader(attr, 2, GPU_UNSIGNED_BYTE, 4);
-	C3D_BufInfo *buf = C3D_GetBufInfo();
-	BufInfo_Init(buf);
-	if (BufInfo_Add(buf, stream, sizeof(WorldVertex), 3, 0x210) < 0) {
+	// Reuse the rest stream for the fourth attribute. The vertex stride and
+	// the resident geometry budget stay the same, including multi battles.
+	AttrInfo_AddLoader(attr, 3, GPU_UNSIGNED_BYTE, 4);
+	BufInfo_Init(&default_stream);
+	if (BufInfo_Add(&default_stream, stream, sizeof(WorldVertex), 3, 0x210) < 0 ||
+			BufInfo_Add(&default_stream, &stream->rgba, sizeof(WorldVertex), 1, 3) < 0) {
 		return 0;
 	}
+	C3D_SetBufInfo(&default_stream);
 	C3D_TexEnv *env = C3D_GetTexEnv(0);
 	C3D_TexEnvInit(env);
 	C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
@@ -221,7 +234,28 @@ static int graphics_init(void) {
 static inline void uniform(int id, float x, float y, float z, float w) {
 	C3D_FVUnifSet(GPU_VERTEX_SHADER, id, x, y, z, w);
 }
+static void surface_light(bool enabled, bool mapped = false, float occlusion = 0) {
+	C3D_BoolUnifSet(GPU_VERTEX_SHADER, locShaded, enabled);
+	C3D_BoolUnifSet(GPU_VERTEX_SHADER, locMapped, mapped);
+	if (enabled) {
+		uniform(locSun, local_key.x, local_key.y, local_key.z, occlusion);
+	}
+}
+
+static Point model_light(float angle) {
+	// Field sunlight stays fixed to the map. Battle lighting follows the camera.
+	float c = cosf(angle), s = sinf(angle);
+	float x = -.4f, y = .8f, z = .447214f;
+	if (mode == BATTLE) {
+		y = .806f * camCos + .479f * camElev;
+		float forward = .479f * camCos - .806f * camElev;
+		x = -.355f * camRight + camSin * forward;
+		z = .355f * camSin + camRight * forward;
+	}
+	return pt(c * x - s * z, y, s * x + c * z);
+}
 static void transform(float x, float y, float z, float angle, float size) {
+	local_key = model_light(angle);
 	float c = size * cosf(angle), s = size * sinf(angle);
 	uniform(locModel, c, 0, s, x);
 	uniform(locModel + 1, 0, size, 0, y);
@@ -269,13 +303,39 @@ static void draw(int start, int n, C3D_Tex *tex) {
 static void sendBatch(int first, C3D_Tex *tex) {
 	draw(first, cursor3d - first, tex);
 }
+#include "summary_view.h"
+
+static struct {
+	SummaryView view;
+	uint64_t started;
+	int id, index, slot, start;
+	float sample;
+	bool shiny;
+} summary;
+
+static int summary_art() {
+	// Runtime marker for the compiler. Old embedded field programs only
+	// understand still portraits, even when they support wide party icons.
+	static const volatile char version[] = "MTE-SUMMARY-3D/1";
+	if (mode != PARTY || version[0] != 'M' || trainer_card || choice < 0 || choice >= team_size()) {
+		return 0;
+	}
+	int id = species[roster.team[choice].id].art;
+	return id && art[id].count ? id : 0;
+}
+
+static void render_summary();
+
 static void begin_scene(void) {
 	C3D_FrameBegin(0);
 	// FrameBegin waits for the previous draw before recycling GPU textures.
 	if (mode != BATTLE || battle_terrain != 10 || terrain_left <= 0) {
 		PsychicField::clear();
 	}
-	if (mode != BATTLE && partners_ready) {
+	if (!summary_art()) {
+		summary.id = 0;
+	}
+	if (mode != BATTLE && partners_ready && !summary.id) {
 		drop_partners();
 	}
 	if (paged_world && (mode != TITLE || !cover) && visible_map != game.map) {
@@ -302,7 +362,12 @@ static void begin_scene(void) {
 	const float *l = lights[m->lighting], *s = sky_light[weather[game.map]];
 	float light = mode != BATTLE && dark_cave() && !illuminated ? .30f : 1.f;
 	bool submerged = areas[game.map].underwater && mode != BATTLE;
-	uniform(locTint, l[0] * s[0] * light * (submerged ? .65f : 1.f), l[1] * s[1] * light * (submerged ? .9f : 1.f), l[2] * s[2] * light, 1);
+	float red = l[0] * s[0] * light * (submerged ? .65f : 1.f);
+	float green = l[1] * s[1] * light * (submerged ? .9f : 1.f);
+	float blue = l[2] * s[2] * light;
+	uniform(locTint, red, green, blue, 1);
+	light_tint = (int)(red * 255) | ((int)(green * 255) << 8) | ((int)(blue * 255) << 16);
+	surface_light(false);
 	transform(0, 0, 0, 0, 1);
 	uniform(locPaint, 0, 0, 1.f / 255, 0);
 	skin_count = 0;
@@ -328,6 +393,9 @@ static void end_scene(Pixel *lcd) {
 		int start = cursor3d;
 		textured(pt(-1, -1, 0), pt(1, -1, 0), pt(1, 1, 0), pt(-1, 1, 0), 400.f / 512, 240.f / 256, 0xffffffff);
 		sendBatch(start, &overlay);
+		if (summary.id) {
+			render_summary();
+		}
 	}
 	GSPGPU_FlushDataCache(stream + staticEnd, (cursor3d - staticEnd) * sizeof(WorldVertex));
 	C3D_FrameEnd(GX_CMDLIST_FLUSH);
@@ -366,7 +434,18 @@ static int prepare_mesh(int id, C3D_Tex *material) {
 	if (!m->tex || cursor3d + 3 * a->count > 300000) {
 		return 0;
 	}
+	// Old streams only carry 9-bit texels. Leave their baked colors alone.
+	m->normals = a->custom == ART_PAINTED;
+	for (int k = 0; !m->normals && k < a->count; ++k) {
+		for (const Vertex &v : a->faces[k].vertices) {
+			if ((v.u | v.v) & ~TEXEL_MASK) {
+				m->normals = true;
+				break;
+			}
+		}
+	}
 	m->start = cursor3d;
+	m->idle_radius = -1.f;
 	m->radius = m->center_x = m->center_z = 0;
 	m->height = a->count ? 0.f : (float)a->h / max2(a->w, a->h);
 	for (int k = 0; k < a->count; k++) {
@@ -380,7 +459,11 @@ static int prepare_mesh(int id, C3D_Tex *material) {
 			m->radius = fmaxf(m->radius, x * x + z * z);
 			m->center_x += v->x;
 			m->center_z += v->z;
-			vertex(pt(v->x / 1024.f, v->y / 1024.f, v->z / 1024.f), ((v->u & TEXEL_MASK) + .5f) / a->w, ((v->v & TEXEL_MASK) + .5f) / a->h, a->custom == ART_PAINTED ? ink_normal(v) : color);
+			uint32_t rgba = m->normals ? ink_normal(v) : color;
+			if (m->normals && id >= ART_SLOTS) {
+				rgba = (rgba & 0xffffff) | ((color & 255) << 24);
+			}
+			vertex(pt(v->x / 1024.f, v->y / 1024.f, v->z / 1024.f), ((v->u & TEXEL_MASK) + .5f) / a->w, ((v->v & TEXEL_MASK) + .5f) / a->h, rgba);
 		}
 	}
 	m->n = cursor3d - m->start;
@@ -585,12 +668,20 @@ static inline int visible(float x, float z, float radius) {
 // Godot supplies clockwise fronts. On the rotated LCD we keep CCW faces.
 static void draw_model(int id, int start, float x, float y, float z, float size) {
 	const Mesh *m = meshes + id;
-	if (art[id].custom != ART_PAINTED) {
+	if (id >= ART_SLOTS || art[id].custom != ART_PAINTED) {
+		if (m->normals) {
+			surface_light(true, false, id >= ART_SLOTS ? .55f : 0);
+		}
 		draw(start, m->n, m->tex);
+		if (m->normals) {
+			surface_light(false);
+		}
 		return;
 	}
 	uniform(locPaint, 0, 0, 0, 1);
+	surface_light(true);
 	draw(start, m->n, m->tex);
+	surface_light(false);
 	float distance = view_depth(x, y + size * m->height * .5f, z);
 	if (distance > .2f && size > .05f) {
 		float units = distance / (120.f * cameraLens * size);
@@ -904,6 +995,9 @@ static void bike_transform(float x, float y, float z, float yaw, float scale, fl
 	float a = cosf(yaw), b = sinf(yaw);
 	float h = pedals * front + .39f * up + .276f * (1 - front);
 	float d = .39f * (front - 1) - (pedals - .276f) * up;
+	Point key = model_light(yaw);
+	float axis = s * key.x + c * key.y;
+	local_key = pt(c * key.x - s * key.y, front * axis - up * key.z, up * axis + front * key.z);
 	uniform(locModel, scale * a * c, scale * (a * s * front - b * up), scale * (a * s * up + b * front), x + a * s * h + b * d);
 	uniform(locModel + 1, -scale * s, scale * c * front, scale * c * up, y + c * h + lift * .28f);
 	uniform(locModel + 2, -scale * b * c, -scale * (b * s * front + a * up), scale * (a * front - b * s * up), z - b * s * h + a * d);
@@ -1666,6 +1760,10 @@ static void fishing_gear(const Map *m, float x, float height, float z) {
 	sendBatch(start, &paper);
 }
 static void world_view(void) {
+	// A full-screen summary owns the depth buffer and the dynamic vertex range.
+	if (summary_art()) {
+		return;
+	}
 	const Map *m = maps + game.map;
 	float x = mode == TITLE ? game.x : walk.x, z = mode == TITLE ? game.y : walk.z;
 	float height = height_at(m, x, z);
@@ -1744,6 +1842,17 @@ static float unit(float t) {
 	return fmaxf(0.f, fminf(1.f, t));
 }
 #include "battle_motion.h"
+static void battler_light(float angle) {
+	// Fit the two local daylight vectors measured on Route 101.
+	// The arena key changes with yaw. The forward fill stays positive.
+	const float c = cosf(angle), s = sinf(angle);
+	const float sunX = .082f, sunZ = .054f;
+	local_key = pt(c * sunX - s * sunZ - .024f, .947f - .022f * c,
+			s * sunX + c * sunZ + .201f);
+	uniform(locEye, camCos * (c * camSin - s * camRight), camElev,
+			camCos * (s * camSin + c * camRight), .4f);
+}
+
 // Creatures without assigned art have a small procedural model of their own.
 static void companion(int index, bool shiny, BattlePose pose, float x, float y, float z, float angle, float size) {
 	int id = species[index].art;
@@ -1755,6 +1864,7 @@ static void companion(int index, bool shiny, BattlePose pose, float x, float y, 
 				return;
 			}
 			transform(x, y, z, angle, size);
+			battler_light(angle);
 			Battler::render(id, start, pose.slot, pose.sample, shiny, x, y, z, angle, size);
 			return;
 		}
@@ -1842,8 +1952,7 @@ static void capsule(float x, float z) {
 		sparks(x, .54f, z, unit(progress() * 2.6f), 0xffc650);
 	}
 }
-// The importer normalizes the longest axis. A long tail can make the
-// mesh much shorter than its selected battle size. Aim from the actual pose.
+// Restore vertical size independently of the exported span, including long tails.
 static float model_height(int species_id, float size) {
 	int id = species[species_id].art;
 	return size * (id ? meshes[id].height : 1.f);
@@ -1944,7 +2053,9 @@ static bool prepare_partners(bool group, int near_id, int far_id) {
 		}
 	} else {
 		ids[0] = species[near_id].art;
-		ids[1] = species[far_id].art;
+		if (far_id >= 0) {
+			ids[1] = species[far_id].art;
+		}
 	}
 	for (int i = 0; i < LANES; i++) {
 		for (int j = 0; j < i; j++) {
@@ -2004,6 +2115,83 @@ static bool prepare_partners(bool group, int near_id, int far_id) {
 	end = cursor3d;
 	partners_ready = true;
 	return true;
+}
+
+// Stage the skin before the HUD quad is appended. The ordinary battle
+// streamer retains one selected model until the slot changes or we leave.
+static bool prepare_summary(const Partner *p, int strip_bottom) {
+	int id = summary_art();
+	if (!id) {
+		return false;
+	}
+	bool selected = id != summary.id || choice != summary.index;
+	summary.id = 0;
+	if (id > art_count && !prepare_partners(false, p->id, -1)) {
+		stream_error = true;
+		return false;
+	}
+	if (selected) {
+		summary.started = motion_clock;
+	}
+	BattlePose idle = {};
+	if (motions[id].bones) {
+		idle = idle_pose(motions[id].slot, motion_clock - summary.started);
+	}
+	int start = idle.slot ? skin_vertices(id, idle.slot, idle.sample) : meshes[id].start;
+	if (start < 0 || !meshes[id].n) {
+		stream_error = true;
+		return false;
+	}
+	if (selected) {
+		summary.view.fit(stream + start, meshes[id].n, strip_bottom);
+	}
+	summary.id = id;
+	summary.index = choice;
+	summary.start = start;
+	summary.slot = idle.slot;
+	summary.sample = idle.sample;
+	summary.shiny = p->training.shiny;
+	return true;
+}
+
+static void summary_shadow() {
+	const SummaryView &v = summary.view;
+	int r = v.radius, edge = 25 * r * r;
+	for (int y = -4; y <= 4; ++y) {
+		for (int x = -r; x <= r; ++x) {
+			int dist = 25 * x * x + y * y * r * r;
+			int px = v.foot_x + x;
+			if (dist >= edge || px < 0 || px >= 400) {
+				continue;
+			}
+			int value = 198 + 58 * dist / edge;
+			Pixel &p = top[lcd_index(px, v.foot_y + y)];
+			p = (((p & 0xf800) * value >> 8) & 0xf800) | (((p & 0x7e0) * value >> 8) & 0x7e0) | ((p & 31) * value >> 8);
+		}
+	}
+}
+
+static void render_summary() {
+	const SummaryView &v = summary.view;
+	Battler::reset();
+	pose(0, 0, 0, v.yaw, v.pitch, v.distance, v.lens);
+	// Shift the principal point by a multiple of clip W, preserving the
+	// battle camera's perspective, depth mapping and ink width.
+	float a = v.lens, b = -.6f * a, u = v.vertical, r = v.horizontal;
+	float dx = -camSin * camCos, dy = -camElev, dz = -camRight * camCos;
+	uniform(locCamera, -camSin * camElev * a + u * dx, camCos * a + u * dy, -camRight * camElev * a + u * dz, u * v.distance);
+	uniform(locCamera + 1, camRight * b + r * dx, r * dy, -camSin * b + r * dz, r * v.distance);
+	transform(0, 0, 0, 0, 1);
+	// A large alternate idle must never cover the strip or the nameplate.
+	C3D_SetScissor(GPU_SCISSOR_NORMAL, 240 - 190, 0, 240 - v.top, 400);
+	if (Battler::active[summary.id]) {
+		light_tint = 0xffffff;
+		battler_light(0);
+		Battler::render(summary.id, summary.start, summary.slot, summary.sample, summary.shiny, 0, 0, 0, 0, 1);
+	} else {
+		draw_model(summary.id, summary.start, 0, 0, 0, 1);
+	}
+	C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
 }
 
 // Reuse the field materials on the existing battle stage. Do not put

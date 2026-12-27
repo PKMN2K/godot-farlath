@@ -522,6 +522,16 @@ Standalone player slots 12–14 hold the Surf versions of cast, wait and bite. S
 
 Assign embedded clips from [Game artwork](../fieldkit/mte/README.md#test-battle-artwork). The compiler writes the same skin block for trainer P3A and partner GLB actions. Only an enabled `species:` binding sets the `animated` flag in the project. Art IDs are role-specific. A partner requires slot 1, accepts the listed battle slots and cannot contain a rod track. Older projects leave this flag unset. Rebuild with the matching runtime.
 
+#### Animated 3D summaries
+
+In either standalone CIA, open Pokémon and select a party member. The upper screen draws its assigned battler. Press R to switch between Stats and Moves without restarting the idle, or use the D-pad to change the selected member. With a party icon bank installed, the small icons remain in the strip above the model.
+
+For each species, assign a rigged GLB in **Assets → Game artwork**. Turn on **Use battle animations** and save the assignment. The model needs an **01 Idle** action. If present, the second idle follows three primary loops. The summary uses its own animation clock, the partner's shiny flag and the same skeletal and material tracks as battle. Static meshes keep their authored pose. A portrait-only assignment keeps its image. The notebook and standard runtimes accept the same project data.
+
+Rebuild the CIA after updating the editor and the runtime. A notebook project with species models needs the matching installed `mte-notebook-icons.elf` even if its theme embeds an older ARM program. Use the notebook build instructions above. The compiler checks for the summary capability before packaging the game.
+
+For a private regression pass, follow **Private UI gameplay checks** with a saved party containing both a tall and a wide battler. Try both CIA storage modes and both UI layouts. Check that the camera stays fixed while the joints move, that page changes preserve the pose, and that switching members changes the model, name and stats together. Open the trainer card, return to the field and enter battle to check texture reuse. The host test in `tests/summary_view_test.cpp` checks framing with both strip sizes and with no strip.
+
 #### Animated battler materials
 
 Use the matching Windows editor and ARM runtime. Extract the battler pack and assign its GLB under **Assets → Game artwork**. Select **Use battle animations**, save the assignment and rebuild either standalone CIA. Reassign older copies of a GLB to pick up a regenerated model. The game selects the palette from each combatant's shiny flag. It can show both colors of one species in the same battle. Touch-screen portraits use a separate static atlas for each palette.
@@ -593,3 +603,54 @@ Repeat with the optional slots empty to check older projects. These replays cove
 The runtime blends adjacent 30 fps samples and skins the visible trainer geometry into the per-frame vertex stream. Shared meshes retain their original rest vertices. Movement uses two steps per cycle. Entrance actions are skippable and battle commands remain paused during the introduction.
 
 Run the headless motion test with no arguments for an automatically generated two-bone fixture. The optional sample mode expects a skinned GLB with actions named Stand, Stride, Sprint and Greeting, then two unused output names for a checkpoint and CIA. The test prints the rig workspace for the optional Java companion test.
+
+### Omega Ruby battle dimensions and camera
+
+Standard and Large both use the same model-space dimensions. The normalized
+mesh and joint tracks stay together for precision. The compiler stores the
+original span, multiplied by the model's adjusted-to-reference height ratio,
+in stage units. The runtime restores this span in battle. The 3D summary
+continues to fit the selected partner into the summary window.
+
+In **Pokémon → Stats & abilities → Battle model**, leave Camera on Automatic
+and heights at zero to read the model's settings. Changing Camera only changes
+the view. An explicit reference height recalibrates the mesh and requests a
+fresh automatic adjustment unless a battle height is supplied. Settings are
+per form. An existing explicit Small, Medium or Large selection is preserved.
+Older compiled worlds and flat sprites retain their preset sizes.
+
+Plain glTF uses metres. Legacy MTE battler exports and Blender ORAS exports
+use centimetres. A GLB can provide a top-level extras object like this one.
+
+```json
+{"extras":{"MTE_OR_battle":{"cm_per_unit":1,"cm_height":200,"cm_adjust_height":130,"camera_class":1}}}
+```
+
+The material converter accepts `--battle-config` pointing to the eighth
+member of the matching model group from a local Rev 2 archive. It reads a
+raw or compressed configuration. The model record takes precedence over
+measurement. When no height is supplied, MTE measures the transformed
+upright mesh in centimetres. For a long-bodied model with a native length
+reference, carry that reference in the GLB. Never interpret the entire tail
+as standing height.
+
+In the Rev 2 model setup near 0x46F754, a positive adjusted height wins.
+Otherwise the adjustment is the integer part of h divided by (0.01 h)
+to the power 0.43. The automatic camera class is Small below 80 cm,
+Medium from 80 through 179 cm and Large from 180 cm. The model record
+can override any class. The camera still uses the largest active class
+on each side, including switches and form changes.
+
+The optional MTBS header replaces the previous camera marker in worlds
+with GLB partners. Each species receives a class word and an unsigned
+16.16 span, from 1/65536 through 64 stage units. A zero span selects the
+legacy path for a sprite. Use matching runtime binaries. The framing guard
+samples the idle pose at its start and midpoint when a mesh becomes
+resident. It can move the camera back to clear the HP plates. Crowded
+formations use one shared multiplier to preserve the relative sizes.
+These guards accommodate custom models and HUD positions.
+
+Run `res://tests/battle_scale_test.gd` headlessly for the public checks.
+An optional private folder argument with a models subdirectory reports
+measured values for authored GLBs. Run the dual-screen gameplay check
+above to verify actual Standard and Large output.

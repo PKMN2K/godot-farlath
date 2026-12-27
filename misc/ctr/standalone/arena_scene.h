@@ -46,26 +46,14 @@ static void arena_scene(int start, float t, bool field, uint32_t ground) {
 			hit = u < marker ? .48f * u / marker : .48f + .52f * (u - marker) / (1 - marker);
 		}
 	}
+	float formation = formation_scale();
 	for (int k = 0; k < LANES; k++) {
 		Unit *a = unit_at(k);
 		bool foe = team_of(k);
-		int n = foe ? fight.foes : fight.players, rank = k - start_of(foe);
-		// Keep five lanes clear of the touch-target labels. The single
-		// lanes are identical to those in the legacy single-battle path.
-		if (fight.horde) {
-			x[k] = foe ? 1.13f * (rank - 2) - (active_size(1) ? .32f : 1.1f) : 0;
-			z[k] = foe ? -1.35f - (rank % 2) * .68f : 1.24f;
-		} else if (fight.foes == 3) {
-			x[k] = (foe ? 1.65f : 1.38f) * (rank - 1);
-			z[k] = foe ? -1.7f : 1.16f;
-		} else if (fight.foes == 2) {
-			x[k] = n == 1 ? 0 : foe ? (rank ? 1.24f : -1.24f)
-									: (rank ? .93f : -1.19f);
-			z[k] = foe ? -1.82f : 1.16f;
-		} else {
-			x[k] = 0;
-			z[k] = foe ? -2.2f : 2.f;
-		}
+		int n = foe ? fight.foes : fight.players;
+		Point origin = battle_lane(k);
+		x[k] = origin.x;
+		z[k] = origin.z;
 		angle[k] = (foe ? 0.f : 3.14f) + (foe ? -1 : 1) * x[k] * .28f;
 		if (!lane_on_stage(k) || (!foe && phase == ARRIVE_FOE) || (foe && caught_rewards())) {
 			continue;
@@ -101,12 +89,8 @@ static void arena_scene(int start, float t, bool field, uint32_t ground) {
 		if (a->p.training.shiny && (phase == ARRIVE_PLAYER || phase == ARRIVE_FOE)) {
 			sparks(x[k], .9f, z[k], u, 0xffdb61);
 		}
-		scale[k] = amount * body_scale(a->p.id);
+		scale[k] = amount * body_scale(a->p.id) * formation;
 		y[k] = .04f + (poses[k].slot ? 0 : .054f * fabsf(sinf(t + k)));
-		if (fight.horde || fight.foes == 3) {
-			// Keep a large player form below the distant encounter row.
-			scale[k] = fminf((foe ? .88f : .82f) * amount, scale[k]);
-		}
 		if (k == fight.actor && hit) {
 			float dash = sinf(TAU * .5f * unit(hit * 1.65f));
 			z[k] += dash * (foe ? 1 : -1) * (last_category ? .21f : .93f);

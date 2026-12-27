@@ -79,6 +79,22 @@ static uint64_t idle_time(const Partner *p, int lane) {
 	return timer->half_ticks / 2;
 }
 
+static BattlePose idle_pose(const TrainerClip *clips, uint64_t idle) {
+	if (clips[PET_IDLE].samples < 2) {
+		return (BattlePose){ clips[PET_IDLE].samples ? PET_IDLE : 0, 0, false };
+	}
+	// At 30 Hz a loop has N intervals and N+1 samples. Keep the subframe
+	// component separate to avoid losing precision during long sessions.
+	int main = clips[PET_IDLE].samples - 1;
+	int alt = max2(0, clips[PET_ALT].samples - 1);
+	int frame = (idle / SYSCLOCK_ARM11) % (3 * main + alt);
+	float sub = (float)(idle % SYSCLOCK_ARM11) / SYSCLOCK_ARM11;
+	if (frame >= 3 * main) {
+		return (BattlePose){ PET_ALT, frame - 3 * main + sub, false };
+	}
+	return (BattlePose){ PET_IDLE, frame % main + sub, false };
+}
+
 static BattlePose partner_motion(const Partner *p, int lane, bool enter, bool faint, bool actor, bool target, float u, float strike_rate) {
 	const TrainerMotion *rig = motions + species[p->id].art;
 	const TrainerClip *clips = rig->slot;
@@ -116,16 +132,7 @@ static BattlePose partner_motion(const Partner *p, int lane, bool enter, bool fa
 	if (slot) {
 		return (BattlePose){ slot, at * (clips[slot].samples - 1), attack };
 	}
-	// At 30 Hz a loop has N intervals and N+1 samples. Keep the subframe
-	// component separate to avoid losing precision during long sessions.
-	int main = clips[PET_IDLE].samples - 1;
-	int alt = max2(0, clips[PET_ALT].samples - 1);
-	int frame = (idle / SYSCLOCK_ARM11) % (3 * main + alt);
-	float sub = (float)(idle % SYSCLOCK_ARM11) / SYSCLOCK_ARM11;
-	if (frame >= 3 * main) {
-		return (BattlePose){ PET_ALT, frame - 3 * main + sub, false };
-	}
-	return (BattlePose){ PET_IDLE, frame % main + sub, false };
+	return idle_pose(clips, idle);
 }
 
 static BattlePose duel_motion(const Partner *p, int side, float u) {
