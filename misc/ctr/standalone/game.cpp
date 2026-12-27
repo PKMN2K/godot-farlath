@@ -2327,7 +2327,7 @@ static void field_menu_page(void) {
 	}
 	const int first = menu_first_row();
 	center(bottom, first > 34 ? 180 : 160, first / 2 - 5, mode == PARTY_ACTIONS ? species[roster.team[choice].id].name : mode == FIELD_MENU ? "Menu"
-																											  : "Registered items",
+																																			: "Registered items",
 			2, MINT, mode == PARTY_ACTIONS && MenuIcons::number(roster.team[choice].id) ? 20 : 22);
 	int n = menu_length();
 	for (int i = 0; i < n; i++) {

@@ -167,7 +167,7 @@ final class MenuIcons {
 		b.putShort((short)2).putShort((short)palette.length);
 		for (int c : palette)
 			b.putShort((short)c);
-		// A palette with more than 16 entries selects byte indices. Centre old
+		// A palette with more than 16 entries selects byte indices. Center old
 		// 30-pixel cells on their original 40 × 30 canvas.
 		for (int i = 0; i < pixels.length; i++) {
 			if (pixels[i] == 0)
@@ -206,8 +206,7 @@ final class MenuIcons {
 				case 4, 5 -> 1;
 				case 7 -> 4096;
 				default -> 1 << 20;
-			};
-			rank.merge(word, weight, Integer::sum);
+			}; rank.merge(word, weight, Integer::sum);
 		}
 		List<Integer> ordered = new ArrayList<>(rank.keySet());
 		ordered.sort(Comparator.comparingInt(rank::get).reversed());

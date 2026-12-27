@@ -280,7 +280,7 @@ func open_project(root: String, ctr: bool) -> bool:
 
 func match_palettes(image_path: String) -> bool:
 	if not Icons.valid(icons) or icons.decode_u32(8)!=Icons.WIDE:
-		return _fail("Load a complete set of 48 × 48 icons before matching colours.")
+		return _fail("Load a complete set of 48 × 48 icons before matching colors.")
 	var path := ProjectSettings.globalize_path("user://party-"+Crypto.new().generate_random_bytes(16).hex_encode())
 	var out := path+".rgba"
 	var file := FileAccess.open(path,FileAccess.WRITE)

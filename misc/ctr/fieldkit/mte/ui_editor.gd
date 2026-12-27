@@ -176,7 +176,7 @@ func _ready() -> void:
 	status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	status.max_lines_visible=2
 	_button(foot,"Party icons…",_choose.bind("icons"))
-	if not source: _button(foot,"Icon colours…",_choose.bind("palette"))
+	if not source: _button(foot,"Icon colors…",_choose.bind("palette"))
 	save=_button(foot,"Save artwork",_save)
 	save.custom_minimum_size.x=140
 	save.add_theme_color_override("font_color",ACCENT)
@@ -408,7 +408,7 @@ func _file(path: String) -> void:
 			_changed("Loaded 151 menu icons at %d × %d. Save artwork to keep them in this project." % [bank.decode_u32(8),bank.decode_u32(8)])
 		"palette":
 			if art.match_palettes(path):
-				_changed("Matched 151 icons to their Omega Ruby colours. Save artwork to keep them.")
+				_changed("Matched 151 icons to their Omega Ruby colors. Save artwork to keep them.")
 			else:
 				_message(art.error,true)
 		"ruby": _scan(path)

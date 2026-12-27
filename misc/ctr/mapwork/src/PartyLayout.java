@@ -7,7 +7,8 @@ import static ctrmap.setup.MapChanges.check;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 
-/** Reflow only the Rev 2 party panels. All offsets are relative to the
+/**
+ * Reflow only the Rev 2 party panels. All offsets are relative to the
  * embedded CLYT or an individual pane, never to a particular GARC packing.
  * Keep the original buttons, parent animation targets, IDs and touch areas.
  */
@@ -30,7 +31,9 @@ final class PartyLayout {
 		}
 		check(start >= 0, "Missing party layout.");
 		int size = b.getInt(start + 12);
-		int expected = archive == 2 ? 0xb078 : member == 5 ? 0x8764 : member == 6 ? 0x1d20 : 0x1374;
+		int expected = archive == 2 ? 0xb078 : member == 5 ? 0x8764
+				: member == 6							   ? 0x1d20
+														   : 0x1374;
 		check(size == expected && size <= raw.length - start, "Unrecognized Rev 2 party layout.");
 		b.limit(start + size);
 		if (archive == 2) {
