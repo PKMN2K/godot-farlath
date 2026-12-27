@@ -38,6 +38,20 @@ typedef struct {
 } ActivationLimits;
 static ActivationLimits party_limits[6], rival_limits;
 static int battle_weather, battle_terrain;
+// Keep the actual field and timer while a live ability suppresses weather.
+static int effective_weather();
+static int weather_duration(int kind, const Partner *user, int held, bool disabled) {
+	static const Text rocks[] = { "", "Damp Rock", "Heat Rock", "Icy Rock", "Smooth Rock" };
+	if (kind < 1 || kind > 4 || !held || disabled || items[held - 1].effect != HOLD || !strcmp(ability_of(user)->name, "Klutz")) {
+		return 5;
+	}
+	return !strcmp(items[held - 1].name, rocks[kind]) ? 8 : 5;
+}
+static int pair_weather_duration(int kind, int side) {
+	int item = duo[side] ? *gear[side] : side ? enemy_held
+											  : journey.partners[0].held;
+	return weather_duration(kind, battler(side), item, duo[side] && no_items[side]);
+}
 static char ability_line[2][64];
 static int ability_until[2], field_until;
 static const Text weather_names[] = { "Clear", "Rain", "Sun", "Snow", "Sandstorm", "Fog" };
@@ -52,7 +66,7 @@ static bool set_status(Partner *p, int condition) {
 	if (!p->hp || !condition || p->condition || (a->effect == STATUS_GUARD && a->argument == (condition == BAD_POISON ? POISONED : condition))) {
 		return false;
 	}
-	if (((mode == BATTLE || arena_active) && terrain_grounded(p) && (battle_terrain == 9 || (battle_terrain == 7 && condition == SLEEPING))) || (condition == FROZEN && mode == BATTLE && battle_weather == 2) || (condition == BURNED && has_type(p, FIRE_TYPE)) || ((condition == POISONED || condition == BAD_POISON) && (has_type(p, POISON_TYPE) || has_type(p, STEEL_TYPE))) ||
+	if (((mode == BATTLE || arena_active) && terrain_grounded(p) && (battle_terrain == 9 || (battle_terrain == 7 && condition == SLEEPING))) || (condition == FROZEN && mode == BATTLE && effective_weather() == 2) || (condition == BURNED && has_type(p, FIRE_TYPE)) || ((condition == POISONED || condition == BAD_POISON) && (has_type(p, POISON_TYPE) || has_type(p, STEEL_TYPE))) ||
 			(condition == PARALYZED && has_type(p, ELECTRIC_TYPE)) || (condition == FROZEN && has_type(p, ICE_TYPE))) {
 		return false;
 	}
@@ -86,7 +100,7 @@ static bool ability_test(int side, const AbilityEvent *event, const Instruction 
 		case AT_FOE_STATUS:
 			return other->condition == a || (other->condition == BAD_POISON && a == POISONED);
 		case AT_WEATHER:
-			return (field_rule ? weather[game.map] : battle_weather) == a;
+			return (field_rule ? weather[game.map] : effective_weather()) == a;
 		case AT_TERRAIN:
 			return (field_rule ? tile_terrain() : battle_terrain) == a;
 		case AT_BATTLE:
@@ -172,7 +186,7 @@ static void ability_action(int side, AbilityEvent *event, const Instruction *lin
 			if (*state != a) {
 				*state = a;
 				if (op == AA_WEATHER) {
-					weather_left = 5;
+					weather_left = pair_weather_duration(a, side);
 				} else {
 					terrain_left = 5;
 				}

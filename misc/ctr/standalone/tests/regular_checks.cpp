@@ -1583,6 +1583,41 @@ static void exercise_ruby_attacks() {
 		cast_move(0, 311, FOES);
 		REQUIRE(showing(weather[i]) && last_type == weather_ball_type(i));
 	}
+	const int weather_moves[] = { 240, 241, 258, 201 };
+	const Text weather_rocks[] = { "Damp Rock", "Heat Rock", "Icy Rock", "Smooth Rock" };
+	for (int i = 0; i < 4; ++i) {
+		fixture(0, 1);
+		battle_weather = 0;
+		Unit *user = unit_at(0);
+		user->held = local_item(weather_rocks[i]);
+		cast_move(0, weather_moves[i], FOES);
+		REQUIRE(battle_weather == i + 1 && weather_left == 8 && showing(weather_moves[i] + 119));
+		weather_left = 3;
+		cast_move(0, weather_moves[i], FOES);
+		REQUIRE(user->failed && !active_presentation && !fight.hit && weather_left == 3);
+		REQUIRE(user->p.pp[0] + 1 == moves[serial_index(weather_moves[i])].pp);
+		battle_weather = 0;
+		user->embargo = 2;
+		cast_move(0, weather_moves[i], FOES);
+		REQUIRE(battle_weather == i + 1 && weather_left == 5);
+	}
+	const Text suppressors[] = { "Cloud Nine", "Air Lock" };
+	for (Text suppressor : suppressors) {
+		fixture(1, 1);
+		battle_weather = 1;
+		weather_left = 4;
+		Unit *ally = unit_at(1);
+		ally->p.changed_ability = local_ability(suppressor);
+		REQUIRE(alive(1) && effective_weather() == 0);
+		cast_move(0, 311, FOES);
+		REQUIRE(showing(430) && last_type == 0 && battle_weather == 1 && weather_left == 4);
+		cast_move(0, 240, FOES);
+		REQUIRE(!active_presentation && weather_left == 4);
+		ally->p.changed_ability = -1;
+		cast_move(0, 311, FOES);
+		REQUIRE(showing(776) && last_type == 2 && weather_left == 4);
+	}
+	num_abilities = prior_abilities;
 	const Text drives[] = { "Douse Drive", "Shock Drive", "Burn Drive", "Chill Drive" };
 	for (int i = 0; i < 4; i++) {
 		fixture(0, 1);

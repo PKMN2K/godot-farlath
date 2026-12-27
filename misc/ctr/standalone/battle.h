@@ -234,14 +234,15 @@ static int damage(int side, const Move *m, int match, bool critical, int varianc
 	int boost = stages[side][stat], guard = stages[1 - side][wall];
 	int attack = stat_value(m->routine == 297 ? d : p, stat, critical ? max2(0, boost) : boost);
 	int defense = stat_value(d, swap_defenses ? 6 - wall : wall, critical ? min2(0, guard) : guard);
-	if (battle_weather == 4 && stat == 3 && has_type(d, 12)) {
+	int climate = effective_weather();
+	if (climate == 4 && stat == 3 && has_type(d, 12)) {
 		defense = defense * 3 / 2;
 	}
 	int64_t result = (int64_t)(2 * p->level / 5 + 2) * m->power * attack / defense / 50 + 2;
-	if ((battle_weather == 1 && m->type == 2) || (battle_weather == 2 && m->type == FIRE_TYPE)) {
+	if ((climate == 1 && m->type == 2) || (climate == 2 && m->type == FIRE_TYPE)) {
 		result = result * 3 / 2;
 	}
-	if ((battle_weather == 2 && m->type == 2) || (battle_weather == 1 && m->type == FIRE_TYPE)) {
+	if ((climate == 2 && m->type == 2) || (climate == 1 && m->type == FIRE_TYPE)) {
 		result /= 2;
 	}
 	if ((battle_terrain == 7 && m->type == ELECTRIC_TYPE) || (battle_terrain == 8 && m->type == 4) || (battle_terrain == 10 && m->type == 10)) {
@@ -363,8 +364,13 @@ static void execute_move(int side) {
 		return;
 	}
 	if (m->skill >= RAIN && m->skill <= HAIL) {
-		battle_weather = (int[]){ 1, 2, 4, 3 }[m->skill - RAIN];
-		weather_left = 5;
+		int next = (int[]){ 1, 2, 4, 3 }[m->skill - RAIN];
+		if (battle_weather == next) {
+			snprintf(detail_line, sizeof detail_line, "The move failed.");
+			return;
+		}
+		battle_weather = next;
+		weather_left = pair_weather_duration(next, side);
 		trigger_ability(side, AE_WEATHER);
 		trigger_ability(!side, AE_WEATHER);
 		snprintf(detail_line, sizeof detail_line, "Weather changed to %s.", weather_names[battle_weather]);
@@ -563,7 +569,7 @@ static void end_effects(void) {
 		Partner *p = battler(i);
 		int old = p->hp, max = ceiling_hp(p);
 		int loss = 0;
-		if ((battle_weather == 4 && !has_type(p, 8) && !has_type(p, 12) && !has_type(p, 16)) || (battle_weather == 3 && !has_type(p, ICE_TYPE))) {
+		if ((effective_weather() == 4 && !has_type(p, 8) && !has_type(p, 12) && !has_type(p, 16)) || (effective_weather() == 3 && !has_type(p, ICE_TYPE))) {
 			loss = max2(1, max / 16);
 		}
 		p->hp = max2(0, p->hp - loss);

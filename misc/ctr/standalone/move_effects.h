@@ -192,10 +192,28 @@ static void clear_status(Unit *u) {
 	u->p.condition = u->p.turns = 0;
 	u->nightmare = false;
 }
+static int weather_move_kind(int rule) {
+	switch (rule) {
+		case 115:
+			return 4;
+		case 136:
+			return 1;
+		case 137:
+			return 2;
+		case 164:
+			return 3;
+		default:
+			return -1;
+	}
+}
 static void change_climate(int weather_kind, int terrain, int source) {
 	if (weather_kind >= 0) {
 		battle_weather = weather_kind;
 		weather_left = 5;
+		if (alive(source)) {
+			const Unit *u = unit_at(source);
+			weather_left = weather_duration(weather_kind, &u->p, u->held, fight.magic || u->embargo);
+		}
 	} else {
 		if (terrain == battle_terrain && terrain >= 7) {
 			return;
@@ -562,10 +580,7 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 		case 136:
 		case 137:
 		case 164:
-			change_climate(effect == 115 ? 4 : effect == 136 ? 1
-							: effect == 137					 ? 2
-															 : 3,
-					0);
+			change_climate(weather_move_kind(effect), 0, pos);
 			break;
 		case 120:
 			if (a->gender < 2 && b->gender < 2 && a->gender != b->gender) {
@@ -579,8 +594,8 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 			switch_attack(pos, true);
 			break;
 		case 132:
-			heal_unit(a, battle_weather == 2 ? hp * 2 / 3 : battle_weather ? hp / 4
-																		   : hp / 2);
+			heal_unit(a, effective_weather() == 2 ? hp * 2 / 3 : effective_weather() ? hp / 4
+																					 : hp / 2);
 			break;
 		case 142:
 			if (p->hp > hp / 2) {
@@ -841,7 +856,7 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 			opp->web = 1;
 			break;
 		case 381:
-			heal_unit(a, battle_weather == 4 ? hp * 2 / 3 : (hp + 1) / 2);
+			heal_unit(a, effective_weather() == 4 ? hp * 2 / 3 : (hp + 1) / 2);
 			break;
 		case 386:
 			heal_unit(b, battle_terrain == 8 ? other * 2 / 3 : (other + 1) / 2);
@@ -943,8 +958,11 @@ static bool switching_out(int target) {
 // Resolve before Pressure, redirection, accuracy and immunity checks. The
 // damage calculation and the effects selector must agree on the element.
 static int move_element(const Unit *user, const Move &move) {
-	if (move.serial == 311 && weather_ball_type(battle_weather)) {
-		return weather_ball_type(battle_weather);
+	if (move.serial == 311) {
+		int type = weather_ball_type(effective_weather());
+		if (type) {
+			return type;
+		}
 	}
 	if (move.serial == 546 && user->held) {
 		const Item &item = items[user->held - 1];
@@ -1091,7 +1109,7 @@ static int modified_power(int pos, int target, int rule, Move *m, int hit) {
 			}
 			break;
 		case 151:
-			if (battle_weather && battle_weather != 2) {
+			if (effective_weather() && effective_weather() != 2) {
 				base /= 2;
 			}
 			break;
@@ -1137,9 +1155,9 @@ static int modified_power(int pos, int target, int rule, Move *m, int hit) {
 														  : 120;
 			break;
 		case 203:
-			if (battle_weather && battle_weather <= 4) {
+			if (int type = weather_ball_type(effective_weather())) {
 				if (m->serial != 311) {
-					m->type = weather_ball_type(battle_weather);
+					m->type = type;
 				}
 				base *= 2;
 			}
@@ -1362,7 +1380,7 @@ static void stat_effects(int pos, int target, const Move *m, int rule) {
 		int stat = j < m->changes ? m->extra[j][0] : m->stage;
 		int delta = j < m->changes ? m->extra[j][1] : m->change;
 		int chance = j < m->changes ? m->extra[j][2] : m->chance;
-		if (rule == 316 && battle_weather == 2) {
+		if (rule == 316 && effective_weather() == 2) {
 			delta *= 2;
 		}
 		if (check < chance * mult) {
@@ -1626,14 +1644,14 @@ static bool can_connect(int pos, int target, int rule, const Move *m, const Move
 	if (rule == 28 || m->sure || m->skill == SWIFT || rule == 17 || (rule == 33 && has_type(&a->p, 7)) || b->telekinesis || (b->minimized && rule == 150)) {
 		return true;
 	}
-	if ((rule == 152 || rule == 333) && battle_weather == 1) {
+	if ((rule == 152 || rule == 333) && effective_weather() == 1) {
 		return true;
 	}
-	if (rule == 260 && battle_weather == 3) {
+	if (rule == 260 && effective_weather() == 3) {
 		return true;
 	}
 	int stage = bound(a->stage[6] - (b->identified || m->serial == 663 ? 0 : b->stage[7]), -6, 6);
-	int accuracy = (rule == 152 || rule == 333) && battle_weather == 2 ? 50 : m->accuracy;
+	int accuracy = (rule == 152 || rule == 333) && effective_weather() == 2 ? 50 : m->accuracy;
 	if (fight.gravity) {
 		accuracy = accuracy * 5 / 3;
 	}
@@ -1785,7 +1803,7 @@ static int one_hit(int pos, int target, Move m, int rule, int hit, bool spread, 
 static bool charging_move(int rule) {
 	switch (rule) {
 		case 151:
-			return battle_weather != 2;
+			return effective_weather() != 2;
 		case 39:
 		case 75:
 		case 145:
@@ -2094,8 +2112,9 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 		announce("The move failed.");
 		return;
 	}
-	if ((rule == 382 && a->age) || (rule == 397 && !has_type(p, FIRE_TYPE)) ||
-			(rule == 406 && (battle_weather != 3 || fight.side[team_of(pos)].aurora)) || (rule == 407 && !a->shell_hit) ||
+	// Same-weather moves spend PP and fail before selecting any effect.
+	if (weather_move_kind(rule) == battle_weather || (rule == 382 && a->age) || (rule == 397 && !has_type(p, FIRE_TYPE)) ||
+			(rule == 406 && (effective_weather() != 3 || fight.side[team_of(pos)].aurora)) || (rule == 407 && !a->shell_hit) ||
 			(a->silence && (m.flags & 0x100))) {
 		announce("The move failed.");
 		return;
@@ -2599,7 +2618,7 @@ static void arena_residual(void) {
 			Partner *p = &u->p;
 			int hp = ceiling_hp(p), old = p->hp;
 			int peer = choose_live(!team_of(i), false);
-			if ((battle_weather == 4 && !has_type(p, 8) && !has_type(p, 12) && !has_type(p, 16)) || (battle_weather == 3 && !has_type(p, ICE_TYPE))) {
+			if ((effective_weather() == 4 && !has_type(p, 8) && !has_type(p, 12) && !has_type(p, 16)) || (effective_weather() == 3 && !has_type(p, ICE_TYPE))) {
 				hurt_unit(u, hp / 16);
 			}
 			if (battle_terrain == 8 && on_ground(u)) {

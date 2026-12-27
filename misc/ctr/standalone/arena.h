@@ -203,6 +203,21 @@ static void release_pair(int a, int b) {
 static bool named_ability(const Unit *u, Text name) {
 	return !strcmp(ability_of(&u->p)->name, name);
 }
+static int effective_weather() {
+	if (!battle_weather || (!arena_active && mode != BATTLE)) {
+		return battle_weather;
+	}
+	for (int i = 0; i < (arena_active ? LANES : 2); ++i) {
+		const Partner *p = arena_active ? &unit_at(i)->p : battler(i);
+		if (p->hp) {
+			Text ability = ability_of(p)->name;
+			if (!strcmp(ability, "Air Lock") || !strcmp(ability, "Cloud Nine")) {
+				return 0;
+			}
+		}
+	}
+	return battle_weather;
+}
 static bool active_item(const Unit *u, Text name) {
 	return u->held && !u->embargo && !fight.magic && !named_ability(u, "Klutz") && items[u->held - 1].effect == HOLD && !strcmp(items[u->held - 1].name, name);
 }
