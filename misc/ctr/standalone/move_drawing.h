@@ -64,6 +64,31 @@ static bool visible_move_cue(const MovePresentation *fx, unsigned index, bool sh
 	// Shared explosion particles follow the two four-mesh heads.
 	return fx != mind_blown_heads || index >= 8 || (index >= 4) == shiny;
 }
+// A directional light strip uses the same camera-facing width at both
+// endpoints. Compute its perpendicular after perspective division so an
+// oblique shot stays aligned as the camera follows the action.
+static void draw_beam(Point source, Point target, float u, float v, float w, float width, uint32_t color) {
+	float d0 = fmaxf(.25f, view_depth(source.x, source.y, source.z));
+	float d1 = fmaxf(.25f, view_depth(target.x, target.y, target.z));
+	Point delta = pt((target.x - camX) / d1 - (source.x - camX) / d0, (target.y - camY) / d1 - (source.y - camY) / d0, (target.z - camZ) / d1 - (source.z - camZ) / d0);
+	float x = camRight * delta.x - camSin * delta.z;
+	float y = camCos * delta.y - camElev * (camSin * delta.x + camRight * delta.z);
+	float length = sqrtf(x * x + y * y);
+	if (length < .0001f) {
+		return;
+	}
+	for (int layer = 0; layer < 2 && cursor3d + 6 <= vertexLimit; ++layer) {
+		float size = (layer ? .34f : 1.f) * fminf(.22f, fmaxf(width, .08f));
+		float dx = -y * size / length, dy = x * size / length;
+		float r0 = 2 * d0 / (d0 + d1), r1 = 2 * d1 / (d0 + d1);
+		Point strip[] = { move_offset(source, -dx * r0, -dy * r0, .02f), move_offset(source, dx * r0, dy * r0, .02f), move_offset(target, dx * r1, dy * r1, .02f), move_offset(target, -dx * r1, -dy * r1, .02f) };
+		static const int order[] = { 0, 1, 2, 0, 2, 3 };
+		for (int k : order) {
+			vertex(strip[k], u + ((k == 1 || k == 2) ? w : 0), v + (k < 2 ? 0 : w), layer ? color | 0xffffff : color);
+		}
+	}
+}
+
 // Positions are relative to the two active attachment points, so the same
 // page can play on either side and on any number of affected lanes.
 static void draw_attack(const MovePresentation &fx, unsigned frame, Point from, Point to, bool first) {
@@ -100,6 +125,12 @@ static void draw_attack(const MovePresentation &fx, unsigned frame, Point from, 
 		float cap = depth * (cue.count ? .48f : .32f) / fmaxf(.2f, cameraLens);
 		float mult = fminf(1.f / 4096, cap / max2(key.sx, key.sy));
 		float rx = key.sx * mult, ry = key.sy * mult;
+		// Attachment 256 is a continuous beam, distinct from the
+		// individual particles that travel along the same path.
+		if (!cue.count && cue.role == 3 && cue.scale == 256) {
+			draw_beam(from, between(from, to, link), u, v, w, rx, color);
+			continue;
+		}
 		float roll = key.roll * .001f;
 		if (cue.count) {
 			if (cursor3d + cue.count > vertexLimit) {

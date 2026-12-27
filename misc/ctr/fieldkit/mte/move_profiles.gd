@@ -128,9 +128,29 @@ static func valid_presentation(b: PackedByteArray, serial: int = -1, alternate: 
 		if b.decode_u16(faces+k*2)>=verts: return false
 	return true
 
+# Exact transitions from the first release to the directional beam pages.
+# Neither another custom animation nor a changed charge track is replaceable.
+const BEAM_UPDATES := {
+	58:["b7a3f41587f6d7f42692d21a98fd7156f95c7e8405b01747dc669e86665c2ad9","4352ac857393c2dcebe6779a1f923adda8acb08b62630beeb09025aec0ce90dc"],
+	63:["021eb74808392b1b1453f9493a4fe269a1b4dae5213eb3022be72f2dc9d9c3ce","b01809345cf6d69c2c310c21ef4e69e1756d911c342d125d4d58a6c1a15b6322"],
+	76:["4f8a493629ec180fd20e6a31b57a28cbf92ee482e4bd4f6aeebefe231ee5ac02","6937e74071ccd9f2439d5d35025d6836d6dbd165093f1843017a92e5319ba322"],
+}
+
+static func beam_upgrade(old: Dictionary, row: Dictionary) -> bool:
+	var serial:=int(old.get("serial",0))
+	if not BEAM_UPDATES.has(serial) or int(row.get("serial",0))!=serial: return false
+	if not old.get("presentation") is String or not row.get("presentation") is String: return false
+	if old.get("alternate")!=row.get("alternate"): return false
+	return old.presentation.sha256_text()==BEAM_UPDATES[serial][0] and row.presentation.sha256_text()==BEAM_UPDATES[serial][1]
+
 # Existing gameplay data always wins, including user-defined IDs and stats.
 static func attach_effects(old: Dictionary, row: Dictionary) -> bool:
-	if old.has("presentation") or old.has("alternate") or not row.has("presentation"): return false
+	if not row.has("presentation"): return false
+	if old.has("presentation") or old.has("alternate"):
+		if not beam_upgrade(old,row): return false
+		var upgraded:=old.duplicate()
+		upgraded.presentation=row.presentation
+		return upgraded==row
 	var copy:=row.duplicate()
 	copy.erase("presentation")
 	copy.erase("alternate")
@@ -251,7 +271,7 @@ static func from_pack(path: String,existing: Dictionary) -> Dictionary:
 			if ruby and int(existing[dest].get("serial",0))==n:
 				var merged: Dictionary=existing[dest].duplicate()
 				for part in ["presentation","alternate"]:
-					if merged.has(part) and merged[part]!=row.get(part): return {"error":"Custom animation in %s. Resolve the conflict before importing."%dest}
+					if merged.has(part) and merged[part]!=row.get(part) and not beam_upgrade(merged,row): return {"error":"Custom animation in %s. Resolve the conflict before importing."%dest}
 					if row.has(part): merged[part]=row[part]
 				row=merged
 			elif not field_upgrade(key,existing[dest],row): return {"error":"Conflicting move entry %s."%dest}
