@@ -45,7 +45,7 @@ static int tests_run, problem, additional;
 		}                               \
 	} while (0)
 static int catalog, distinct, now, bad;
-static void fixture(int formation) {
+static void fixture(int formation, int opponent = 0) {
 	wild_group = formation;
 	wild_guest = -1;
 	trainer_id = -1;
@@ -56,7 +56,7 @@ static void fixture(int formation) {
 		roster.team[i] = new_member(0, 40);
 		init_history(i, 0, rng);
 	}
-	start_arena(0, 40, NULL);
+	start_arena(opponent, 40, NULL);
 }
 static void cast_move(int pos, int serial, int to) {
 	int id = serial_index(serial);
@@ -251,10 +251,18 @@ static void exercise_new() {
 	int pp = b->p.pp[0];
 	cast_move(0, 689, FOES);
 	REQUIRE(b->p.pp[0] == pp - 1);
-	fixture(1);
-	b->chosen = serial_index(690);
-	cast_move(0, 660, FOES);
-	REQUIRE(a->p.condition == BURNED);
+	// Beak Blast depends on the attacker's type. The project can start
+	// with a Fire type, so exercise both outcomes with explicit types.
+	const auto contact_seed = rng;
+	for (int type : (int[]){ 0, FIRE_TYPE }) {
+		rng = contact_seed; // Same damage roll and turn order for both cases.
+		fixture(1);
+		set_type(a, type);
+		b->chosen = serial_index(690);
+		cast_move(0, 660, FOES);
+		REQUIRE(b->p.hp < b->before);
+		REQUIRE(a->p.condition == (type == FIRE_TYPE ? 0 : BURNED));
+	}
 	fixture(1);
 	cast_move(0, 691, FOES);
 	REQUIRE(a->stage[2] == -1);
@@ -991,6 +999,8 @@ static void exercise_move_data() {
 	cast_move(0, 709, FOES);
 	REQUIRE(!fight.hit && b->p.hp == b->before);
 	fixture(1);
+	// Test Misty Terrain's grounding rule on a burn-susceptible target.
+	set_type(b, 0);
 	battle_terrain = 9;
 	REQUIRE(check_power(692) == 45 && !set_status(&b->p, BURNED));
 	b->p.changed_ability = levitate;
@@ -1229,7 +1239,7 @@ static void exercise_trap_switching() {
 	num_abilities = prior_abilities;
 }
 
-static void triple_fixture() {
+static void triple_fixture(int opponent = 0) {
 	fixture(1);
 	roster.count = 4;
 	roster.team[3] = new_member(0, 40);
@@ -1239,9 +1249,9 @@ static void triple_fixture() {
 	trainers[0].pairs = 0;
 	trainers[0].triples = 1;
 	for (int i = 0; i < 4; ++i) {
-		trainers[0].party[i] = Member{ .id = 0, .level = 40 };
+		trainers[0].party[i] = Member{ .id = opponent, .level = 40 };
 	}
-	start_arena(0, 40, NULL);
+	start_arena(opponent, 40, NULL);
 }
 static void exercise_triples() {
 	const Trainer prior = trainers[0];
@@ -1420,17 +1430,18 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	static bool interactive;
 	int r = application_play(upper, lower, interactive ? held : 0, tx, ty);
 	if (frame > 30 && !problem && !interactive && (held & (KEY_Y | KEY_R | KEY_A))) {
+		// Set the opponent before battle_intro chooses its name and artwork.
+		// The active battler and any reserves must inherit that species' data.
 		if (held & KEY_Y) {
-			triple_fixture();
+			triple_fixture(1);
 		} else {
-			fixture(held & KEY_R ? 0 : 1);
+			fixture(held & KEY_R ? 0 : 1, 1);
 		}
 		for (int k = 0; k < 6; ++k) {
 			if (!alive(k)) {
 				continue;
 			}
 			Unit *u = unit_at(k);
-			u->p.id = u->base = team_of(k);
 			for (int i = 0; i < 4; ++i) {
 				teach(&u->p, i, serial_index((int[]){ 671, 676, 678, 33 }[i]));
 			}
