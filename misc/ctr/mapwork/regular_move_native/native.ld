@@ -28,6 +28,7 @@ category = 0x840;
 terrain = 0x501f8;
 remove_event = 0x51b14;
 redirect = 0xc411c;
+field_position = 0x792fc;
 read_field = 0x4a0;
 post_action = 0x20518;
 perform_action = 0x1b9d8;

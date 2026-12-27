@@ -609,6 +609,28 @@ static void exercise_interactions() {
 	REQUIRE(b->index == 2 && fight.spent_item[1][0] == button && fight.switch_after < 0);
 	trainers[0] = old;
 	trainer_id = -1;
+	// Both opponents chose Roar before Spotlight and Follow Me resolved.
+	// Once the ally leaves, the other Roar keeps its original target.
+	for (int target = 0; target < 2; ++target) {
+		fixture(1);
+		b->p.changed_ability = local_ability("Psychic Surge");
+		arena_event(FOES, AE_ENTER);
+		journey.partners[2].held = psychic;
+		cast_move(0, 671, 1);
+		cast_move(1, 266, 1);
+		REQUIRE(ally->redirect && !a->redirect);
+		cast_move(FOES, 46, 0);
+		REQUIRE(fight.hit == 2 && a->index == 0 && ally->index == 2 && !ally->redirect);
+		REQUIRE(ally->stage[4] == 1 && !ally->held && ally->spent == psychic);
+		cast_move(FOES + 1, 46, target);
+		REQUIRE(fight.hit == (1 << target) && !fight.retreat);
+		REQUIRE(unit_at(target)->index == 1 && !unit_at(target)->redirect);
+		// Flush active holders to the party before checking persistent item state.
+		save_team();
+		REQUIRE(!a->redirect && !ally->redirect && !journey.partners[2].held && fight.spent_item[0][2] == psychic);
+		REQUIRE(a->index == (target ? 0 : 1) && ally->index == (target ? 1 : 2));
+		REQUIRE(a->stage[4] == 0 && ally->stage[4] == (target ? 0 : 1));
+	}
 	num_items = prior_items;
 	num_abilities = prior_abilities;
 }

@@ -50,6 +50,9 @@ class Callbacks(unittest.TestCase):
         self.variables = {2: 0, 3: 0, 4: 12, 5: 1, 6: 12, 18: 33, 22: 13, 49: 75}
         self.stats = {13: 40, 14: 101, 1: 6, 8: 90, 10: 35, 11: 80, 17: 1}
         self.abilities = {}
+        self.positions = {0: 0, 1: 1, 12: 3, 13: 4}
+        self.redirected = []
+        self.cpu.mem_write(0x200004, struct.pack("<II", 0x201000, 0x202000))
         self.responses = {0x507A0: 4, 0x501F8: 1, 0x735FC: 4, 0x4A8: 1, 0x51160: 1, 0x6F85C: 3, 0x4A0: 0}
         self.responses.update({0x5086C: 0, 0x4F94C: 0, 0x4F834: 0, 0x840: 1})
         self.responses.update({0x51290: 0, 0x512B4: 0, 0x78478: 1})
@@ -77,6 +80,11 @@ class Callbacks(unittest.TestCase):
             self.variables[a] = b
         elif addr == 0x517CC:
             self.modifiers.append((a, b))
+        elif addr == 0x792FC:
+            self.assertEqual((a, b), (0x201000, 0x202000))
+            result = self.positions.get(c, 10)
+        elif addr == 0xC411C:
+            self.redirected.append(c)
         elif addr == 0x59658:
             self.assertLess(b, 24)
             result = mon(b)
@@ -113,7 +121,7 @@ class Callbacks(unittest.TestCase):
             result = 1
         elif addr in self.responses:
             result = self.responses[addr]
-        elif addr not in (0x51C1C, 0x51BE4, 0x647D8, 0x51B14, 0x51CB8, 0x20518, 0x5040C, 0xC411C):
+        elif addr not in (0x51C1C, 0x51BE4, 0x647D8, 0x51B14, 0x51CB8, 0x20518, 0x5040C):
             raise AssertionError(hex(addr))
         uc.reg_write(REGS[0], result)
         uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
@@ -287,6 +295,42 @@ class Callbacks(unittest.TestCase):
         self.cpu.mem_write(mon(0) + 0x160, bytes([1]))
         self.event(707, 60)
         self.assertEqual(self.variables[49], 150)
+
+    def test_spotlight_after_withdrawal(self):
+        # Ally 1 draws the first Roar. It is still healthy on the bench.
+        self.variables.update({6: 1, 18: 671})
+        self.event(671, 172)
+        self.variables.update({3: 12, 4: 0, 18: 46})
+        self.event(671, 43)
+        self.assertEqual(self.redirected, [1])
+        # Reserve 2 takes its place. Neither should draw the next Roar.
+        self.positions.pop(1)
+        self.positions[2] = 1
+        self.variables.update({3: 13, 4: 0})
+        self.event(671, 43)
+        self.assertEqual(self.redirected, [1])
+        self.assertEqual(self.variables[4], 0)
+        self.positions[1] = 1
+        self.positions.pop(2)
+        self.event(671, 43)
+        self.assertEqual(self.redirected, [1])
+        self.variables[2] = 31
+        self.event(671, 127)
+        self.assertEqual(self.called.count(0x51B14), 1)
+
+    def test_spotlight_field_positions(self):
+        self.variables[6] = 13
+        for pos in range(11):
+            self.positions[13] = pos
+            self.event(671, 172)
+            self.redirected.clear()
+            self.event(671, 43)
+            self.assertEqual(self.redirected, [13] if pos < 6 else [], pos)
+        self.positions[13] = 4
+        self.event(671, 172)
+        self.responses[0x647D8] = 1
+        self.event(671, 43)
+        self.assertEqual(self.redirected, [])
 
     def test_retained_events(self):
         self.event(673, 172)

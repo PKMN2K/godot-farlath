@@ -420,10 +420,21 @@ EXT(spotlight) {
 		set(83, 0);
 	}
 }
+// A party ID can still resolve to a healthy battler after a switch.
+// Ask the same position resolver as native targeting. Only 0..5 are on
+// the field. Keep the timer alive so the normal end-turn cleanup runs.
+extern uint field_position(void *, void *, uint);
 EXT(spot_redirect) {
-	if (ctx[6] && ctx[1] < 24 && !dead(pokemon(b, ctx[1]))) {
-		redirect(record, b, ctx[1], ctx);
+	uint target = ctx[1];
+	if (!ctx[6] || target >= 24) {
+		return;
 	}
+	void **battle = b;
+	if (field_position(battle[1], battle[2], target) >= 6 || dead(pokemon(b, target))) {
+		ctx[1] = 24;
+		return;
+	}
+	redirect(record, b, target, ctx);
 }
 // Scratch word 6 keeps the event registered across the move cleanup.
 // The end-turn broadcast uses slot 31. Individual slot notifications do not tick it.
