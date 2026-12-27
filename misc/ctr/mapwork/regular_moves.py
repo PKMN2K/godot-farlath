@@ -186,13 +186,74 @@ def reuse_channels(effect, offsets):
     return bytes(data)
 
 
-# Whole model tracks only, including each mesh's attach, scale and motion cues.
-# Keep the full source and alternate timelines for editing. Core Enforcer keeps
-# the attack beam. Mind Blown uses the normal face only, and
-# Sunsteel Strike omits the large background sun.
+# On the verified, expanded model bank only. Leave both main beams in RGBA8.
+CORE_RGBA4 = (1054, 1055, 1056, 1058)
+
+
+def rgba4(pixels):
+    # Keep the PICA tile order and round each component to its nearest nibble.
+    require(len(pixels) % 4 == 0, "Incomplete RGBA texel")
+    return bytes((lo + 8) // 17 | (((hi + 8) // 17) << 4) for lo, hi in zip(pixels[::2], pixels[1::2]))
+
+
+def compact_core_model(blob):
+    data = bytearray(blob)
+    require(data[:4] == b"BCH\0" and len(data) >= 68, "Unexpected Core Enforcer model")
+    base, strings, gpu, raw, extra, reloc = struct.unpack_from("<6I", data, 8)
+    require(68 <= base < strings < gpu < raw < extra == reloc < len(data), "Unexpected model sections")
+    require(reloc + word(data, 52) == len(data) and (len(data) - reloc) % 4 == 0, "Bad relocation table")
+    refs = []
+    textures = {}
+    for (entry,) in struct.iter_unpack("<I", data[reloc:]):
+        kind = entry >> 25
+        if kind in (0, 1, 2):
+            continue
+        address = gpu + 4 * (entry & 0x1FFFFFF)
+        require(kind in (37, 38, 39, 40, 46) and address + 4 <= raw, "Unexpected GPU reference")
+        offset = word(data, address) & 0x7FFFFFFF
+        require(raw + offset < extra, "Bad GPU address")
+        refs.append((address, offset))
+        if kind == 37:
+            require(gpu + 16 <= address and address + 16 <= raw, "Bad texture commands")
+            width, height = struct.unpack_from("<HH", data, address - 16)
+            require(word(data, address + 12) in (0xF008E, 0xF0096, 0xF009E), "Missing texture format")
+            require(word(data, address + 8) == 0 and width and height, "Expected RGBA8 texture")
+            struct.pack_into("<I", data, address + 8, 4)
+            size = width * height * 4
+            require(textures.setdefault(offset, size) == size, "Inconsistent texture dimensions")
+
+    # Each texture object references three PICA lists and a format/mip pair.
+    table = base + word(data, base + 36)
+    count = word(data, base + 40)
+    require(0 < len(textures) <= count and table + 4 * count <= strings, "Bad texture table")
+    for i in range(count):
+        fmt = base + word(data, table + 4 * i) + 24
+        require(fmt + 4 <= strings and word(data, fmt) == 0x100, "Unexpected texture descriptor")
+        struct.pack_into("<I", data, fmt, 0x104)
+
+    # Vertex and index buffers move as well. Keep their high flag bits.
+    for address, offset in refs:
+        shift = sum(size // 2 for start, size in textures.items() if start < offset)
+        require(shift <= offset, "Overlapping texture data")
+        struct.pack_into("<I", data, address, word(data, address) - shift)
+    shrink = sum(textures.values()) // 2
+    for pos in (24, 28, 44):
+        struct.pack_into("<I", data, pos, word(data, pos) - shrink)
+    limit = extra
+    for offset, size in sorted(textures.items(), reverse=True):
+        start = raw + offset
+        require(start + size <= limit, "Overlapping texture ranges")
+        data[start : start + size] = rgba4(data[start : start + size])
+        limit = start
+    return bytes(data)
+
+
+# Use four model channels for playback. Reuse them only after the
+# previous track ends. Mind Blown plays the standard head variant.
+# All original sequences and model banks stay available in staging.
 MODEL_CUES = {
     1010: (
-        (None, None, 0, None, None, None),
+        (0, 1, 2, 3, 0, 1),
         (
             218,
             256,
@@ -220,7 +281,7 @@ MODEL_CUES = {
         ),
     ),
     1031: (
-        (0, 1, None, 2, 3),
+        (0, 1, 2, 3, 0),
         (
             414,
             452,
@@ -254,16 +315,35 @@ def fit_models(data, index):
     groups, offsets = MODEL_CUES[index]
     lengths = {63: 38, 67: 38, 73: 26, 80: 26}
     out = bytearray(data)
-    limit = len(out) - 4
-    for p in reversed(offsets):
-        require(16 <= p and p + 14 <= limit, "Bad model event position")
-        group, _, cmd = struct.unpack_from("<HHH", out, p + 8)
-        require(group < len(groups) and cmd in lengths and p + lengths[cmd] <= limit, "Unexpected model event")
-        if groups[group] is None:
-            del out[p : p + lengths[cmd]]
+    # End the two outgoing tracks just before the new phase at frame 180.
+    if index == 1010:
+        for p, expected in ((218, (22, 181, 0, 0, 63, 1055)), (524, (110, 180, 1, 0, 63, 1056))):
+            require(len(out) >= p + 18 and struct.unpack_from("<IIHHHI", out, p) == expected, "Bad Core Enforcer track")
+            struct.pack_into("<I", out, p + 4, 179)
+    occupied = {}
+    spans = {}
+    limit = 16
+    remove = []
+    for p in offsets:
+        require(limit <= p and p + 14 <= len(out) - 4, "Bad model event position")
+        start, end, group, _, cmd = struct.unpack_from("<IIHHH", out, p)
+        require(group < len(groups) and cmd in lengths and start <= end, "Unexpected model event")
+        limit = p + lengths[cmd]
+        require(limit <= len(out) - 4, "Truncated model event")
+        channel = groups[group]
+        if channel is None:
+            remove.append((p, limit))
+            continue
+        if cmd == 63:
+            require(group not in spans and occupied.get(channel, -1) < start, "Overlapping model tracks")
+            spans[group] = (start, end)
+            occupied[channel] = end
         else:
-            struct.pack_into("<H", out, p + 8, groups[group])
-        limit = p
+            require(group in spans and spans[group][0] <= start and end <= spans[group][1], "Orphaned model cue")
+        struct.pack_into("<H", out, p + 8, channel)
+    require(len(spans) == sum(c is not None for c in groups), "Missing model track")
+    for start, end in reversed(remove):
+        del out[start:end]
     return bytes(out)
 
 
@@ -351,6 +431,12 @@ def resources(source, folder):
                     blocks.append(effect if key == "a/0/3/4" else framed(effect))
             data = rebuild(source[key], blocks)
         verified(data, digest, key + " (expanded)")
+        if key == "a/0/3/2":
+            for idx in CORE_RGBA4:
+                original = read(models[idx])
+                require(framed(original) == blocks[idx], "Model changed after validation")
+                blocks[idx] = framed(compact_core_model(original))
+            data = rebuild(source[key], blocks)
         if key == "a/0/3/4":
             rows = members(data)
             for index in MODEL_CUES:

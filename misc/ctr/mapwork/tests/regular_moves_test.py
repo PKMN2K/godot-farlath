@@ -121,6 +121,69 @@ class RegularMovesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             moves.link_events(bytearray(10), blob(descriptor), 0)
 
+    def test_texture_quantization(self):
+        pixels = bytes(range(256)) + bytes((0, 17, 34, 255))
+        packed = moves.rgba4(pixels)
+        self.assertEqual(packed[-2:], bytes((0x10, 0xF2)))
+        self.assertEqual(len(packed) * 2, len(pixels))
+        for j, value in enumerate(pixels):
+            nibble = (packed[j // 2] >> (4 * (j % 2))) & 15
+            self.assertLessEqual(abs(17 * nibble - value), 8)
+        with self.assertRaises(ValueError):
+            moves.rgba4(b"abc")
+        with self.assertRaises(ValueError):
+            moves.compact_core_model(b"BCH\0" + bytes(100))
+
+    def test_reuse_finished_model_channels(self):
+        packet = bytearray(1700)
+        offsets = iter(moves.MODEL_CUES[1031][1])
+        expected = bytearray(packet)
+        events = (
+            (27, 63, (63, 80, 67, 73, 73)),
+            (32, 68, (63, 80, 67, 73, 73)),
+            (50, 101, (63, 67, 73, 73)),
+            (70, 101, (63, 80, 67, 73)),
+            (100, 124, (63, 80, 67, 73)),
+        )
+        for group, (start, end, commands) in enumerate(events):
+            for cmd in commands:
+                p = next(offsets)
+                span = end if cmd == 63 else start
+                for data, slot in ((packet, group), (expected, group % 4)):
+                    struct.pack_into("<IIHHHI", data, p, start, span, slot, 0, cmd, 500 + group)
+        self.assertEqual(moves.fit_models(packet, 1031), expected)
+        for p, frame in ((414 + 4, 100), (670 + 4, 64), (1386, 63)):
+            bad = bytearray(packet)
+            struct.pack_into("<I", bad, p, frame)
+            with self.assertRaises(ValueError):
+                moves.fit_models(bad, 1031)
+
+    def test_core_charge_to_impact(self):
+        events = (
+            (22, 181, 1055, (63, 67, 73)),
+            (110, 180, 1056, (63, 80, 67, 73)),
+            (165, 181, 1053, (63, 80, 67, 73)),
+            (180, 268, 1054, (63, 67, 73)),
+            (180, 268, 1058, (63, 80, 67, 73)),
+            (180, 230, 1057, (63, 80, 67, 73, 73)),
+        )
+        offsets = iter(moves.MODEL_CUES[1010][1])
+        packet = bytearray(1700)
+        expected = bytearray(packet)
+        for group, (start, end, model, commands) in enumerate(events):
+            for cmd in commands:
+                p = next(offsets)
+                last = end if cmd == 63 else start
+                stop = 179 if group < 2 and cmd == 63 else last
+                struct.pack_into("<IIHHHI", packet, p, start, last, group, 0, cmd, model)
+                struct.pack_into("<IIHHHI", expected, p, start, stop, group % 4, 0, cmd, model)
+        self.assertEqual(moves.fit_models(packet, 1010), expected)
+        for p in (218, 524, 1342):
+            bad = bytearray(packet)
+            struct.pack_into("<I", bad, p, 179)
+            with self.assertRaises(ValueError):
+                moves.fit_models(bad, 1010)
+
     def test_model_groups_and_command_guards(self):
         lengths = {63: 38, 67: 38, 73: 26, 80: 26}
         packet = bytearray(838)
