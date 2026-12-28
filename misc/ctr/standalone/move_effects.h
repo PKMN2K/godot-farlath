@@ -223,7 +223,7 @@ static EnvironmentMoves environment_moves(int terrain, int backdrop, bool water_
 		case 7:
 			return { 85, ELECTRIC_TYPE, 84, PARALYZED };
 		case 8:
-			return { 412, 4, 22, SLEEPING };
+			return { 412, 4, 302, SLEEPING };
 		case 9:
 			return { 585, 17, 584, 0, 3 };
 		case 10:
@@ -247,7 +247,7 @@ static EnvironmentMoves environment_moves(int terrain, int backdrop, bool water_
 		return { 414, 8, 189, 0, 6 };
 	}
 	if (terrain == 0 || terrain == 6) {
-		return { 412, 4, 22, SLEEPING };
+		return { 412, 4, 302, SLEEPING };
 	}
 	return { 161, 0, 34, PARALYZED };
 }

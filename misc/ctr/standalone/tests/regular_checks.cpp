@@ -1525,19 +1525,19 @@ static void exercise_environment_moves() {
 		bool flinch;
 	};
 	const Trial cases[] = {
-		{ 0, 0, GRASS, 22, 412, 4, SLEEPING, 0, false },
+		{ 0, 0, GRASS, 302, 412, 4, SLEEPING, 0, false },
 		{ 1, 0, GRASS, 34, 161, 0, PARALYZED, 0, false },
 		{ 2, 0, CAVE, 189, 414, 8, 0, 6, false },
 		{ 3, 0, GRASS, 189, 414, 8, 0, 6, false },
 		{ 4, 0, SURF, 352, 56, 2, 0, 1, false },
 		{ 5, 0, FISH, 352, 56, 2, 0, 1, false },
-		{ 6, 0, GRASS, 22, 412, 4, SLEEPING, 0, false },
+		{ 6, 0, GRASS, 302, 412, 4, SLEEPING, 0, false },
 		{ 0, 1, GRASS, 189, 414, 8, 0, 6, false },
 		{ 3, 2, CAVE, 88, 408, 12, 0, 0, true },
 		{ 3, 3, GRASS, 34, 161, 0, PARALYZED, 0, false },
 		{ 1, 4, GRASS, 419, 524, 5, FROZEN, 0, false },
 		{ 7, 2, CAVE, 84, 85, 3, PARALYZED, 0, false },
-		{ 8, 1, FISH, 22, 412, 4, SLEEPING, 0, false },
+		{ 8, 1, FISH, 302, 412, 4, SLEEPING, 0, false },
 		{ 9, 0, SURF, 584, 585, 17, 0, 3, false },
 		{ 10, 3, GRASS, 93, 94, 10, 0, 5, false },
 	};

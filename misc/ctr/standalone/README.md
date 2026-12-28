@@ -154,7 +154,7 @@ every location in Omega Ruby, including volcanic and burial areas.
 
 | Environment | Nature Power | Camouflage | Secret Power animation | Possible effect |
 | --- | --- | --- | --- | --- |
-| Meadow lawn or tall grass, Grassy Terrain | Energy Ball | Grass | Vine Whip | Sleep |
+| Meadow lawn or tall grass, Grassy Terrain | Energy Ball | Grass | Needle Arm | Sleep |
 | Meadow path or bridge, Indoor | Tri Attack | Normal | Body Slam | Paralysis |
 | Meadow sand or stone, Beach | Earth Power | Ground | Mud-Slap | Accuracy −1 |
 | Cavern | Power Gem | Rock | Rock Throw | Flinch |
