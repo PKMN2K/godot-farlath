@@ -133,8 +133,11 @@ static int move_priority(const Unit *u, const Move *m) {
 	}
 	return m->priority;
 }
-// Secondary effects removable by Sheer Force or Shield Dust in the regular expansion.
+// Effects removable by Sheer Force or Shield Dust.
 static bool regular_secondary(const Move *m) {
+	if (m->routine == 197) { // Secret Power
+		return true;
+	}
 	switch (m->serial) {
 		case 662:
 		case 664:
@@ -153,7 +156,8 @@ static bool regular_secondary(const Move *m) {
 }
 static int effect_multiplier(int pos, int rule) {
 	bool grace = named_ability(unit_at(pos), "Serene Grace");
-	bool rainbow = fight.side[team_of(pos)].rainbow != 0;
+	// Secret Power benefits from Serene Grace, never the pledge rainbow.
+	bool rainbow = rule != 197 && fight.side[team_of(pos)].rainbow != 0;
 	// The pledge rainbow and Serene Grace do not stack on flinch chances.
 	return grace && rainbow && rule != 31 ? 4 : (grace || rainbow ? 2 : 1);
 }
@@ -191,6 +195,77 @@ static int by_ability_name(Text name) {
 static void clear_status(Unit *u) {
 	u->p.condition = u->p.turns = 0;
 	u->nightmare = false;
+}
+static int terrain_move_kind(int rule) {
+	switch (rule) {
+		case 368:
+			return 7;
+		case 351:
+			return 8;
+		case 352:
+			return 9;
+		case 394:
+			return 10;
+		default:
+			return -1;
+	}
+}
+
+// Move serials are stable across project imports. The terrain effect
+// overrides the encounter environment, even for an airborne user.
+struct EnvironmentMoves {
+	int nature, camouflage, visual;
+	int condition = 0, lower = 0;
+	bool flinch = false;
+};
+static EnvironmentMoves environment_moves(int terrain, int backdrop, bool water_encounter) {
+	switch (terrain) {
+		case 7:
+			return { 85, ELECTRIC_TYPE, 84, PARALYZED };
+		case 8:
+			return { 412, 4, 22, SLEEPING };
+		case 9:
+			return { 585, 17, 584, 0, 3 };
+		case 10:
+			return { 94, 10, 93, 0, 5 };
+	}
+	if (water_encounter || terrain == 4) {
+		return { 56, 2, 352, 0, 1 };
+	}
+	switch (backdrop) {
+		case 1: // Beach
+			return { 414, 8, 189, 0, 6 };
+		case 2: // Cavern
+			return { 408, 12, 88, 0, 0, true };
+		case 3: // Indoor
+			return { 161, 0, 34, PARALYZED };
+		case 4: // Snowfield
+			return { 524, ICE_TYPE, 419, FROZEN };
+	}
+	// Meadows may include paths, sand, rocky ground and bridges.
+	if (terrain == 2 || terrain == 3) {
+		return { 414, 8, 189, 0, 6 };
+	}
+	if (terrain == 0 || terrain == 6) {
+		return { 412, 4, 22, SLEEPING };
+	}
+	return { 161, 0, 34, PARALYZED };
+}
+static EnvironmentMoves current_environment() {
+	return environment_moves(battle_terrain, maps[game.map].backdrop, trainer_id < 0 && (wild_kind == SURF || wild_kind == FISH));
+}
+static bool can_camouflage(const Unit *u) {
+	return !named_ability(u, "Multitype") && !named_ability(u, "RKS System") &&
+			(type_at(&u->p, 0) != current_environment().camouflage || type_at(&u->p, 1) >= 0 || type_at(&u->p, 2) >= 0);
+}
+// Change only this action's copy. Reuse the ordinary status, stat and
+// flinch checks, retaining the project's configured secondary chance.
+static int prepare_secret_power(Move &move, EnvironmentMoves env) {
+	move.condition = env.condition;
+	move.stage = env.lower;
+	move.change = env.lower ? -1 : 0;
+	move.flinch = env.flinch ? move.chance : 0;
+	return env.visual;
 }
 static int weather_move_kind(int rule) {
 	switch (rule) {
@@ -710,7 +785,7 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 			fight.water = 5;
 			break;
 		case 213:
-			set_type(a, (int[]){ 0, 0, 8, 12, 2, 0, 4, 3, 4, 17, 10 }[battle_terrain]);
+			set_type(a, current_environment().camouflage);
 			break;
 		case 215:
 			fight.gravity = 5;
@@ -880,9 +955,6 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 		case 390:
 			a->laser_focus = 2;
 			break;
-		case 394:
-			change_climate(-1, 10, pos);
-			break;
 		case 398:
 			tmp = raw_speed(*p);
 			p->battle_stats[5] = raw_speed(*d);
@@ -916,9 +988,8 @@ static void field_effect(int pos, int target, int effect, const Move *m, int slo
 		case 351:
 		case 352:
 		case 368:
-			change_climate(-1, effect == 351 ? 8 : effect == 352 ? 9
-																 : 7,
-					pos);
+		case 394:
+			change_climate(-1, terrain_move_kind(effect), pos);
 			break;
 		case 353:
 			b->electrified = true;
@@ -1385,7 +1456,7 @@ static void stat_effects(int pos, int target, const Move *m, int rule) {
 		}
 		if (check < chance * mult) {
 			bool ignore = !self && ignores_defender(a);
-			if (delta < 0 && !self && !ignore && (named_ability(recipient, "Clear Body") || named_ability(recipient, "White Smoke") || (stat == 1 && named_ability(recipient, "Hyper Cutter")) || (stat == 2 && named_ability(recipient, "Big Pecks")))) {
+			if (delta < 0 && !self && !ignore && (named_ability(recipient, "Clear Body") || named_ability(recipient, "White Smoke") || (stat == 1 && named_ability(recipient, "Hyper Cutter")) || (stat == 2 && named_ability(recipient, "Big Pecks")) || (stat == 6 && named_ability(recipient, "Keen Eye")))) {
 				continue;
 			}
 			if (delta < 0 && !self && named_ability(recipient, "Full Metal Body")) {
@@ -1445,16 +1516,6 @@ static void apply_secondary(int pos, int target, int rule, const Move *m, int sl
 		if (rule == 36) {
 			cond = (int[]){ BURNED, PARALYZED, FROZEN }[roll(3)];
 		}
-		if (rule == 197 && roll(100) < 30) {
-			if (battle_terrain == 6 || battle_terrain == 8) {
-				cond = SLEEPING;
-			} else if (battle_terrain == 3) {
-				stage_change(b, 1, -1);
-			} else {
-				cond = PARALYZED;
-			}
-			chance = 100;
-		}
 		if (cond && !(cond == SLEEPING && uproar_active()) && roll(100) < chance) {
 			Unit *r = m->self ? a : b;
 			if (set_status(&r->p, cond)) {
@@ -1469,7 +1530,8 @@ static void apply_secondary(int pos, int target, int rule, const Move *m, int sl
 			announce("Confused!");
 		}
 	}
-	if (!b->done && (rule == 158 || roll(100) < m->flinch * effect_multiplier(pos, 31)) && (!named_ability(b, "Inner Focus") || ignores_defender(a))) {
+	const int flinch_chance = m->flinch * effect_multiplier(pos, rule == 197 ? rule : 31);
+	if (!b->done && (rule == 158 || roll(100) < flinch_chance) && (!named_ability(b, "Inner Focus") || ignores_defender(a))) {
 		b->flinch = true;
 	}
 	switch (rule) {
@@ -1832,7 +1894,7 @@ static int called_move(int pos, int target, int rule) {
 		case 241:
 			return v->done || v->chosen < 0 || moves[v->chosen].category == 2 ? -1 : v->chosen;
 		case 173:
-			return serial_index((int[]){ 161, 161, 89, 408, 56, 161, 412, 85, 412, 585, 94 }[battle_terrain]);
+			return serial_index(current_environment().nature);
 		case 83:
 			for (int j = 0; j < num_moves; j++) {
 				if (!knows(&u->p, j) && moves[j].routine != 254 && !roll(++n)) {
@@ -2112,8 +2174,9 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 		announce("The move failed.");
 		return;
 	}
-	// Same-weather moves spend PP and fail before selecting any effect.
-	if (weather_move_kind(rule) == battle_weather || (rule == 382 && a->age) || (rule == 397 && !has_type(p, FIRE_TYPE)) ||
+	// Repeating the active weather or terrain costs PP without restarting its timer or animation.
+	if (weather_move_kind(rule) == battle_weather || (battle_terrain >= 7 && terrain_move_kind(rule) == battle_terrain) ||
+			(rule == 382 && a->age) || (rule == 397 && !has_type(p, FIRE_TYPE)) ||
 			(rule == 406 && (effective_weather() != 3 || fight.side[team_of(pos)].aurora)) || (rule == 407 && !a->shell_hit) ||
 			(a->silence && (m.flags & 0x100))) {
 		announce("The move failed.");
@@ -2154,6 +2217,10 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 		for (int j = 0; j < LANES; j++) {
 			if (j != pos && alive(j) && unit_at(j)->snatch) {
 				unit_at(j)->snatch = false;
+				if (rule == 213 && !can_camouflage(unit_at(j))) {
+					announce("The move failed.");
+					return;
+				}
 				apply_secondary(j, j, rule, &m, -1);
 				int snatch = serial_index(289);
 				if (const MovePresentation *page = load_attack(snatch, false, 771)) {
@@ -2168,6 +2235,10 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 				return;
 			}
 		}
+	}
+	if (rule == 213 && !can_camouflage(a)) {
+		announce("The move failed.");
+		return;
 	}
 	if (!depth && slot >= 0) {
 		if (a->charging) {
@@ -2313,6 +2384,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 			}
 			break;
 	}
+	const int secret_visual = rule == 197 ? prepare_secret_power(m, current_environment()) : 0;
 	int mask = target_mask(pos, target, &m, rule);
 	if (rule == 366 || rule == 391) {
 		for (int i = 0; i < LANES; i++) {
@@ -2392,7 +2464,7 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 				(rule == 323 && (!a->held || d->held || protected_item(a)))) {
 			continue;
 		}
-		if ((rule == 381 && p->hp >= ceiling_hp(p)) || (rule == 386 && (d->heal_block || d->p.hp >= ceiling_hp(&d->p))) || (rule == 394 && battle_terrain == 10) || (rule == 390 && a->laser_focus) || (rule == 399 && !d->p.condition) || (rule == 387 && d->stage[1] <= -6) ||
+		if ((rule == 381 && p->hp >= ceiling_hp(p)) || (rule == 386 && (d->heal_block || d->p.hp >= ceiling_hp(&d->p))) || (rule == 390 && a->laser_focus) || (rule == 399 && !d->p.condition) || (rule == 387 && d->stage[1] <= -6) ||
 				(rule == 391 && strcmp(ability_of(&d->p)->name, "Plus") && strcmp(ability_of(&d->p)->name, "Minus"))) {
 			continue;
 		}
@@ -2484,11 +2556,10 @@ static void perform_arena_move(int pos, int slot, int target, int id, int depth,
 		// Resolve the move actually used (including calls and reflected
 		// moves) only after accuracy, protection and target checks.
 		if (!m.presentation) {
-			// Secret Power dispatches to an existing move's effect. Map the
-			// standalone terrain classes to equivalent presentation IDs only.
-			if (m.serial == 290 && unsigned(battle_terrain) < 10) {
-				static const int visual[] = { 302, 34, 341, 88, 352, 34, 302, 84, 302, 584 };
-				m.presentation = load_attack(serial_index(visual[battle_terrain]), false);
+			// Borrow only the animation. Never spend the donor move's PP
+			// or apply its type, damage, targets or secondary effects.
+			if (secret_visual && m.serial == 290) {
+				m.presentation = load_attack(serial_index(secret_visual), false);
 			}
 			if (!m.presentation) {
 				m.presentation = load_attack(id, false, find_variant(id, variant) ? variant : 0);

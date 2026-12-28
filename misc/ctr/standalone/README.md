@@ -139,10 +139,43 @@ Keep that diagnostic program separate from the editor runtime.
 
 The renderer samples the source timelines. Particle distributions, material
 animation, audio envelopes and camera paths can differ from the source.
-Secret Power maps the available terrain categories to related effects.
 Follow Me and Hold Hands keep their regular camera by default. Set
 `alternate_camera` to true on either move in `data/moves.json` to use its
 other camera track. The original trigger for those two cameras is unverified.
+
+### Terrain and environment moves
+
+Secret Power, Nature Power and Camouflage share the same environment.
+An active terrain takes priority over the map and the encounter. Surfing,
+fishing and water tiles otherwise use the water row. The remaining rows
+use the map's battle backdrop, with the painted tile distinguishing
+locations on the Meadow backdrop. The five backdrops cannot distinguish
+every location in Omega Ruby, including volcanic and burial areas.
+
+| Environment | Nature Power | Camouflage | Secret Power animation | Possible effect |
+| --- | --- | --- | --- | --- |
+| Meadow lawn or tall grass, Grassy Terrain | Energy Ball | Grass | Vine Whip | Sleep |
+| Meadow path or bridge, Indoor | Tri Attack | Normal | Body Slam | Paralysis |
+| Meadow sand or stone, Beach | Earth Power | Ground | Mud-Slap | Accuracy −1 |
+| Cavern | Power Gem | Rock | Rock Throw | Flinch |
+| Water | Hydro Pump | Water | Water Pulse | Attack −1 |
+| Snowfield | Frost Breath | Ice | Avalanche | Freeze |
+| Electric Terrain | Thunderbolt | Electric | Thunder Shock | Paralysis |
+| Misty Terrain | Moonblast | Fairy | Fairy Wind | Special Attack −1 |
+| Psychic Terrain (expansion) | Psychic | Psychic | Confusion | Speed −1 |
+
+Secret Power keeps its own type, damage and PP. The default secondary
+chance is 30%. Serene Grace doubles the chance. The pledge rainbow
+leaves it unchanged. The attack falls back to Secret Power's page if the
+animation is absent. Repeating the same terrain costs PP and fails,
+preserving the timer. Changing terrain starts a new timer.
+
+For a private playback check with the full pack, open a battle with R,
+A or Y in the diagnostic below. Use Select at the command menu for the
+opponent's Secret Power. Press L to set Electric Terrain and try Select
+again. Expect Thunder Shock's animation with Secret Power's damage.
+The automatic checks force secondary effects on a temporary profile to
+test outcomes, then restore the original chance before manual playback.
 
 ### Regular move interactions in Azahar
 

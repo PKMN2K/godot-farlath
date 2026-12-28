@@ -44,7 +44,7 @@ static int tests_run, problem, additional;
 				problem = __LINE__;     \
 		}                               \
 	} while (0)
-static int catalog, distinct, now, bad;
+static int catalog, distinct, now, bad, ruby_pages;
 static void fixture(int formation, int opponent = 0) {
 	wild_group = formation;
 	wild_guest = -1;
@@ -1510,6 +1510,131 @@ static void exercise_ai_targets() {
 	trainers[0] = prior;
 	rng = seed;
 }
+// Use the full move pack to exercise the selected page, PP and battle
+// state together. Force the secondary roll only in this private diagnostic.
+static void exercise_environment_moves() {
+	const int ability_count = num_abilities, item_count = num_items;
+	const int backdrop = maps[game.map].backdrop, habitat = wild_kind;
+	const unsigned seed = rng;
+	Move &secret = moves[serial_index(290)];
+	const int chance = secret.chance;
+	REQUIRE(chance == 30);
+	secret.chance = 100;
+	struct Trial {
+		int tile, scene, encounter, visual, nature, type, condition, lower;
+		bool flinch;
+	};
+	const Trial cases[] = {
+		{ 0, 0, GRASS, 22, 412, 4, SLEEPING, 0, false },
+		{ 1, 0, GRASS, 34, 161, 0, PARALYZED, 0, false },
+		{ 2, 0, CAVE, 189, 414, 8, 0, 6, false },
+		{ 3, 0, GRASS, 189, 414, 8, 0, 6, false },
+		{ 4, 0, SURF, 352, 56, 2, 0, 1, false },
+		{ 5, 0, FISH, 352, 56, 2, 0, 1, false },
+		{ 6, 0, GRASS, 22, 412, 4, SLEEPING, 0, false },
+		{ 0, 1, GRASS, 189, 414, 8, 0, 6, false },
+		{ 3, 2, CAVE, 88, 408, 12, 0, 0, true },
+		{ 3, 3, GRASS, 34, 161, 0, PARALYZED, 0, false },
+		{ 1, 4, GRASS, 419, 524, 5, FROZEN, 0, false },
+		{ 7, 2, CAVE, 84, 85, 3, PARALYZED, 0, false },
+		{ 8, 1, FISH, 22, 412, 4, SLEEPING, 0, false },
+		{ 9, 0, SURF, 584, 585, 17, 0, 3, false },
+		{ 10, 3, GRASS, 93, 94, 10, 0, 5, false },
+	};
+	for (const Trial &t : cases) {
+		fixture(1, 1);
+		maps[game.map].backdrop = t.scene;
+		wild_kind = t.encounter;
+		battle_terrain = t.tile;
+		battle_weather = 0;
+		Unit *a = unit_at(0), *b = unit_at(FOES);
+		a->p.changed_ability = b->p.changed_ability = -1;
+		set_type(a, 6);
+		set_type(b, 0);
+		b->p.battle_stats[2] = 500;
+		cast_move(0, 290, FOES);
+		REQUIRE(fight.hit == (1 << FOES) && b->p.hp < b->before && b->p.hp > 0);
+		REQUIRE(active_presentation && active_presentation->matches(t.visual, false));
+		REQUIRE(last_type == 0 && last_category == 0 && a->p.pp[0] == secret.pp - 1);
+		REQUIRE(b->p.condition == t.condition && b->flinch == t.flinch);
+		for (int stat = 1; stat <= 7; ++stat) {
+			REQUIRE(b->stage[stat] == (stat == t.lower ? -1 : 0));
+		}
+		REQUIRE(!secret.stage && !secret.condition && !secret.flinch);
+		REQUIRE(called_move(0, FOES, 173) == serial_index(t.nature));
+		cast_move(0, 293, 0);
+		REQUIRE(fight.hit == 1 && type_at(&a->p, 0) == t.type && type_at(&a->p, 1) < 0);
+		cast_move(0, 293, 0);
+		REQUIRE(a->failed && !fight.hit && !active_presentation);
+	}
+	fixture(1, 1);
+	maps[game.map].backdrop = 0;
+	wild_kind = GRASS;
+	battle_terrain = 2;
+	Unit *a = unit_at(0), *b = unit_at(FOES);
+	a->p.changed_ability = -1;
+	b->p.changed_ability = -1;
+	set_type(b, 0);
+	cast_move(0, 267, FOES);
+	REQUIRE(fight.hit == (1 << FOES) && unit_at(1)->p.hp == unit_at(1)->before);
+	REQUIRE(active_presentation && active_presentation->matches(414, false));
+	REQUIRE(a->p.pp[0] == moves[serial_index(267)].pp - 1);
+	fight.side[0].rainbow = 2;
+	REQUIRE(effect_multiplier(0, 197) == 1);
+	a->p.changed_ability = local_ability("Serene Grace");
+	REQUIRE(effect_multiplier(0, 197) == 2);
+	for (Text ability : (Text[]){ "Shield Dust", "Keen Eye", "Clear Body" }) {
+		fixture(0, 1);
+		battle_terrain = 2;
+		b->p.changed_ability = local_ability(ability);
+		b->p.battle_stats[2] = 500;
+		set_type(b, 0);
+		cast_move(0, 290, FOES);
+		REQUIRE(fight.hit && b->p.hp && !b->stage[6]);
+	}
+	fixture(0, 1);
+	battle_terrain = 4;
+	a->p.changed_ability = local_ability("Sheer Force");
+	b->p.changed_ability = -1;
+	b->p.battle_stats[2] = 500;
+	set_type(b, 0);
+	REQUIRE(check_power(290) == 91);
+	cast_move(0, 290, FOES);
+	REQUIRE(fight.hit && b->p.hp && !b->stage[1]);
+	a->p.changed_ability = -1;
+	set_type(a, 2);
+	mix_type(a, 4);
+	cast_move(0, 293, 0);
+	REQUIRE(fight.hit && type_at(&a->p, 0) == 2 && type_at(&a->p, 2) < 0);
+	set_type(a, 0);
+	a->p.changed_ability = local_ability("Multitype");
+	cast_move(0, 293, 0);
+	REQUIRE(!fight.hit && !active_presentation && type_at(&a->p, 0) == 0);
+	secret.chance = chance;
+	maps[game.map].backdrop = backdrop;
+	wild_kind = habitat;
+	const int setters[] = { 604, 580, 581, 678 };
+	for (int k = 0; k < 4; k++) {
+		fixture(1, 1);
+		battle_terrain = 1;
+		a->held = local_item("Terrain Extender");
+		cast_move(0, setters[k], 0);
+		REQUIRE(battle_terrain == k + 7 && terrain_left == 8 && active_presentation);
+		terrain_left = 2;
+		cast_move(0, setters[k], 0);
+		REQUIRE(a->failed && !active_presentation && !fight.hit && terrain_left == 2);
+		REQUIRE(a->p.pp[0] == moves[serial_index(setters[k])].pp - 1);
+		a->embargo = 2;
+		cast_move(0, setters[(k + 1) % 4], 0);
+		REQUIRE(battle_terrain == 7 + (k + 1) % 4 && terrain_left == 5);
+		terrain_left = 1;
+		arena_residual();
+		REQUIRE(battle_terrain == tile_terrain() && !terrain_left);
+	}
+	num_abilities = ability_count;
+	num_items = item_count;
+	rng = seed;
+}
 // Run these trials only with the full private Omega Ruby pack. Projects
 // containing just the base profiles and the 54 additions remain valid.
 static void exercise_ruby_attacks() {
@@ -1543,6 +1668,11 @@ static void exercise_ruby_attacks() {
 		}
 	}
 	REQUIRE(count == 660 && !stream_error);
+	if (problem) {
+		return;
+	}
+	ruby_pages = count;
+	exercise_environment_moves();
 	// Double Kick spends PP once. Its second presentation must use
 	// the first hit's real endpoint and never rerun the damage routine.
 	fixture(0, 1);
@@ -1713,6 +1843,8 @@ static void verify_multi(void) {
 	char line[150];
 	if (problem) {
 		snprintf(line, sizeof line, "Lines %d, %d. Move %d / %d.", problem, additional, bad, now);
+	} else if (ruby_pages) {
+		snprintf(line, sizeof line, "%d checks passed. %d moves, %d attack pages. Terrain, weather, targeting.", tests_run, num_moves, ruby_pages);
 	} else {
 		snprintf(line, sizeof line, "%d checks passed. %d moves, %d effect IDs. Switch, redirect, transfer, triples.", tests_run, catalog, distinct);
 	}
@@ -1741,13 +1873,17 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		}
 		interactive = true;
 	}
-	// Start at the command menu plays the opponent's Pollen Puff with
-	// the ordinary turn renderer. This does not run in production games.
-	if (interactive && arena_active && phase == READY && (held & KEY_START) && alive(FOES) && alive(0)) {
+	// Start previews Pollen Puff. Select previews Secret Power in the
+	// current environment. Both go through the regular turn renderer.
+	if (interactive && arena_active && phase == READY && (held & (KEY_START | KEY_SELECT)) && alive(FOES) && alive(0)) {
+		int slot = (held & KEY_SELECT) ? 3 : 1;
+		if (slot == 3) {
+			teach(&unit_at(FOES)->p, slot, serial_index(290));
+		}
 		fight.post = false;
 		fight.total = fight.current = 0;
 		unit_at(FOES)->done = false;
-		queue_action(Choice{ .actor = FOES, .kind = STRIKE, .slot = 1, .target = 0 });
+		queue_action(Choice{ .actor = FOES, .kind = STRIKE, .slot = slot, .target = 0 });
 		arena_next();
 	}
 	// Visual probes are restricted to the gameplay-check application.
