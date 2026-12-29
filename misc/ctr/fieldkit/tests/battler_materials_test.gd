@@ -121,12 +121,18 @@ func compile_model(name: String, inline_data: bool) -> Dictionary:
 		var doc: Dictionary = JSON.parse_string(glb.slice(20,20+glb.decode_u32(12)).get_string_from_utf8())
 		var expected := 7 if doc.get("extensions",{}).has("KHR_materials_variants") else 3
 		check(desc.decode_u32(20)==expected and desc.decode_u32(24)>=32 and desc.decode_u32(28)==12,name+" material descriptor")
+		var tag := desc.decode_u32(36)
+		var clips := tag & ~(Build.Rig.MOUTH_SOCKET | Build.Rig.CONTACT_SOCKET)
+		var offset := 40
+		for flag in [Build.Rig.MOUTH_SOCKET,Build.Rig.CONTACT_SOCKET]:
+			if tag & flag: offset+=16
+		check(clips>=1 and clips<=18 and desc.size()==offset+8*clips,name+" clip count and socket layout")
 		build.large.file.close()
 		var stream := FileAccess.get_file_as_bytes(build.large.root.path_join("stream.bin"))
 		if not inline_data: stream=stream.slice(20)
 		check(stream.size()==build.large.size,name+" stream length")
 		check(build.battle_profiles.has("check"),name+" battle measurement")
-		result={"descriptor":desc,"stream":stream,"profile":build.battle_profiles.get("check",{})}
+		result={"descriptor":desc,"clips":clips,"stream":stream,"profile":build.battle_profiles.get("check",{})}
 	DirAccess.remove_absolute(build.large.root.path_join("stream.bin"))
 	DirAccess.remove_absolute(build.large.root)
 	DirAccess.remove_absolute(folder)
@@ -150,7 +156,7 @@ func _initialize() -> void:
 			if standard.is_empty(): continue
 			check(standard==compile_model(name,false),name+" storage parity")
 			total+=1
-			clips+=standard.descriptor.decode_u32(36)
+			clips+=standard.clips
 			bytes+=standard.stream.size()
 		check(total>0,"no regenerated GLBs found")
 	print("Battler materials • models = ",total," clips = ",clips," bytes = ",bytes," failures = ",failures)
