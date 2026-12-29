@@ -2074,9 +2074,13 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	if (interactive && arena_active && phase == READY && (held & (KEY_START | KEY_SELECT)) && alive(FOES) && alive(0)) {
 		int slot = (held & (KEY_SELECT | KEY_R)) ? 3 : 1;
 		if (slot == 3) {
-			int serial = held & KEY_START ? 55 : held & KEY_R ? 267 : 290;
+			int serial = held & KEY_START ? 55 : held & KEY_R ? 267
+															  : 290;
 			if (serial == 55) {
-				serial = held & KEY_Y ? 58 : held & KEY_LEFT ? 61 : held & KEY_UP ? 59 : held & KEY_RIGHT ? 53 : 55;
+				serial = held & KEY_Y ? 58 : held & KEY_LEFT ? 61
+						: held & KEY_UP						 ? 59
+						: held & KEY_RIGHT					 ? 53
+															 : 55;
 			}
 			teach(&unit_at(FOES)->p, slot, serial_index(serial));
 		}

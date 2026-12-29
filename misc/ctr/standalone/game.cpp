@@ -182,7 +182,21 @@ typedef struct {
 } ObjectBrush;
 // Matches ZoneData.MOVE_ENVIRONMENTS. Keep the display backdrop independent.
 enum class MoveEnvironment : uint8_t {
-	Auto, Plain, Grass, Sand, Cave, Water, Snow, Ice, Volcano, Burial, Sky, Space, Marsh, Encore, Count
+	Auto,
+	Plain,
+	Grass,
+	Sand,
+	Cave,
+	Water,
+	Snow,
+	Ice,
+	Volcano,
+	Burial,
+	Sky,
+	Space,
+	Marsh,
+	Encore,
+	Count
 };
 typedef struct {
 	Text name, group, greeting, farewell;

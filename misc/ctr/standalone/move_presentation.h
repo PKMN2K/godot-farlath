@@ -140,12 +140,14 @@ struct ParticleRun {
 	uint16_t first, count;
 	uint8_t alpha[8], sx[8], sy[8];
 	int16_t spin;
-	enum { ATTACHED = 1, FIELD = 2 };
+	enum { ATTACHED = 1,
+		FIELD = 2 };
 	uint16_t enabled;
 
 	static float sample(const uint8_t *curve, float t) {
 		float x = t * 7.f;
-		unsigned i = x < 0 ? 0 : x >= 7 ? 6 : unsigned(x);
+		unsigned i = x < 0 ? 0 : x >= 7 ? 6
+										: unsigned(x);
 		return curve[i] + (curve[i + 1] - curve[i]) * (x - i);
 	}
 };

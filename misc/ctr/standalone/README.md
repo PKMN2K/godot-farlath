@@ -164,7 +164,7 @@ The added data takes 4,577,856 bytes in the stream.
 The offline converter samples the emitter volume, burst cadence and
 particle lifetime from the private bank. Child particles start at the
 parent position when the trigger fires. Field effects use the arena
-centre once per attack. Attached effects follow the existing launch
+center once per attack. Attached effects follow the existing launch
 and target points. Continuous beam strips use the original beam path.
 The seeded distributions repeat across builds without consuming battle
 randomness. Positions between the three samples, sprite size and

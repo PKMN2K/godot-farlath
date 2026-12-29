@@ -4,6 +4,7 @@
 Only the compiler uses the resulting table. Each page receives its own
 compact list of births and local paths. No asset is embedded in this script.
 """
+
 import argparse
 import base64
 import collections
@@ -44,11 +45,11 @@ def pointer(data, offset):
 
 def name(data, offset):
     at = pointer(data, offset)
-    return data[at:data.index(b"\0", at)].decode("ascii")
+    return data[at : data.index(b"\0", at)].decode("ascii")
 
 
 def find(data, tag):
-    return [m.start() for m in re.finditer(tag, data[:word(data, 24) + 20]) if m.start() % 4 == 0]
+    return [m.start() for m in re.finditer(tag, data[: word(data, 24) + 20]) if m.start() % 4 == 0]
 
 
 def commands(data, node, update=False):
@@ -93,11 +94,11 @@ def cone(axis, angle, rng):
     x, y, z = axis
     tangent = unit((z, 0, -x)) if abs(y) < 0.999 else (1, 0, 0)
     a, b, c = tangent
-    normal = (y*c - z*b, z*a - x*c, x*b - y*a)
+    normal = (y * c - z * b, z * a - x * c, x * b - y * a)
     theta = math.tau * rng.random()
     h = rng.uniform(math.cos(angle), 1)
     circle = add(add(ZERO, tangent, math.cos(theta)), normal, math.sin(theta))
-    return add(add(ZERO, axis, h), circle, math.sqrt(1 - h*h))
+    return add(add(ZERO, axis, h), circle, math.sqrt(1 - h * h))
 
 
 def volume(data, at, index, total, rng):
@@ -121,13 +122,13 @@ def volume(data, at, index, total, rng):
     x, z = math.cos(angle), math.sin(angle)
     if shape == 4:  # ellipsoid
         y = rng.uniform(-1, 1)
-        r = math.sqrt(1 - y*y)
-        radius = rng.uniform(inner**3, 1) ** (1/3)
-        return mul((x*r*radius, y*radius, z*r*radius), vector(data, at + 24))
+        r = math.sqrt(1 - y * y)
+        radius = rng.uniform(inner**3, 1) ** (1 / 3)
+        return mul((x * r * radius, y * radius, z * r * radius), vector(data, at + 24))
     radius = math.sqrt(rng.uniform(inner * inner, 1))
     if shape == 32:  # elliptical disc
         return (x * radius * scalar(data, at + 24), 0, z * radius * scalar(data, at + 28))
-    return mul((x*radius, rng.uniform(-1, 1), z*radius), vector(data, at + 24))
+    return mul((x * radius, rng.uniform(-1, 1), z * radius), vector(data, at + 24))
 
 
 def fixed(x, scale, lo=-32768, hi=32767):
@@ -178,7 +179,7 @@ class Node:
             elif tag == 0x100000 and slot == 2:
                 self.roll = scalar(data, q + 20)
         for tag, slot, q in commands(data, n, True):
-            if tag == 0x4000000 and slot == 0xffffffff:
+            if tag == 0x4000000 and slot == 0xFFFFFFFF:
                 self.children.append(q)
             elif slot == 12 and tag == 0x80000000:
                 self.drag = min(1, max(0, scalar(data, q + 16)))
@@ -293,8 +294,15 @@ class Bank:
                 events[key].append((tick, node.life, size, path, roll))
                 for q in node.children:
                     for age in child_times(data, q, node.life):
-                        emit(name(data, q + 16), tick + age, word(data, q + 28),
-                             pointer(data, q + 20), angles, point(age), depth + 1)
+                        emit(
+                            name(data, q + 16),
+                            tick + age,
+                            word(data, q + 28),
+                            pointer(data, q + 20),
+                            angles,
+                            point(age),
+                            depth + 1,
+                        )
 
         for key, p in self.emitters.items():
             for frame, amount in bursts(data, p, duration, rng):
@@ -340,11 +348,14 @@ def bake_page(page, banks, commands, counters):
         if len(group) % width:
             raise ValueError("Incomplete source node group")
         for off in range(0, len(group), width):
-            cluster = group[off:off + width]
+            cluster = group[off : off + width]
             start = min(c[0] for _, c in cluster)
             end = max(c[1] for _, c in cluster)
-            options = [(abs(start - a) + abs(end - b), a, s, field, angles)
-                       for k, a, b, s, field, angles in sequence if k == rid]
+            options = [
+                (abs(start - a) + abs(end - b), a, s, field, angles)
+                for k, a, b, s, field, angles in sequence
+                if k == rid
+            ]
             dist, origin, scale, field, rotation = min(options, default=(0, start, ONE, False, ZERO))
             if dist > 3 or origin > start:
                 origin = start
@@ -371,8 +382,11 @@ def bake_page(page, banks, commands, counters):
                         continue
                     # The page already transports a projectile between the
                     # two sockets. Only apply the transverse spread there.
-                    coords = [fixed(0 if role == 3 and axis == 2 else x, 5.12)
-                              for point in path for axis, x in enumerate(rotate(mul(point, scale), angles))]
+                    coords = [
+                        fixed(0 if role == 3 and axis == 2 else x, 5.12)
+                        for point in path
+                        for axis, x in enumerate(rotate(mul(point, scale), angles))
+                    ]
                     births.extend(SPAWN.pack(born, life, size, *coords, roll))
                 number = len(births) // SPAWN.size - first
                 runs.extend(node.run(first, number, field))
@@ -398,7 +412,9 @@ def build(root):
             _, _, count, vertices, faces, samples, _, _ = struct.unpack_from("<8I", raw)
             pos = 131104 + count * 20 + vertices * 8 + ((faces * 2 + 3) & ~3) + ((samples + 3) & ~3)
             timeline = commands[str(word(raw, pos))][1]
-            ids = {word(raw, 131120 + 20 * i) for i in range(count) if raw[131114 + 20 * i:131116 + 20 * i] == b"\0\0"}
+            ids = {
+                word(raw, 131120 + 20 * i) for i in range(count) if raw[131114 + 20 * i : 131116 + 20 * i] == b"\0\0"
+            }
             banks = {v: Bank((folder / ("%04d.bcres" % v)).read_bytes()) for v in ids}
             payload = bake_page(raw, banks, timeline, counters)
             table[digest] = base64.b64encode(payload).decode("ascii")

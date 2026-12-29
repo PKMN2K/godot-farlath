@@ -140,7 +140,7 @@ static void draw_emitter(const MovePresentation &fx, unsigned i, AttackSample no
 		from = source.muzzle;
 	}
 	Point to = depth_test ? target.surface : target.center;
-	// Field coordinates are relative to the centre line. Positive Z points
+	// Field coordinates are relative to the center line. Positive Z points
 	// towards the attacking team. A second recipient must not turn the
 	// whole weather system or spawn another copy of it.
 	if (run.enabled == ParticleRun::FIELD) {
