@@ -1,5 +1,6 @@
 extends SceneTree
-## Optional private fixture: pass the path to the extracted MTE/moves.json.
+## Optional private fixture. Pass the additions pack's MTE/moves.json,
+## or --particles and the full version 3 attack pack's MTE/moves.json.
 const Profiles = preload("res://mte/move_profiles.gd")
 
 func _check_battle_fields(packet: PackedByteArray) -> void:
@@ -93,8 +94,31 @@ func _check_omega() -> void:
 	palette[digest]="ee8431"
 	assert(Profiles.apply_surface_modes(sample,"presentation",tinted,palette))
 	assert(tinted.decode_u32(tinted.size()-24)==0x24ee8431 and tinted.decode_u32(tinted.size()-4)==0xdbee8431)
+	# A compiled particle run applies only to this exact source. Keep the
+	# stored packet and the material-only compiler path byte-compatible.
+	var births:=PackedByteArray()
+	births.resize(Profiles.RUN_BYTES+Profiles.BIRTH_BYTES)
+	births.encode_u16(2,1)
+	births.encode_u16(30,1)
+	births[34]=8
+	births[35]=128
+	var tracks:={}
+	tracks[digest]=Marshalls.raw_to_base64(births)
+	var enhanced_page:=plain.duplicate()
+	assert(Profiles.apply_surface_modes(sample,"presentation",enhanced_page,palette,tracks))
+	assert(enhanced_page.decode_u32(28)==Profiles.PARTICLES and enhanced_page.slice(tinted.size())==births)
+	assert(plain.decode_u32(28)==Profiles.RUBY and tinted.decode_u32(28)==Profiles.RUBY)
+	assert(not Profiles.append_particles(enhanced_page,births))
+	var field:=births.duplicate()
+	field.encode_u16(30,2)
+	assert(Profiles.append_particles(tinted.duplicate(),field))
+	for i in [0,2,30,32,34,35]:
+		var broken:=births.duplicate()
+		broken[i]=0 if broken[i] else 2
+		var prior:=tinted.duplicate()
+		assert(not Profiles.append_particles(prior,broken) and prior==tinted)
 	var custom:=plain.duplicate()
-	assert(Profiles.apply_surface_modes(sample,"presentation",custom,{"different":"001122"}))
+	assert(Profiles.apply_surface_modes(sample,"presentation",custom,{"different":"001122"},{"other":"invalid"}))
 	assert(custom.decode_u32(custom.size()-4)==0xdbffffff)
 	assert(not Profiles.apply_tints(tinted,"ee8431"))
 	assert(not Profiles.apply_tints(plain,"123"))
@@ -139,6 +163,33 @@ func _check_omega() -> void:
 	assert(Profiles.from_pack(path,existing).has("error"))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
+func _check_particle_pack(path: String) -> void:
+	var rows: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(path))
+	assert(rows.size()==621)
+	var particles_path := OS.get_environment("MTE_CTR_HOME").path_join(Profiles.ATTACK_PARTICLES)
+	assert(FileAccess.get_sha256(particles_path)==Profiles.PARTICLE_DIGEST)
+	var particles: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(particles_path))
+	assert(particles.size()==643)
+	var checked:=0
+	var births:=0
+	var largest:=0
+	for row in rows.values():
+		for part in row.get("surface_modes",{}):
+			var text: String = row[part] if part in ["presentation","alternate"] else row.variants[part]
+			var bytes:=Marshalls.base64_to_raw(text).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
+			var seq:=int(part) if part.is_valid_int() else 0
+			assert(Profiles.valid_presentation(bytes,int(row.serial),part=="alternate",seq))
+			var start:=bytes.size()
+			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles))
+			assert(bytes.decode_u32(28)==Profiles.PARTICLES)
+			var count:=bytes.decode_u32(8)
+			for i in count:
+				births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
+			checked+=1
+			largest=maxi(largest,bytes.size())
+	assert(checked==643 and births==178708 and largest==361352)
+	print("Verified %d particle pages and %d births." % [checked,births])
+
 func _initialize() -> void:
 	_check_omega()
 	var allowed := 0
@@ -161,7 +212,9 @@ func _initialize() -> void:
 		broken.encode_u32(offset, 0xffffffff)
 		assert(not Profiles.valid_presentation(broken))
 	var args := OS.get_cmdline_user_args()
-	if args.size():
+	if args.size()==2 and args[0]=="--particles":
+		_check_particle_pack(args[1])
+	elif args.size():
 		var rows := Profiles.from_pack(args[0], {})
 		assert(rows.size() == 54, str(rows.get("error","")))
 		for id in range(622, 729):

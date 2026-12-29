@@ -103,7 +103,65 @@ static void test_trails() {
 	assert(AttackTrail::for_cue(cue).count == 1);
 }
 
+static void test_particle_pages() {
+	alignas(4) static uint8_t data[132000];
+	auto &fx = *reinterpret_cast<MovePresentation *>(data);
+	fx.magic = 0x3158464d;
+	fx.reserved = MovePresentation::PARTICLES;
+	fx.frames = 30;
+	fx.impact = 5;
+	fx.count = 1;
+	auto &cue = *const_cast<MoveCue *>(fx.cues());
+	cue = { 2, 24, 0, 1, 0, 0, 0, 0, 0x4d090064 };
+	*const_cast<AttackTrack *>(fx.track()) = { 152, 8, 22, 33 };
+	auto &run = *const_cast<ParticleRun *>(fx.runs());
+	run.enabled = 1;
+	run.count = 2;
+	auto *b = const_cast<ParticleBirth *>(fx.births());
+	b[0] = { -1, 5, 128, { { -512, 0, 0 }, { 0, 512, 0 }, { 512, 0, 0 } }, 0 };
+	b[1] = { 2, 7, 128, {}, 0 };
+	unsigned size = reinterpret_cast<const uint8_t *>(b + 2) - data;
+	assert(fx.valid(size) && fx.ruby() && fx.particles());
+	assert(!fx.valid(size - 4) && !fx.valid(size + 4));
+	assert(!fx.valid(size - 2 * sizeof(ParticleBirth) - 1));
+	assert(b[0].position(0, 0) == -1 && b[0].position(1, .5f) == 1 && b[0].position(0, 1) == 1);
+	for (unsigned rate : { 30u, 40u, 60u }) {
+		for (unsigned frame = 0; frame < rate; ++frame) {
+			float t = frame * 30.f / rate;
+			unsigned live = b[0].live(t) + b[1].live(t);
+			assert(live == unsigned(frame * 30 < rate * 4) + unsigned(frame * 30 >= rate * 2 && frame * 30 < rate * 9));
+		}
+	}
+	run.enabled = ParticleRun::FIELD;
+	assert(fx.valid(size));
+	run.enabled = 3;
+	assert(!fx.valid(size));
+	run.enabled = ParticleRun::ATTACHED;
+	run.first = 1;
+	assert(!fx.valid(size));
+	run.first = 0;
+	b[1].born = 22;
+	assert(!fx.valid(size));
+	b[1].born = -2;
+	assert(!fx.valid(size));
+	b[1].born = 2;
+	b[1].life = 0;
+	assert(!fx.valid(size));
+	b[1].life = 7;
+	run.count = 65535;
+	assert(!fx.valid(size));
+	run.count = 2;
+	cue.role = 3;
+	cue.scale = 256;
+	assert(!fx.valid(size));
+	run = {};
+	assert(fx.valid(size - 2 * sizeof(ParticleBirth)));
+	fx.reserved = MovePresentation::RUBY;
+	assert(!fx.valid(size) && fx.valid(size - 2 * sizeof(ParticleBirth) - sizeof(ParticleRun)));
+}
+
 int main() {
+	test_particle_pages();
 	test_attack_sockets();
 	test_trails();
 	alignas(4) static uint8_t data[393216];

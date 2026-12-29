@@ -122,6 +122,35 @@ struct AttackSample {
 		return color;
 	}
 };
+// ORF2 stores independent births on the same 30 Hz timeline as the
+// authored cue. Coordinates are start, halfway and end positions in
+// 1/512 of an attack-local unit. No per-frame allocation or battle RNG.
+struct ParticleBirth {
+	int16_t born;
+	uint8_t life, scale;
+	int16_t path[3][3], roll;
+
+	bool live(float frame) const { return frame >= born && frame < born + life; }
+	float position(unsigned axis, float t) const {
+		float a = path[0][axis], b = path[1][axis], c = path[2][axis];
+		return (a + t * (c - a + (1.f - t) * (4 * b - 2 * (a + c)))) / 512.f;
+	}
+};
+struct ParticleRun {
+	uint16_t first, count;
+	uint8_t alpha[8], sx[8], sy[8];
+	int16_t spin;
+	enum { ATTACHED = 1, FIELD = 2 };
+	uint16_t enabled;
+
+	static float sample(const uint8_t *curve, float t) {
+		float x = t * 7.f;
+		unsigned i = x < 0 ? 0 : x >= 7 ? 6 : unsigned(x);
+		return curve[i] + (curve[i + 1] - curve[i]) * (x - i);
+	}
+};
+static_assert(sizeof(ParticleRun) == 32 && sizeof(ParticleBirth) == 24, "ORF2 layout");
+
 // Sample the history of a travelling sprite on the same 30 Hz clock
 // as its head. The packed group gives density and lifetime. Spread at
 // most seven samples over the visible run to keep the same vertex budget.
@@ -250,7 +279,9 @@ static inline unsigned elemental_sequence(int serial, int type) {
 struct MovePresentation {
 	uint32_t magic, frames, count, vertices, indices, samples, impact, reserved;
 	static constexpr uint32_t RUBY = 0x3146524f;
-	bool ruby() const { return reserved == RUBY; }
+	static constexpr uint32_t PARTICLES = 0x3246524f;
+	bool particles() const { return reserved == PARTICLES; }
+	bool ruby() const { return reserved == RUBY || particles(); }
 	unsigned atlas_bytes() const { return ruby() ? 131072 : 32768; }
 	const uint8_t *atlas() const { return reinterpret_cast<const uint8_t *>(this + 1); }
 	const MoveCue *cues() const { return reinterpret_cast<const MoveCue *>(atlas() + atlas_bytes()); }
@@ -260,6 +291,41 @@ struct MovePresentation {
 	const AttackTrack *track() const { return reinterpret_cast<const AttackTrack *>(audio() + ((samples + 3) & ~3u)); }
 	const AttackView *camera() const { return reinterpret_cast<const AttackView *>(track() + 1); }
 	const AttackKey *keys() const { return reinterpret_cast<const AttackKey *>(camera() + frames); }
+	const ParticleRun *runs() const { return reinterpret_cast<const ParticleRun *>(keys() + track()->keys); }
+	const ParticleBirth *births() const { return reinterpret_cast<const ParticleBirth *>(runs() + count); }
+
+	bool valid_particles(unsigned bytes) const {
+		if (!count || bytes < count * sizeof(ParticleRun)) {
+			return false;
+		}
+		bytes -= count * sizeof(ParticleRun);
+		unsigned total = bytes / sizeof(ParticleBirth), next = 0;
+		if (bytes % sizeof(ParticleBirth)) {
+			return false;
+		}
+		for (unsigned i = 0; i < count; ++i) {
+			const MoveCue &cue = cues()[i];
+			const ParticleRun &run = runs()[i];
+			if (cue.count || (cue.role == 3 && cue.scale == 256)) {
+				if (run.enabled || run.first || run.count) {
+					return false;
+				}
+				continue;
+			}
+			if ((run.enabled != ParticleRun::ATTACHED && run.enabled != ParticleRun::FIELD) || !cue.material() || run.first != next || run.count > total - next) {
+				return false;
+			}
+			int previous = -256;
+			for (unsigned j = 0; j < run.count; ++j) {
+				const ParticleBirth &b = births()[next++];
+				if (!b.life || !b.scale || b.born < previous || b.born + b.life <= 0 || b.born >= cue.end - cue.start) {
+					return false;
+				}
+				previous = b.born;
+			}
+		}
+		return next == total;
+	}
 	bool matches(unsigned serial, bool charge, unsigned variant = 0) const {
 		if (variant) {
 			return ruby() && !charge && attack_variant(serial, variant) && track()->serial == serial && track()->sequence == variant;
@@ -347,7 +413,11 @@ struct MovePresentation {
 				return false;
 			}
 			const AttackTrack &h = *track();
-			if (!h.serial || h.serial > 621 || (h.grid != 4 && h.grid != 8 && h.grid != 16) || h.keys > (size - payload) / sizeof(AttackKey) || payload + h.keys * sizeof(AttackKey) != size) {
+			if (!h.serial || h.serial > 621 || (h.grid != 4 && h.grid != 8 && h.grid != 16) || h.keys > (size - payload) / sizeof(AttackKey)) {
+				return false;
+			}
+			unsigned extra = size - payload - h.keys * sizeof(AttackKey);
+			if (particles() ? !valid_particles(extra) : extra != 0) {
 				return false;
 			}
 			tiles = h.grid * h.grid;

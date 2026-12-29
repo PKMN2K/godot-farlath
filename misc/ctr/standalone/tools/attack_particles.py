@@ -1,0 +1,416 @@
+#!/usr/bin/env python3
+"""Bake Rev 2 emitter data from a private, extracted MTE-OR attack pack.
+
+Only the compiler uses the resulting table. Each page receives its own
+compact list of births and local paths. No asset is embedded in this script.
+"""
+import argparse
+import base64
+import collections
+import hashlib
+import itertools
+import json
+import math
+import random
+import re
+import struct
+import zlib
+from pathlib import Path
+
+ZERO = (0.0, 0.0, 0.0)
+ONE = (1.0, 1.0, 1.0)
+RUN = struct.Struct("<HH24BhH")
+SPAWN = struct.Struct("<hBB10h")
+
+
+def word(data, offset):
+    return struct.unpack_from("<I", data, offset)[0]
+
+
+def scalar(data, offset):
+    return struct.unpack_from("<f", data, offset)[0]
+
+
+def vector(data, offset):
+    return struct.unpack_from("<3f", data, offset)
+
+
+def pointer(data, offset):
+    out = offset + struct.unpack_from("<i", data, offset)[0]
+    if not 0 <= out < len(data):
+        raise ValueError("Missing emitter reference")
+    return out
+
+
+def name(data, offset):
+    at = pointer(data, offset)
+    return data[at:data.index(b"\0", at)].decode("ascii")
+
+
+def find(data, tag):
+    return [m.start() for m in re.finditer(tag, data[:word(data, 24) + 20]) if m.start() % 4 == 0]
+
+
+def commands(data, node, update=False):
+    at = node + (56 if update else 48)
+    for i in range(word(data, at)):
+        q = pointer(data, pointer(data, at + 4) + 4 * i)
+        yield word(data, q), word(data, q + 8), q
+
+
+def add(a, b, weight=1.0):
+    return tuple(x + weight * y for x, y in zip(a, b))
+
+
+def mul(a, b):
+    return tuple(x * y for x, y in zip(a, b))
+
+
+def unit(v):
+    length = math.hypot(*v)
+    return tuple(x / length for x in v) if length > 1e-6 else ZERO
+
+
+def rotate(v, angles):
+    x, y, z = v
+    for axis, angle in enumerate(angles):
+        if not angle:
+            continue
+        c, s = math.cos(angle), math.sin(angle)
+        if axis == 0:
+            y, z = c * y - s * z, s * y + c * z
+        elif axis == 1:
+            z, x = c * z - s * x, s * z + c * x
+        else:
+            x, y = c * x - s * y, s * x + c * y
+    return x, y, z
+
+
+def cone(axis, angle, rng):
+    axis = unit(axis)
+    if not angle:
+        return axis
+    x, y, z = axis
+    tangent = unit((z, 0, -x)) if abs(y) < 0.999 else (1, 0, 0)
+    a, b, c = tangent
+    normal = (y*c - z*b, z*a - x*c, x*b - y*a)
+    theta = math.tau * rng.random()
+    h = rng.uniform(math.cos(angle), 1)
+    circle = add(add(ZERO, tangent, math.cos(theta)), normal, math.sin(theta))
+    return add(add(ZERO, axis, h), circle, math.sqrt(1 - h*h))
+
+
+def volume(data, at, index, total, rng):
+    """Sample the emitter in local coordinates, before Euler rotation."""
+    shape = word(data, at) >> 24
+    if shape == 16:  # point
+        return ZERO
+    inner = max(0, min(1, scalar(data, at + 8)))
+    if shape in (8, 128):  # rectangle or box
+        sizes = vector(data, at + 12) if shape == 128 else (scalar(data, at + 12), 0, scalar(data, at + 16))
+        pos = [rng.uniform(-1, 1) for _ in range(3)]
+        if inner:
+            j = rng.choice([0, 2] if shape == 8 else [0, 1, 2])
+            pos[j] = math.copysign(inner + abs(pos[j]) * (1 - inner), pos[j])
+        return mul(pos, sizes)
+    if shape not in (4, 32, 64):
+        raise ValueError("Unknown source volume")
+    length, angle = struct.unpack_from("<ff", data, at + 12)
+    flag = at + (32 if shape == 32 else 36)
+    angle += length * ((index + 0.5) / total if data[flag] else rng.random())
+    x, z = math.cos(angle), math.sin(angle)
+    if shape == 4:  # ellipsoid
+        y = rng.uniform(-1, 1)
+        r = math.sqrt(1 - y*y)
+        radius = rng.uniform(inner**3, 1) ** (1/3)
+        return mul((x*r*radius, y*radius, z*r*radius), vector(data, at + 24))
+    radius = math.sqrt(rng.uniform(inner * inner, 1))
+    if shape == 32:  # elliptical disc
+        return (x * radius * scalar(data, at + 24), 0, z * radius * scalar(data, at + 28))
+    return mul((x*radius, rng.uniform(-1, 1), z*radius), vector(data, at + 24))
+
+
+def fixed(x, scale, lo=-32768, hi=32767):
+    return min(hi, max(lo, round(x * scale)))
+
+
+def curve(data, q, channel):
+    # Piecewise linear CNOD keys. Time and the scalar alpha track use Q16.
+    a, b = [word(data, q + i) / 65536 for i in (16, 20)]
+    if channel < 0:
+        start, mid, rise, fall, intercept = [v / 65536 for v in struct.unpack_from("<5i", data, q + 24)]
+    else:
+        start, mid, rise, fall, intercept = [scalar(data, q + i + channel * 4) for i in (24, 36, 48, 60, 72)]
+    return [start + rise * t if t < a else mid if t < b else intercept + fall * t for t in (i / 7 for i in range(8))]
+
+
+def properties(data, n):
+    table = pointer(data, n + 44)
+    for i in range(word(data, table + 4)):
+        q = pointer(data, table + 12 + i * 4)
+        if word(data, q) == 0x40000000:
+            yield word(data, q + 4), q + 20
+
+
+class Node:
+    def __init__(self, data, n):
+        self.life = word(data, pointer(data, n + 44))
+        # An emitter cannot outlive the active page. Three long-lived
+        # child nodes in the source exceed the packed life field.
+        self.life = min(self.life, 255)
+        if not 0 < self.life < 256:
+            raise ValueError("Unsupported node life")
+        self.size_var = self.roll = self.spin = 0
+        self.drag = 1
+        self.force = ZERO
+        self.velocities = []
+        self.children = []
+        self.sizes = [1.0] * 16
+        self.alpha = [1.0] * 8
+        for slot, pos in properties(data, n):
+            if slot == 4:
+                self.alpha = [scalar(data, pos)] * 8
+        for tag, slot, q in commands(data, n):
+            if slot == 12:
+                self.velocities.append((tag, q + 12))
+            elif tag == 0x200000 and slot == 1:
+                self.size_var = scalar(data, q + 24)
+            elif tag == 0x100000 and slot == 2:
+                self.roll = scalar(data, q + 20)
+        for tag, slot, q in commands(data, n, True):
+            if tag == 0x4000000 and slot == 0xffffffff:
+                self.children.append(q)
+            elif slot == 12 and tag == 0x80000000:
+                self.drag = min(1, max(0, scalar(data, q + 16)))
+            elif slot == 12 and tag == 0x20000000:
+                self.force = add(self.force, vector(data, q + 20), scalar(data, q + 16))
+            elif slot == 4 and tag == 0x200000:
+                self.alpha = curve(data, q, -1)
+            elif slot == 8 and tag == 0x100000:
+                self.sizes = curve(data, q, 0) + curve(data, q, 1)
+            elif slot == 0 and tag == 0x10000000:
+                self.spin = scalar(data, q + 16)
+        self.path = [(0, 0)]
+        # Coefficients for velocity and acceleration after drag.
+        for _ in range(self.life):
+            v, a = self.path[-1]
+            self.path.append((1 + self.drag * v, v + a))
+
+    def run(self, first, count, field):
+        alpha = [fixed(x, 255, 0, 255) for x in self.alpha]
+        sizes = [fixed(x, 32, 0, 255) for x in self.sizes]
+        return RUN.pack(first, count, *alpha, *sizes, fixed(self.spin, 1000), 2 if field else 1)
+
+    def velocity(self, data, pos, rng):
+        v = ZERO
+        for tag, q in self.velocities:
+            speed = scalar(data, q)
+            if tag == 0x40000000:
+                direction = cone(vector(data, q + 4), scalar(data, q + 16), rng)
+            elif tag == 0x80000000:
+                direction = vector(data, q + 4)
+            elif tag == 0x20000000:
+                direction = unit((pos[0], 0, pos[2]))
+            elif tag == 0x8000000:
+                direction = unit(pos)
+            elif tag == 0x10000000:
+                direction = cone((0, 1, 0), math.pi, rng)
+            elif tag == 0x80000:
+                v = mul(v, (1 + speed * rng.uniform(-1, 1),) * 3)
+                continue
+            else:
+                raise ValueError("Unknown launch velocity")
+            v = add(v, direction, speed)
+        return v
+
+
+def bursts(data, p, duration, rng):
+    rate, spread, period, jitter, _, window, start = struct.unpack_from("<ffIfIII", data, p + 192)
+    frame, carry = start, 0.0
+    while frame < min(duration, start + window):
+        carry += rate * (1 + spread * rng.uniform(-1, 1))
+        amount = math.floor(carry)
+        carry -= amount
+        if amount:
+            yield frame, amount
+        frame += max(1, round(period * (1 + jitter * rng.uniform(-1, 1))))
+
+
+def child_times(data, q, life):
+    at = pointer(data, q + 24)
+    tag = word(data, at) >> 24
+    if tag == 128:
+        return [0]
+    if tag == 64:
+        return [life]
+    if tag == 16:
+        start, end, stride = struct.unpack_from("<III", data, at + 4)
+    elif tag == 32:
+        a, b, stride = struct.unpack_from("<ffI", data, at + 4)
+        start, end = round(a * life), round(b * life)
+    else:
+        raise ValueError("Unknown child schedule")
+    return range(start, min(life, end) + 1, max(1, stride))
+
+
+class Bank:
+    def __init__(self, data):
+        self.data = data
+        self.nodes = {}
+        for n in find(data, b"CNOD"):
+            self.nodes[name(data, n + 8)] = Node(data, n)
+        self.emitters = {name(data, p + 180): p for p in find(data, b"PEMT")}
+        if not self.nodes or not self.emitters:
+            raise ValueError("Empty emitter bank")
+
+    def simulate(self, duration, seed):
+        data = self.data
+        events = {k: [] for k in self.nodes}
+        rng = random.Random(seed)
+
+        def emit(key, tick, amount, shape, angles, pos, depth):
+            if tick >= duration:
+                return
+            if depth > 8 or amount > 256 or len(events[key]) + amount > 16384:
+                raise ValueError("Invalid particle tree")
+            node = self.nodes[key]
+            for slot in range(amount):
+                local = volume(data, shape, slot, amount, rng)
+                origin = add(pos, rotate(local, angles))
+                speed = rotate(node.velocity(data, local, rng), angles)
+                size = fixed(1 + node.size_var * rng.uniform(-1, 1), 128, 1, 255)
+                roll = fixed(rng.uniform(0, node.roll), 1000)
+
+                def point(t):
+                    v, a = node.path[t]
+                    return add(add(origin, speed, v), node.force, a)
+
+                half, odd = divmod(node.life, 2)
+                middle = point(half)
+                if odd:
+                    middle = mul(add(middle, point(half + 1)), (0.5,) * 3)
+                path = (origin, middle, point(node.life))
+                events[key].append((tick, node.life, size, path, roll))
+                for q in node.children:
+                    for age in child_times(data, q, node.life):
+                        emit(name(data, q + 16), tick + age, word(data, q + 28),
+                             pointer(data, q + 20), angles, point(age), depth + 1)
+
+        for key, p in self.emitters.items():
+            for frame, amount in bursts(data, p, duration, rng):
+                emit(key, frame, amount, p + 220, vector(data, p + 56), vector(data, p + 68), 0)
+        return events
+
+
+def timeline_transforms(commands):
+    result = []
+    current = None
+    for start, end, _, _, cmd, args in commands:
+        if cmd == 43:
+            current = [args[0], start, end, ONE, False, ZERO]
+            result.append(current)
+        if not current or not current[1] <= start <= current[2]:
+            continue
+        if cmd == 45 and start == current[1]:
+            # Arena-space placement. Command 47 instead follows a battler.
+            current[4] = True
+        elif cmd == 53 and start == current[1]:
+            angles = struct.unpack("<3f", struct.pack("<3I", *args[:3]))
+            current[5] = tuple(math.radians(x) for x in angles)
+        elif cmd == 52:
+            # The page keys still carry the per-frame scale changes.
+            values = struct.unpack("<3f", struct.pack("<3I", *args[:3]))
+            if max(map(abs, current[3])) < 0.1 or start == current[1]:
+                current[3] = values
+    return result
+
+
+def bake_page(page, banks, commands, counters):
+    count = word(page, 8)
+    cues = [struct.unpack_from("<8HI", page, 131104 + 20 * i) for i in range(count)]
+    runs, births = bytearray(), bytearray()
+    sequence = timeline_transforms(commands)
+    for rid, records in itertools.groupby(enumerate(cues), lambda pair: pair[1][8]):
+        group = list(records)
+        if group[0][1][5]:
+            runs.extend(bytes(len(group) * RUN.size))
+            continue
+        bank = banks[rid]
+        width = len(bank.nodes)
+        if len(group) % width:
+            raise ValueError("Incomplete source node group")
+        for off in range(0, len(group), width):
+            cluster = group[off:off + width]
+            start = min(c[0] for _, c in cluster)
+            end = max(c[1] for _, c in cluster)
+            options = [(abs(start - a) + abs(end - b), a, s, field, angles)
+                       for k, a, b, s, field, angles in sequence if k == rid]
+            dist, origin, scale, field, rotation = min(options, default=(0, start, ONE, False, ZERO))
+            if dist > 3 or origin > start:
+                origin = start
+            scale = tuple(min(12, max(0.01, abs(x))) for x in scale)
+            events = bank.simulate(end - origin, (rid << 16) + cluster[0][0])
+            for (_, cue), (key, node) in zip(cluster, bank.nodes.items()):
+                begin, stop, _, role, _, geometry, _, socket, _ = cue
+                if geometry:
+                    raise ValueError("Unexpected geometry in particle bank")
+                if role == 3 and socket == 256:
+                    runs.extend(bytes(RUN.size))
+                    counters["beams"] += 1
+                    continue
+                first = len(births) // SPAWN.size
+                counters["root" if key in bank.emitters else "child"] += 1
+                # Target-local pages already face the opponent. Factor out
+                # their half turn when the sequence explicitly sets yaw.
+                angles = rotation
+                if not field and role == 1 and abs(rotation[1]) > math.pi / 2:
+                    angles = (rotation[0], rotation[1] - math.copysign(math.pi, rotation[1]), rotation[2])
+                for t, life, size, path, roll in sorted(events[key], key=lambda ev: ev[0]):
+                    born = t + origin - begin
+                    if born + life <= 0 or born >= stop - begin:
+                        continue
+                    # The page already transports a projectile between the
+                    # two sockets. Only apply the transverse spread there.
+                    coords = [fixed(0 if role == 3 and axis == 2 else x, 5.12)
+                              for point in path for axis, x in enumerate(rotate(mul(point, scale), angles))]
+                    births.extend(SPAWN.pack(born, life, size, *coords, roll))
+                number = len(births) // SPAWN.size - first
+                runs.extend(node.run(first, number, field))
+    if len(runs) != count * RUN.size or len(page) + len(runs) + len(births) > 393216:
+        raise ValueError("Page exceeds the standalone attack buffer")
+    counters["births"] += len(births) // SPAWN.size
+    counters["max_page"] = max(counters["max_page"], len(page) + len(runs) + len(births))
+    return bytes(runs + births)
+
+
+def build(root):
+    moves = json.loads((root / "MTE/moves.json").read_text("utf-8"))
+    commands = json.loads((root / "Source/OmegaRuby/Attack-cues.json").read_text("utf-8"))
+    folder = root / "Source/OmegaRuby/Banks/Emitters"
+    table, counters = {}, collections.Counter()
+    for row in moves.values():
+        for part, meta in row.get("surface_modes", {}).items():
+            text = row[part] if part in ("presentation", "alternate") else row["variants"][part]
+            digest = hashlib.sha256(text.encode("ascii")).hexdigest()
+            if digest != meta[:64]:
+                raise ValueError("Presentation digest mismatch")
+            raw = zlib.decompress(base64.b64decode(text))
+            _, _, count, vertices, faces, samples, _, _ = struct.unpack_from("<8I", raw)
+            pos = 131104 + count * 20 + vertices * 8 + ((faces * 2 + 3) & ~3) + ((samples + 3) & ~3)
+            timeline = commands[str(word(raw, pos))][1]
+            ids = {word(raw, 131120 + 20 * i) for i in range(count) if raw[131114 + 20 * i:131116 + 20 * i] == b"\0\0"}
+            banks = {v: Bank((folder / ("%04d.bcres" % v)).read_bytes()) for v in ids}
+            payload = bake_page(raw, banks, timeline, counters)
+            table[digest] = base64.b64encode(payload).decode("ascii")
+    print(len(table), "pages", dict(counters))
+    return (json.dumps(table, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pack", type=Path)
+    parser.add_argument("--out", type=Path, default=Path("mte-attack-particles.json"))
+    args = parser.parse_args()
+    content = build(args.pack)
+    args.out.write_bytes(content)
+    print(hashlib.sha256(content).hexdigest())

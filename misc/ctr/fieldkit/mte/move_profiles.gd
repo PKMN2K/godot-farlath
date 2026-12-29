@@ -160,6 +160,44 @@ static func valid_presentation(b: PackedByteArray, serial: int = -1, alternate: 
 const ATTACK_TINTS := "mte-attack-tints.json"
 const TINT_DIGEST := "0429999269c17b72ff68f460d482cfc0fb796848df442ff4751ca988aa981259"
 
+# The input remains ORF1. ORF2 is only written to the compiled game,
+# after the atlas, cues, audio, camera and all pose keys have been checked.
+const ATTACK_PARTICLES := "mte-attack-particles.json"
+const PARTICLE_DIGEST := "13e5cfae22a4bfad3f3f1c7f4ca4b298bccb8f63e49bd0eeb1c9749d0bb8e14a"
+const PARTICLES := 0x3246524f
+const RUN_BYTES := 32
+const BIRTH_BYTES := 24
+
+static func append_particles(bytes: PackedByteArray, payload: PackedByteArray) -> bool:
+	if bytes.size()<131104 or bytes.decode_u32(28)!=RUBY or bytes.size()+payload.size()>393216: return false
+	var count:=bytes.decode_u32(8)
+	var header:=count*RUN_BYTES
+	if count<1 or count>512 or bytes.size()<131104+count*20 or payload.size()<header: return false
+	if (payload.size()-header)%BIRTH_BYTES: return false
+	var pos:=header
+	for i in count:
+		var cue:=131104+i*20
+		var at:=i*RUN_BYTES
+		var flags:=payload.decode_u16(at+30)
+		var run:=payload.decode_u16(at+2)
+		if bytes.decode_u16(cue+10) or (bytes.decode_u16(cue+6)==3 and bytes.decode_u16(cue+14)==256):
+			if flags or run or payload.decode_u16(at): return false
+			continue
+		if flags not in [1,2] or bytes[cue+19]!=0x4d or header+payload.decode_u16(at)*BIRTH_BYTES!=pos: return false
+		if pos+run*BIRTH_BYTES>payload.size(): return false
+		var duration:=bytes.decode_u16(cue+2)-bytes.decode_u16(cue)
+		var previous:=-256
+		for j in run:
+			var birth:=payload.decode_s16(pos)
+			var life:=payload[pos+2]
+			if not life or not payload[pos+3] or birth<previous or birth+life<=0 or birth>=duration: return false
+			previous=birth
+			pos+=BIRTH_BYTES
+	if pos!=payload.size(): return false
+	bytes.append_array(payload)
+	bytes.encode_u32(28,PARTICLES)
+	return true
+
 static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
 	if bytes.size()<131104 or bytes.decode_u32(28)!=RUBY: return false
 	var count:=bytes.decode_u32(8)
@@ -184,7 +222,7 @@ static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
 	return at==bytes.size()
 
 # The first 64 characters bind these modes to one exact compressed page.
-static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}) -> bool:
+static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}) -> bool:
 	var modes=row.get("surface_modes",{})
 	if not modes is Dictionary: return false
 	if not modes.has(part): return true
@@ -206,7 +244,10 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 	for i in count:
 		if flags[i]: bytes.encode_u16(131104+i*20+18,0x4d00|flags[i])
 	var digest: String=field.left(64)
-	return not tints.has(digest) or apply_tints(bytes,tints[digest])
+	if tints.has(digest) and not apply_tints(bytes,tints[digest]): return false
+	if particles.has(digest):
+		return append_particles(bytes,Marshalls.base64_to_raw(particles[digest]))
+	return true
 
 # Exact transitions from the first release to the directional beam pages.
 # Neither another custom animation nor a changed charge track is replaceable.

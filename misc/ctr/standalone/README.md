@@ -145,11 +145,48 @@ stops the build with a reinstall message. To regenerate it from your
 extracted private pack, run `python Update/Tools/emitters.py .` from
 the pack root. The script writes the file in the current directory.
 
-The renderer samples the source timelines. Travelling sprites use up to
-seven samples from their own position, size, rotation, colour and texture
-tracks. The trail grows from launch and stops at the end of its cue.
-Continuous beam strips render separately. Particle distributions, material
-animation, audio envelopes and camera paths can differ from the source.
+### Attack particle timing and distribution
+
+Install `mte-attack-particles.json` from the private update with the
+palette, matching editor scripts and both ARM programs. Rebuild Standard
+and Large to apply the change. Existing version 3 move data can stay in
+the project. When a table is absent or a custom page has a different
+digest, that page keeps the earlier renderer. A damaged table or a
+runtime missing `MTE-OR-PARTICLES/1` stops the build.
+
+The editor appends timed particle runs to matching ORF1 pages in the
+compiled game only. Each ORF2 page keeps the original keys, camera,
+audio and textures. An emitter run uses 32 bytes. A particle uses 24
+bytes for its timing, scale, rotation and three positions. The largest
+page in the private pack uses 361,352 bytes of the 393,216-byte buffer.
+The added data takes 4,577,856 bytes in the stream.
+
+The offline converter samples the emitter volume, burst cadence and
+particle lifetime from the private bank. Child particles start at the
+parent position when the trigger fires. Field effects use the arena
+centre once per attack. Attached effects follow the existing launch
+and target points. Continuous beam strips use the original beam path.
+The seeded distributions repeat across builds without consuming battle
+randomness. Positions between the three samples, sprite size and
+opacity curves are approximations. Very long lifetimes are limited
+to 255 ticks and all particles stop at the cue boundary. The legacy
+renderer still uses up to seven trail samples per travelling sprite.
+
+To reproduce the private table and run the optional fixture test, set
+`PACK` to the extracted version 3 pack root and `MTE_CTR_HOME` to the
+private tools directory. Run these commands from the repository root.
+
+```sh
+python3 misc/ctr/standalone/tools/attack_particles.py "$PACK" --out "$MTE_CTR_HOME/mte-attack-particles.json"
+godot --headless --path misc/ctr/fieldkit --script res://tests/move_pack_test.gd -- --particles "$PACK/MTE/moves.json"
+```
+
+In the private `regular-checks` battle, press R and Start for Water Gun.
+Hold Y as well for Ice Beam, Left for Bubble Beam, Right for Flamethrower
+or Up for Blizzard. Check that a double battle has one snow field and a
+separate hit at each affected target. Keep generated data and test
+images outside source control.
+
 Follow Me and Hold Hands keep their regular camera by default. Set
 `alternate_camera` to true on either move in `data/moves.json` to use its
 other camera track. The original trigger for those two cameras is unverified.

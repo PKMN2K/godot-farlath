@@ -124,6 +124,97 @@ static void draw_particle_batch(int begin, unsigned mode) {
 struct AttackAnchor {
 	Point center, surface, muzzle;
 };
+// The stream is sorted by birth within a cue. The trajectory and the
+// sprite's envelope have separate clocks from the move camera and audio.
+static void draw_emitter(const MovePresentation &fx, unsigned i, AttackSample now, const AttackKey *keys,
+		AttackAnchor source, AttackAnchor target, float sn, float cs) {
+	const MoveCue &cue = fx.cues()[i];
+	const ParticleRun &run = fx.runs()[i];
+	unsigned length = cue.end - cue.start;
+	float time = now.frame - cue.start + now.fraction;
+	unsigned grid = fx.track()->grid;
+	float side = 1.f / grid, w = side - 1.f / 256;
+	bool depth_test = cue.material() & 8;
+	Point from = depth_test ? source.surface : source.center;
+	if ((cue.scale == 2 || cue.scale == 256) && cue.role != 1) {
+		from = source.muzzle;
+	}
+	Point to = depth_test ? target.surface : target.center;
+	// Field coordinates are relative to the centre line. Positive Z points
+	// towards the attacking team. A second recipient must not turn the
+	// whole weather system or spawn another copy of it.
+	if (run.enabled == ParticleRun::FIELD) {
+		from = to = pt(0.f, 0.f, 0.f);
+		sn = 0.f;
+		cs = source.center.z < 0 ? -1.f : 1.f;
+	}
+	const ParticleBirth *particles = fx.births() + run.first;
+	for (unsigned j = 0; j < run.count && cursor3d + 6 <= vertexLimit; ++j) {
+		const ParticleBirth &particle = particles[j];
+		if (particle.born > time) {
+			break;
+		}
+		if (!particle.live(time)) {
+			continue;
+		}
+		float age = time - particle.born;
+		float phase = age / particle.life;
+		// Sample one-frame flashes at their center, including at 60 Hz.
+		float t = particle.life == 1 ? .5f : phase;
+		float opacity = ParticleRun::sample(run.alpha, t);
+		float width = ParticleRun::sample(run.sx, t), height = ParticleRun::sample(run.sy, t);
+		if (!opacity || !width || !height) {
+			continue;
+		}
+		// A moving emitter follows its recorded path. Subsequent births
+		// advance from launch without moving the leading edge backwards.
+		float local = cue.role == 3 ? age + particles[0].born : time;
+		AttackSample sample = AttackSample::at(local, length);
+		const AttackKey &key = keys[sample.frame];
+		const AttackKey &next = sample.frame + 1 < length ? keys[sample.frame + 1] : key;
+		uint32_t rgba = sample.tint(key.rgba, next.rgba);
+		unsigned alpha = unsigned(((rgba >> 24) * opacity) / 255.f + .5f);
+		if (!alpha || key.yaw >= grid * grid) {
+			continue;
+		}
+		float link = unit(sample.mix(key.link, next.link) / 4096.f);
+		Point p = between(from, to, link);
+		float dx = sample.mix(key.x, next.x) * .001f + particle.position(0, phase);
+		float dy = sample.mix(key.y, next.y) * .001f + particle.position(1, phase);
+		float dz = sample.mix(key.z, next.z) * .001f + particle.position(2, phase);
+		p = pt(p.x + cs * dx + sn * dz, p.y + dy, p.z - sn * dx + cs * dz);
+		float depth = view_depth(p.x, p.y, p.z);
+		if (depth < .28f) {
+			continue;
+		}
+		// The older keys describe a cluster. Use the size curve of each
+		// individual sprite and retain the same close-camera clipping bound.
+		float scale = particle.scale * (.46f / (128.f * 32.f * 4096.f));
+		float rx = sample.mix(key.sx, next.sx) * scale * width;
+		float ry = sample.mix(key.sy, next.sy) * scale * height;
+		if (rx <= 0 || ry <= 0) {
+			continue;
+		}
+		float cap = .32f * (depth - .25f) / fmaxf(.2f, cameraLens);
+		float shrink = fminf(1.f, cap / fmaxf(rx, ry));
+		rx *= shrink;
+		ry *= shrink;
+		float a = sample.rotation(key.roll, next.roll) + (particle.roll + age * run.spin) * .001f;
+		float ca = cosf(a), sa = sinf(a);
+		float u = (key.yaw % grid) * side + .5f / 256, v = (key.yaw / grid) * side + .5f / 256;
+		uint32_t color = (ink(rgba) & 0xffffff) | (alpha << 24);
+		Point corners[4];
+		for (int n = 0; n < 4; ++n) {
+			float x = n == 1 || n == 2 ? rx : -rx, y = n < 2 ? -ry : ry;
+			corners[n] = move_offset(p, x * ca - y * sa, x * sa + y * ca, depth_test ? .025f : 0.f);
+		}
+		static const int order[] = { 0, 1, 2, 0, 2, 3 };
+		for (int n : order) {
+			vertex(corners[n], u + (n == 1 || n == 2 ? w : 0), v + (n < 2 ? 0 : w), color);
+		}
+	}
+}
+
 // Positions are relative to the two active attachment points, so the same
 // page can play on either side and on any number of affected lanes.
 static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnchor source, AttackAnchor target, bool first) {
@@ -140,6 +231,18 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 		const AttackKey *base = run;
 		run += cue.end - cue.start;
 		if (frame < cue.start || frame >= cue.end || (!first && cue.role == 0)) {
+			continue;
+		}
+		if (fx.particles() && fx.runs()[i].enabled) {
+			if (!first && fx.runs()[i].enabled == ParticleRun::FIELD) {
+				continue;
+			}
+			if (mode != cue.material()) {
+				draw_particle_batch(begin, mode);
+				begin = cursor3d;
+				mode = cue.material();
+			}
+			draw_emitter(fx, i, now, base, source, target, sn, cs);
 			continue;
 		}
 		const AttackTrail history = AttackTrail::for_cue(cue);

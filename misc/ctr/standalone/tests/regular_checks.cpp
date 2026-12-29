@@ -1789,6 +1789,30 @@ static void exercise_attack_sockets() {
 	mode = old_mode;
 }
 
+// Check every upgraded page while it is still in the shared stream buffer.
+// An emitted particle must be visible only during its own half-open interval.
+static int particle_pages, particle_births;
+static void exercise_particle_clock(const MovePresentation *fx) {
+	if (!fx || !fx->particles()) {
+		return;
+	}
+	++particle_pages;
+	for (unsigned i = 0; i < fx->count; ++i) {
+		const ParticleRun &run = fx->runs()[i];
+		if (!run.enabled) {
+			REQUIRE(fx->cues()[i].count || fx->cues()[i].scale == 256);
+			continue;
+		}
+		particle_births += run.count;
+		if (!run.count) {
+			continue;
+		}
+		const ParticleBirth &b = fx->births()[run.first + run.count - 1];
+		REQUIRE(!b.live(b.born - .5f) && b.live(b.born) && b.live(b.born + b.life - .5f) && !b.live(b.born + b.life));
+		REQUIRE(b.position(0, .5f) * 512 == b.path[1][0] && b.position(2, 1.f) * 512 == b.path[2][2]);
+	}
+}
+
 // Run these trials only with the full private Omega Ruby pack. Projects
 // containing just the base profiles and the 54 additions remain valid.
 static void exercise_ruby_attacks() {
@@ -1798,6 +1822,7 @@ static void exercise_ruby_attacks() {
 	}
 	const int previous_items = num_items;
 	int count = 0;
+	particle_pages = particle_births = 0;
 	for (int serial = 1; serial <= 621; serial++) {
 		int id = serial_index(serial);
 		REQUIRE(id >= 0);
@@ -1806,10 +1831,12 @@ static void exercise_ruby_attacks() {
 		}
 		const MovePresentation *main = load_attack(id, false);
 		REQUIRE(main && main->matches(serial, false, attack_camera[id]));
+		exercise_particle_clock(main);
 		count++;
 		if (attack_pages[id][1].length) {
 			const MovePresentation *charge = load_attack(id, true);
 			REQUIRE(charge && charge->matches(serial, true));
+			exercise_particle_clock(charge);
 			count++;
 		}
 		for (const auto &entry : attack_variants[id]) {
@@ -1818,6 +1845,7 @@ static void exercise_ruby_attacks() {
 			}
 			const MovePresentation *fx = load_attack(id, false, entry.sequence);
 			REQUIRE(fx && fx->matches(serial, false, entry.sequence));
+			exercise_particle_clock(fx);
 			count++;
 		}
 	}
@@ -1826,6 +1854,9 @@ static void exercise_ruby_attacks() {
 		return;
 	}
 	ruby_pages = count;
+	if (particle_pages) {
+		REQUIRE(particle_pages == 643 && particle_births == 178708);
+	}
 	exercise_entrance_camera();
 	exercise_attack_sockets();
 	if (problem) {
@@ -2002,6 +2033,8 @@ static void verify_multi(void) {
 	char line[150];
 	if (problem) {
 		snprintf(line, sizeof line, "Lines %d, %d. Move %d / %d.", problem, additional, bad, now);
+	} else if (particle_pages) {
+		snprintf(line, sizeof line, "%d checks passed. %d moves, %d pages. %d particle births.", tests_run, num_moves, ruby_pages, particle_births);
 	} else if (ruby_pages) {
 		snprintf(line, sizeof line, "%d checks passed. %d moves, %d attack pages. Terrain, weather, targeting.", tests_run, num_moves, ruby_pages);
 	} else {
@@ -2036,13 +2069,14 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	}
 	// Start previews Pollen Puff. Select previews Secret Power in the
 	// current environment. Hold R with Select for Nature Power or with
-	// Start for Water Gun. Add Y to R + Start for Ice Beam.
+	// Start for Water Gun. Add Y for Ice Beam, Left for Bubble Beam,
+	// Up for Blizzard or Right for Flamethrower.
 	if (interactive && arena_active && phase == READY && (held & (KEY_START | KEY_SELECT)) && alive(FOES) && alive(0)) {
 		int slot = (held & (KEY_SELECT | KEY_R)) ? 3 : 1;
 		if (slot == 3) {
 			int serial = held & KEY_START ? 55 : held & KEY_R ? 267 : 290;
-			if (serial == 55 && (held & KEY_Y)) {
-				serial = 58;
+			if (serial == 55) {
+				serial = held & KEY_Y ? 58 : held & KEY_LEFT ? 61 : held & KEY_UP ? 59 : held & KEY_RIGHT ? 53 : 55;
 			}
 			teach(&unit_at(FOES)->p, slot, serial_index(serial));
 		}
