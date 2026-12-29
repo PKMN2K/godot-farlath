@@ -155,8 +155,36 @@ static func valid_presentation(b: PackedByteArray, serial: int = -1, alternate: 
 
 # Keep the source page unchanged so earlier imports and edited move stats
 # remain comparable. Only the compiled stream uses the cue's upper word.
+# Optional Rev 2 metadata installed with the protected attack pack. The
+# compressed page digest keeps these changes off custom animations.
+const ATTACK_TINTS := "mte-attack-tints.json"
+const TINT_DIGEST := "0429999269c17b72ff68f460d482cfc0fb796848df442ff4751ca988aa981259"
+
+static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
+	if bytes.size()<131104 or bytes.decode_u32(28)!=RUBY: return false
+	var count:=bytes.decode_u32(8)
+	if count<1 or count>512 or colors.length()!=count*6: return false
+	var cue_end:=131104+20*count
+	var start:=cue_end+8*bytes.decode_u32(12)+((2*bytes.decode_u32(16)+3)&~3)+((bytes.decode_u32(20)+3)&~3)
+	var at:=start+16+8*bytes.decode_u32(4)
+	if at>bytes.size() or not colors.is_valid_hex_number(false): return false
+	for i in count:
+		var cue:=131104+i*20
+		var frames:=bytes.decode_u16(cue+2)-bytes.decode_u16(cue)
+		var color:=colors.substr(i*6,6).hex_to_int()
+		if frames<1 or at+frames*20>bytes.size(): return false
+		if color:
+			if bytes.decode_u16(cue+10): return false
+			for k in frames:
+				var off:=at+k*20+16
+				var rgba:=bytes.decode_u32(off)
+				if (rgba&0xffffff)!=0xffffff: return false
+				bytes.encode_u32(off,(rgba&0xff000000)|color)
+		at+=frames*20
+	return at==bytes.size()
+
 # The first 64 characters bind these modes to one exact compressed page.
-static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray) -> bool:
+static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}) -> bool:
 	var modes=row.get("surface_modes",{})
 	if not modes is Dictionary: return false
 	if not modes.has(part): return true
@@ -177,7 +205,8 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 		elif (mode & 7)<1 or (mode & 7)>5 or mode>13: return false
 	for i in count:
 		if flags[i]: bytes.encode_u16(131104+i*20+18,0x4d00|flags[i])
-	return true
+	var digest: String=field.left(64)
+	return not tints.has(digest) or apply_tints(bytes,tints[digest])
 
 # Exact transitions from the first release to the directional beam pages.
 # Neither another custom animation nor a changed charge track is replaceable.

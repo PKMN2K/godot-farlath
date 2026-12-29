@@ -137,6 +137,14 @@ With the additional 54 moves installed, `make regular-checks` also checks
 the full 660-page pack on ARM, including the move and sequence in each page.
 Keep that diagnostic program separate from the editor runtime.
 
+Install the pack’s `mte-attack-tints.json` beside `mte.elf`. The
+compiler uses that file to restore static emitter colours on 246 matching
+pages. Each update preserves alpha, animated colours and geometry.
+A missing palette keeps the original pack colours. A changed palette
+stops the build with a reinstall message. To regenerate it from your
+extracted private pack, run `python Update/Tools/emitters.py .` from
+the pack root. The script writes the file in the current directory.
+
 The renderer samples the source timelines. Travelling sprites use up to
 seven samples from their own position, size, rotation, colour and texture
 tracks. The trail grows from launch and stops at the end of its cue.

@@ -597,6 +597,13 @@ func _map(row: Dictionary, species: Array, items: Array, trainers: Array, key: S
 	return true
 
 func _moves(moves: Dictionary) -> bool:
+	var tints: Dictionary={}
+	if presentations:
+		var path:=HomeMenu.tools_dir().path_join(Profiles.ATTACK_TINTS)
+		if FileAccess.file_exists(path):
+			if FileAccess.get_sha256(path)!=Profiles.TINT_DIGEST:
+				return _fail("Reinstall the matching attack tint file from the protected move pack.")
+			tints=JSON.parse_string(FileAccess.get_file_as_string(path))
 	# Half units keep the chart exact, including dual-type immunities.
 	for attack in types:
 		_text(battle.types[attack].name)
@@ -626,7 +633,7 @@ func _moves(moves: Dictionary) -> bool:
 					continue
 				var bytes:=Marshalls.base64_to_raw(move[key]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
 				var serial:=int(move.get("serial",0))
-				if not Profiles.valid_presentation(bytes,serial,key=="alternate") or not Profiles.apply_surface_modes(move,key,bytes):
+				if not Profiles.valid_presentation(bytes,serial,key=="alternate") or not Profiles.apply_surface_modes(move,key,bytes,tints):
 					return _fail("Invalid animation for "+move.name+".")
 				var ruby:=bytes.decode_u32(28)==Profiles.RUBY
 				if key=="presentation":
@@ -650,7 +657,7 @@ func _moves(moves: Dictionary) -> bool:
 				_word(choices.size()|(0x100 if move.get("alternate_camera",false) else 0))
 				for sequence in choices:
 					var page:=Marshalls.base64_to_raw(variants[sequence]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
-					if not Profiles.valid_presentation(page,int(move.serial),false,int(sequence)) or not Profiles.apply_surface_modes(move,sequence,page):
+					if not Profiles.valid_presentation(page,int(move.serial),false,int(sequence)) or not Profiles.apply_surface_modes(move,sequence,page,tints):
 						return _fail("Invalid animation variant for "+move.name+".")
 					_word(int(sequence))
 					_word(page.size())

@@ -235,10 +235,14 @@ static MoveEnvironment map_environment(const Map &map, int terrain) {
 		return map.move_environment;
 	}
 	switch (map.backdrop) {
-		case 1: return Env::Sand;
-		case 2: return Env::Cave;
-		case 3: return Env::Plain;
-		case 4: return Env::Snow;
+		case 1:
+			return Env::Sand;
+		case 2:
+			return Env::Cave;
+		case 3:
+			return Env::Plain;
+		case 4:
+			return Env::Snow;
 	}
 	// Meadows may include paths, sand, rocky ground and bridges.
 	if (terrain == 2 || terrain == 3) {
@@ -249,26 +253,43 @@ static MoveEnvironment map_environment(const Map &map, int terrain) {
 static EnvironmentMoves current_environment() {
 	using Env = MoveEnvironment;
 	switch (battle_terrain) {
-		case 7: return { 85, ELECTRIC_TYPE, 84, PARALYZED };
-		case 8: return { 412, 4, 302, SLEEPING };
-		case 9: return { 585, 17, 584, 0, 3 };
-		case 10: return { 94, 10, 93, 0, 5 };
+		case 7:
+			return { 85, ELECTRIC_TYPE, 84, PARALYZED };
+		case 8:
+			return { 412, 4, 302, SLEEPING };
+		case 9:
+			return { 585, 17, 584, 0, 3 };
+		case 10:
+			return { 94, 10, 93, 0, 5 };
 	}
 	switch (map_environment(maps[game.map], battle_terrain)) {
-		case Env::Grass: return { 412, 4, 302, SLEEPING };
-		case Env::Sand: return { 414, 8, 189, 0, 6 };
-		case Env::Cave: return { 408, 12, 88, 0, 0, true };
-		case Env::Water: return { 56, 2, 352, 0, 1 };
-		case Env::Snow: return { 524, ICE_TYPE, 419, FROZEN };
-		case Env::Ice: return { 58, ICE_TYPE, 420, FROZEN };
-		case Env::Volcano: return { 436, FIRE_TYPE, 510, BURNED };
-		case Env::Burial: return { 247, 13, 425, 0, 0, true };
-		case Env::Sky: return { 403, 9, 16, 0, 5 };
-		case Env::Space: return { 434, 14, 129, 0, 0, true };
-		case Env::Marsh: return { 426, 8, 341, 0, 5 };
+		case Env::Grass:
+			return { 412, 4, 302, SLEEPING };
+		case Env::Sand:
+			return { 414, 8, 189, 0, 6 };
+		case Env::Cave:
+			return { 408, 12, 88, 0, 0, true };
+		case Env::Water:
+			return { 56, 2, 352, 0, 1 };
+		case Env::Snow:
+			return { 524, ICE_TYPE, 419, FROZEN };
+		case Env::Ice:
+			return { 58, ICE_TYPE, 420, FROZEN };
+		case Env::Volcano:
+			return { 436, FIRE_TYPE, 510, BURNED };
+		case Env::Burial:
+			return { 247, 13, 425, 0, 0, true };
+		case Env::Sky:
+			return { 403, 9, 16, 0, 5 };
+		case Env::Space:
+			return { 434, 14, 129, 0, 0, true };
+		case Env::Marsh:
+			return { 426, 8, 341, 0, 5 };
 		// Rev 2 has a distinct Encore row. No stock map is assumed to use it.
-		case Env::Encore: return { 227, 0, 387, 0, 0, true };
-		default: return { 161, 0, 34, PARALYZED };
+		case Env::Encore:
+			return { 227, 0, 387, 0, 0, true };
+		default:
+			return { 161, 0, 34, PARALYZED };
 	}
 }
 static bool can_camouflage(const Unit *u) {

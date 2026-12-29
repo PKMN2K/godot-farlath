@@ -81,6 +81,25 @@ func _check_omega() -> void:
 	var compiled:=packet.duplicate()
 	assert(Profiles.apply_surface_modes(surfaces,"presentation",compiled))
 	assert(compiled.decode_u16(131104+18)==0x4d0a and packet.decode_u16(131104+18)==0)
+	# Matching pages get static emitter RGB only. Preserve both key alphas.
+	var plain:=packet.duplicate()
+	plain.encode_u32(plain.size()-24,0x24ffffff)
+	plain.encode_u32(plain.size()-4,0xdbffffff)
+	var sample:={"presentation":Marshalls.raw_to_base64(plain.compress(FileAccess.COMPRESSION_DEFLATE))}
+	var digest: String=sample.presentation.sha256_text()
+	sample.surface_modes={"presentation":digest+"01"}
+	var tinted:=plain.duplicate()
+	var palette:={}
+	palette[digest]="ee8431"
+	assert(Profiles.apply_surface_modes(sample,"presentation",tinted,palette))
+	assert(tinted.decode_u32(tinted.size()-24)==0x24ee8431 and tinted.decode_u32(tinted.size()-4)==0xdbee8431)
+	var custom:=plain.duplicate()
+	assert(Profiles.apply_surface_modes(sample,"presentation",custom,{"different":"001122"}))
+	assert(custom.decode_u32(custom.size()-4)==0xdbffffff)
+	assert(not Profiles.apply_tints(tinted,"ee8431"))
+	assert(not Profiles.apply_tints(plain,"123"))
+	assert(not Profiles.apply_tints(plain,"gg0000"))
+	assert(not Profiles.apply_tints(plain.slice(0,-1),"ee8431"))
 	for invalid in ["00","07","0e","0a0a","80"]:
 		surfaces.surface_modes.presentation=row.presentation.sha256_text()+invalid
 		assert(not Profiles.apply_surface_modes(surfaces,"presentation",packet))
