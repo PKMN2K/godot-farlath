@@ -1514,7 +1514,15 @@ static void exercise_ai_targets() {
 // state together. Force the secondary roll only in this private diagnostic.
 static void exercise_environment_moves() {
 	const int ability_count = num_abilities, item_count = num_items;
-	const int backdrop = maps[game.map].backdrop, habitat = wild_kind;
+	Map &map = maps[game.map];
+	const int backdrop = map.backdrop, habitat = wild_kind;
+	const auto environment = map.move_environment;
+	const bool submerged = areas[game.map].underwater;
+	areas[game.map].underwater = false;
+	REQUIRE(!read_environment(&map, 5));
+	REQUIRE(!read_environment(&map, unsigned(MoveEnvironment::Count) << 8));
+	REQUIRE(!read_environment(&map, 0x10002));
+	REQUIRE(map.backdrop == backdrop && map.move_environment == environment);
 	const unsigned seed = rng;
 	Move &secret = moves[serial_index(290)];
 	const int chance = secret.chance;
@@ -1523,6 +1531,7 @@ static void exercise_environment_moves() {
 	struct Trial {
 		int tile, scene, encounter, visual, nature, type, condition, lower;
 		bool flinch;
+		int environment = 0;
 	};
 	const Trial cases[] = {
 		{ 0, 0, GRASS, 302, 412, 4, SLEEPING, 0, false },
@@ -1536,14 +1545,31 @@ static void exercise_environment_moves() {
 		{ 3, 2, CAVE, 88, 408, 12, 0, 0, true },
 		{ 3, 3, GRASS, 34, 161, 0, PARALYZED, 0, false },
 		{ 1, 4, GRASS, 419, 524, 5, FROZEN, 0, false },
-		{ 7, 2, CAVE, 84, 85, 3, PARALYZED, 0, false },
-		{ 8, 1, FISH, 302, 412, 4, SLEEPING, 0, false },
-		{ 9, 0, SURF, 584, 585, 17, 0, 3, false },
-		{ 10, 3, GRASS, 93, 94, 10, 0, 5, false },
+		// All manual settings use a deliberately unrelated backdrop.
+		{ 0, 2, GRASS, 34, 161, 0, PARALYZED, 0, false, 1 },
+		{ 1, 3, GRASS, 302, 412, 4, SLEEPING, 0, false, 2 },
+		{ 0, 2, GRASS, 189, 414, 8, 0, 6, false, 3 },
+		{ 1, 3, CAVE, 88, 408, 12, 0, 0, true, 4 },
+		{ 0, 2, GRASS, 352, 56, 2, 0, 1, false, 5 },
+		{ 1, 0, GRASS, 419, 524, 5, FROZEN, 0, false, 6 },
+		{ 3, 2, CAVE, 420, 58, 5, FROZEN, 0, false, 7 },
+		{ 3, 2, CAVE, 510, 436, 1, BURNED, 0, false, 8 },
+		{ 3, 2, CAVE, 425, 247, 13, 0, 0, true, 9 },
+		{ 3, 2, CAVE, 16, 403, 9, 0, 5, false, 10 },
+		{ 3, 2, CAVE, 129, 434, 14, 0, 0, true, 11 },
+		{ 4, 1, SURF, 341, 426, 8, 0, 5, false, 12 },
+		{ 1, 3, GRASS, 387, 227, 0, 0, 0, true, 13 },
+		{ 0, 2, FISH, 352, 56, 2, 0, 1, false, 8 },
+		{ 4, 2, GRASS, 352, 56, 2, 0, 1, false, 9 },
+		{ 7, 2, CAVE, 84, 85, 3, PARALYZED, 0, false, 7 },
+		{ 8, 1, FISH, 302, 412, 4, SLEEPING, 0, false, 8 },
+		{ 9, 0, SURF, 584, 585, 17, 0, 3, false, 12 },
+		{ 10, 3, GRASS, 93, 94, 10, 0, 5, false, 11 },
 	};
 	for (const Trial &t : cases) {
 		fixture(1, 1);
-		maps[game.map].backdrop = t.scene;
+		REQUIRE(read_environment(&map, t.scene | (t.environment << 8)));
+		REQUIRE(map.backdrop == t.scene && int(map.move_environment) == t.environment);
 		wild_kind = t.encounter;
 		battle_terrain = t.tile;
 		battle_weather = 0;
@@ -1567,8 +1593,67 @@ static void exercise_environment_moves() {
 		cast_move(0, 293, 0);
 		REQUIRE(a->failed && !fight.hit && !active_presentation);
 	}
+	fixture(0, 1);
+	map.move_environment = MoveEnvironment::Encore;
+	battle_terrain = 1;
+	wild_kind = GRASS;
+	unit_at(FOES)->last = serial_index(33);
+	cast_move(0, 267, FOES);
+	REQUIRE(unit_at(FOES)->encore == 3 && unit_at(FOES)->encore_id == serial_index(33));
+	REQUIRE(active_presentation && active_presentation->matches(227, false));
+	REQUIRE(unit_at(0)->p.pp[0] == moves[serial_index(267)].pp - 1);
 	fixture(1, 1);
-	maps[game.map].backdrop = 0;
+	map.move_environment = MoveEnvironment::Volcano;
+	battle_terrain = 3;
+	wild_kind = FISH;
+	trainer_id = 0;
+	REQUIRE(current_environment().nature == 436);
+	areas[game.map].underwater = true;
+	REQUIRE(current_environment().nature == 56 && current_environment().visual == 352);
+	battle_terrain = 9;
+	REQUIRE(current_environment().nature == 585);
+	areas[game.map].underwater = false;
+	// Nature Power borrows Lava Plume's spread targeting. Secret Power
+	// borrows only Incinerate's visuals and remains a single-target hit.
+	Trainer prior = trainers[0];
+	for (int format = 1; format <= 3; ++format) {
+		if (format == 3) {
+			triple_fixture(1);
+		} else {
+			fixture(format - 1, 1);
+		}
+		const int actor = format == 3 ? 1 : 0;
+		wild_kind = GRASS;
+		battle_terrain = 3;
+		battle_weather = 0;
+		int targets = 0;
+		for (int j = 0; j < LANES; ++j) {
+			if (!alive(j)) {
+				continue;
+			}
+			Unit *u = unit_at(j);
+			u->p.changed_ability = -1;
+			set_type(u, 0);
+			u->p.battle_stats[4] = 500;
+			if (j != actor) {
+				targets |= 1 << j;
+			}
+		}
+		cast_move(actor, 267, FOES);
+		REQUIRE(fight.hit == targets && active_presentation && active_presentation->matches(436, false));
+		REQUIRE(unit_at(actor)->p.pp[0] == moves[serial_index(267)].pp - 1);
+	}
+	trainers[0] = prior;
+	fixture(0, 1);
+	wild_kind = GRASS;
+	battle_terrain = 3;
+	unit_at(FOES)->p.changed_ability = -1;
+	set_type(unit_at(FOES), FIRE_TYPE);
+	cast_move(0, 290, FOES);
+	REQUIRE(fight.hit && unit_at(FOES)->p.hp && !unit_at(FOES)->p.condition);
+	map.move_environment = MoveEnvironment::Auto;
+	map.backdrop = 0;
+	fixture(1, 1);
 	wild_kind = GRASS;
 	battle_terrain = 2;
 	Unit *a = unit_at(0), *b = unit_at(FOES);
@@ -1611,8 +1696,9 @@ static void exercise_environment_moves() {
 	cast_move(0, 293, 0);
 	REQUIRE(!fight.hit && !active_presentation && type_at(&a->p, 0) == 0);
 	secret.chance = chance;
-	maps[game.map].backdrop = backdrop;
-	wild_kind = habitat;
+	map.backdrop = backdrop;
+	map.move_environment = MoveEnvironment::Burial;
+	wild_kind = GRASS;
 	const int setters[] = { 604, 580, 581, 678 };
 	for (int k = 0; k < 4; k++) {
 		fixture(1, 1);
@@ -1630,7 +1716,11 @@ static void exercise_environment_moves() {
 		terrain_left = 1;
 		arena_residual();
 		REQUIRE(battle_terrain == tile_terrain() && !terrain_left);
+		REQUIRE(current_environment().nature == (tile_terrain() == 4 ? 56 : 247));
 	}
+	map.move_environment = environment;
+	areas[game.map].underwater = submerged;
+	wild_kind = habitat;
 	num_abilities = ability_count;
 	num_items = item_count;
 	rng = seed;
@@ -1874,11 +1964,13 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		interactive = true;
 	}
 	// Start previews Pollen Puff. Select previews Secret Power in the
-	// current environment. Both go through the regular turn renderer.
+	// current environment. Hold R with Select for Nature Power or with
+	// Start for Water Gun. All use the regular turn renderer.
 	if (interactive && arena_active && phase == READY && (held & (KEY_START | KEY_SELECT)) && alive(FOES) && alive(0)) {
-		int slot = (held & KEY_SELECT) ? 3 : 1;
+		int slot = (held & (KEY_SELECT | KEY_R)) ? 3 : 1;
 		if (slot == 3) {
-			teach(&unit_at(FOES)->p, slot, serial_index(290));
+			int serial = held & KEY_START ? 55 : held & KEY_R ? 267 : 290;
+			teach(&unit_at(FOES)->p, slot, serial_index(serial));
 		}
 		fight.post = false;
 		fight.total = fight.current = 0;

@@ -218,41 +218,58 @@ struct EnvironmentMoves {
 	int condition = 0, lower = 0;
 	bool flinch = false;
 };
-static EnvironmentMoves environment_moves(int terrain, int backdrop, bool water_encounter) {
-	switch (terrain) {
-		case 7:
-			return { 85, ELECTRIC_TYPE, 84, PARALYZED };
-		case 8:
-			return { 412, 4, 302, SLEEPING };
-		case 9:
-			return { 585, 17, 584, 0, 3 };
-		case 10:
-			return { 94, 10, 93, 0, 5 };
+static MoveEnvironment map_environment(const Map &map, int terrain) {
+	using Env = MoveEnvironment;
+	// An underwater trainer can stand on a non-water tile. Never reuse
+	// the previous wild encounter's method during a trainer battle.
+	if (areas[game.map].underwater) {
+		return Env::Water;
 	}
-	if (water_encounter || terrain == 4) {
-		return { 56, 2, 352, 0, 1 };
+	if (map.move_environment == Env::Marsh) {
+		return Env::Marsh;
 	}
-	switch (backdrop) {
-		case 1: // Beach
-			return { 414, 8, 189, 0, 6 };
-		case 2: // Cavern
-			return { 408, 12, 88, 0, 0, true };
-		case 3: // Indoor
-			return { 161, 0, 34, PARALYZED };
-		case 4: // Snowfield
-			return { 524, ICE_TYPE, 419, FROZEN };
+	if (terrain == 4 || (trainer_id < 0 && (wild_kind == SURF || wild_kind == FISH))) {
+		return Env::Water;
+	}
+	if (map.move_environment != Env::Auto) {
+		return map.move_environment;
+	}
+	switch (map.backdrop) {
+		case 1: return Env::Sand;
+		case 2: return Env::Cave;
+		case 3: return Env::Plain;
+		case 4: return Env::Snow;
 	}
 	// Meadows may include paths, sand, rocky ground and bridges.
 	if (terrain == 2 || terrain == 3) {
-		return { 414, 8, 189, 0, 6 };
+		return Env::Sand;
 	}
-	if (terrain == 0 || terrain == 6) {
-		return { 412, 4, 302, SLEEPING };
-	}
-	return { 161, 0, 34, PARALYZED };
+	return terrain == 0 || terrain == 6 ? Env::Grass : Env::Plain;
 }
 static EnvironmentMoves current_environment() {
-	return environment_moves(battle_terrain, maps[game.map].backdrop, trainer_id < 0 && (wild_kind == SURF || wild_kind == FISH));
+	using Env = MoveEnvironment;
+	switch (battle_terrain) {
+		case 7: return { 85, ELECTRIC_TYPE, 84, PARALYZED };
+		case 8: return { 412, 4, 302, SLEEPING };
+		case 9: return { 585, 17, 584, 0, 3 };
+		case 10: return { 94, 10, 93, 0, 5 };
+	}
+	switch (map_environment(maps[game.map], battle_terrain)) {
+		case Env::Grass: return { 412, 4, 302, SLEEPING };
+		case Env::Sand: return { 414, 8, 189, 0, 6 };
+		case Env::Cave: return { 408, 12, 88, 0, 0, true };
+		case Env::Water: return { 56, 2, 352, 0, 1 };
+		case Env::Snow: return { 524, ICE_TYPE, 419, FROZEN };
+		case Env::Ice: return { 58, ICE_TYPE, 420, FROZEN };
+		case Env::Volcano: return { 436, FIRE_TYPE, 510, BURNED };
+		case Env::Burial: return { 247, 13, 425, 0, 0, true };
+		case Env::Sky: return { 403, 9, 16, 0, 5 };
+		case Env::Space: return { 434, 14, 129, 0, 0, true };
+		case Env::Marsh: return { 426, 8, 341, 0, 5 };
+		// Rev 2 has a distinct Encore row. No stock map is assumed to use it.
+		case Env::Encore: return { 227, 0, 387, 0, 0, true };
+		default: return { 161, 0, 34, PARALYZED };
+	}
 }
 static bool can_camouflage(const Unit *u) {
 	return !named_ability(u, "Multitype") && !named_ability(u, "RKS System") &&

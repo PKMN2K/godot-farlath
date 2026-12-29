@@ -31,8 +31,60 @@
 #include "../move_presentation.h"
 
 #include <cassert>
+#include <initializer_list>
+
+static void test_trails() {
+	MoveCue cue = {};
+	cue.role = 3;
+	cue.scale = 2;
+	cue.start = 20;
+	cue.end = 31;
+	cue.group = (12 << 8) | 1;
+	AttackSample at;
+	auto trail = AttackTrail::for_cue(cue);
+	assert(trail.count == 7 && trail.spacing > 1.5f && trail.spacing < 1.6f);
+	assert(!trail.sample({ 19, .75f }, cue, 0, at));
+	assert(trail.sample({ 20, 0 }, cue, 0, at) && at.frame == 0 && at.fraction == 0);
+	assert(!trail.sample({ 20, .75f }, cue, 1, at));
+	assert(trail.sample({ 30, .5f }, cue, 6, at) && at.frame == 1);
+	assert(!trail.sample({ 30, .5f }, cue, 7, at));
+	assert(!trail.sample({ 31, 0 }, cue, 0, at));
+	// A short lifetime limits the count even when the cue runs for longer.
+	cue.group = (2 << 8) | 2;
+	trail = AttackTrail::for_cue(cue);
+	assert(trail.count == 4 && trail.spacing == .5f);
+	for (int fps : { 30, 40, 60 }) {
+		for (int tick = 0; tick < fps; ++tick) {
+			auto now = AttackSample::at(20.f + tick * 30.f / fps, 70);
+			for (unsigned n = 0; n < trail.count; ++n) {
+				bool emitted = trail.sample(now, cue, n, at);
+				assert(emitted == (now.frame < cue.end && tick * 60 >= int(n) * fps));
+				if (emitted) {
+					assert(at.frame < 11 && (at.frame != 10 || at.fraction == 0));
+				}
+			}
+		}
+	}
+	cue.end = cue.start + 1;
+	cue.group = 0xff01;
+	assert(AttackTrail::for_cue(cue).count == 1);
+	cue.end = 90;
+	cue.group = 0;
+	assert(AttackTrail::for_cue(cue).count == 1);
+	cue.group = 0xffff;
+	assert(AttackTrail::for_cue(cue).count == 7);
+	cue.scale = 256;
+	assert(AttackTrail::for_cue(cue).count == 1);
+	cue.scale = 2;
+	cue.count = 3;
+	assert(AttackTrail::for_cue(cue).count == 1);
+	cue.count = 0;
+	cue.role = 1;
+	assert(AttackTrail::for_cue(cue).count == 1);
+}
 
 int main() {
+	test_trails();
 	alignas(4) static uint8_t data[393216];
 	auto &fx = *reinterpret_cast<MovePresentation *>(data);
 	fx.magic = 0x3158464d;

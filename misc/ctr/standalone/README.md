@@ -137,7 +137,10 @@ With the additional 54 moves installed, `make regular-checks` also checks
 the full 660-page pack on ARM, including the move and sequence in each page.
 Keep that diagnostic program separate from the editor runtime.
 
-The renderer samples the source timelines. Particle distributions, material
+The renderer samples the source timelines. Travelling sprites use up to
+seven samples from their own position, size, rotation, colour and texture
+tracks. The trail grows from launch and stops at the end of its cue.
+Continuous beam strips render separately. Particle distributions, material
 animation, audio envelopes and camera paths can differ from the source.
 Follow Me and Hold Hands keep their regular camera by default. Set
 `alternate_camera` to true on either move in `data/moves.json` to use its
@@ -145,24 +148,42 @@ other camera track. The original trigger for those two cameras is unverified.
 
 ### Terrain and environment moves
 
-Secret Power, Nature Power and Camouflage share the same environment.
-An active terrain takes priority over the map and the encounter. Surfing,
-fishing and water tiles otherwise use the water row. The remaining rows
-use the map's battle backdrop, with the painted tile distinguishing
-locations on the Meadow backdrop. The five backdrops cannot distinguish
-every location in Omega Ruby, including volcanic and burial areas.
+Open **World → Zone Manager → Map Properties → Environment** and set
+**Move environment** to choose the rules for Secret Power, Nature Power
+and Camouflage. The map keeps its battle background. Both standalone
+formats use this setting. Install the matching editor and runtimes before
+building maps with an override. Older maps default to **Automatic**.
 
-| Environment | Nature Power | Camouflage | Secret Power animation | Possible effect |
+An active terrain takes priority, even for an airborne user. Underwater
+maps use Water. Marsh also covers water in that habitat. Elsewhere,
+water tiles, wild Surf and fishing encounters take priority over a map
+override. A land trainer battle ignores the last wild encounter method.
+
+Automatic uses the Beach, Cavern, Indoor and Snowfield backgrounds for
+sand, cave, plain and snow respectively. On Meadow it uses grass for lawn
+and tall grass, sand for sand and stone, and plain for paths and bridges.
+
+| Move environment | Nature Power | Camouflage | Secret Power animation | Possible effect |
 | --- | --- | --- | --- | --- |
-| Meadow lawn or tall grass, Grassy Terrain | Energy Ball | Grass | Needle Arm | Sleep |
-| Meadow path or bridge, Indoor | Tri Attack | Normal | Body Slam | Paralysis |
-| Meadow sand or stone, Beach | Earth Power | Ground | Mud-Slap | Accuracy −1 |
-| Cavern | Power Gem | Rock | Rock Throw | Flinch |
+| Plain or building | Tri Attack | Normal | Body Slam | Paralysis |
+| Grass or forest, Grassy Terrain | Energy Ball | Grass | Needle Arm | Sleep |
+| Sand or rock | Earth Power | Ground | Mud-Slap | Accuracy −1 |
+| Cave | Power Gem | Rock | Rock Throw | Flinch |
 | Water | Hydro Pump | Water | Water Pulse | Attack −1 |
-| Snowfield | Frost Breath | Ice | Avalanche | Freeze |
+| Snow | Frost Breath | Ice | Avalanche | Freeze |
+| Ice cave | Ice Beam | Ice | Ice Shard | Freeze |
+| Volcano | Lava Plume | Fire | Incinerate | Burn |
+| Burial ground | Shadow Ball | Ghost | Shadow Sneak | Flinch |
+| Sky or Sky Pillar | Air Slash | Flying | Gust | Speed −1 |
+| Space | Draco Meteor | Dragon | Swift | Flinch |
+| Marsh | Mud Bomb | Ground | Mud Shot | Speed −1 |
+| Encore (special) | Encore | Normal | Last Resort | Flinch |
 | Electric Terrain | Thunderbolt | Electric | Thunder Shock | Paralysis |
 | Misty Terrain | Moonblast | Fairy | Fairy Wind | Special Attack −1 |
 | Psychic Terrain (expansion) | Psychic | Psychic | Confusion | Speed −1 |
+
+The Encore option reproduces an extra row in the Rev 2 move tables.
+Its original location is unconfirmed. Only an explicit selection uses it.
 
 Secret Power keeps its own type, damage and PP. The default secondary
 chance is 30%. Serene Grace doubles the chance. The pledge rainbow
@@ -172,8 +193,10 @@ preserving the timer. Changing terrain starts a new timer.
 
 For a private playback check with the full pack, open a battle with R,
 A or Y in the diagnostic below. Use Select at the command menu for the
-opponent's Secret Power. Press L to set Electric Terrain and try Select
-again. Expect Thunder Shock's animation with Secret Power's damage.
+opponent's Secret Power, R + Select for Nature Power and R + Start
+for Water Gun. With Volcano selected, check for Incinerate on one target
+and Lava Plume on adjacent battlers. Press L to set Electric Terrain and
+try Select again. Expect Thunder Shock's animation with Secret Power's damage.
 The automatic checks force secondary effects on a temporary profile to
 test outcomes, then restore the original chance before manual playback.
 

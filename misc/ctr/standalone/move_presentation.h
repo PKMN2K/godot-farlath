@@ -106,6 +106,42 @@ struct AttackSample {
 		return color;
 	}
 };
+// Sample the history of a travelling sprite on the same 30 Hz clock
+// as its head. The packed group gives density and lifetime. Spread at
+// most seven samples over the visible run to keep the same vertex budget.
+struct AttackTrail {
+	unsigned count;
+	float spacing;
+
+	static AttackTrail for_cue(const MoveCue &cue) {
+		if (cue.role != 3 || cue.count || cue.scale == 256 || cue.start >= cue.end) {
+			return { 1, 0 };
+		}
+		unsigned density = cue.group & 255, life = cue.group >> 8;
+		unsigned duration = cue.end - cue.start;
+		unsigned window = life < duration ? life : duration;
+		unsigned samples = density * window;
+		if (samples < 2) {
+			return { 1, 0 };
+		}
+		if (samples > 7) {
+			samples = 7;
+		}
+		return { samples, float(window) / samples };
+	}
+
+	bool sample(AttackSample now, const MoveCue &cue, unsigned index, AttackSample &out) const {
+		if (index >= count || now.frame < cue.start || now.frame >= cue.end) {
+			return false;
+		}
+		float time = now.frame - cue.start + now.fraction - index * spacing;
+		if (time < 0) {
+			return false;
+		}
+		out = AttackSample::at(time, cue.end - cue.start);
+		return true;
+	}
+};
 // The simulation resolves a whole action before presenting it. Preserve
 // the individual HP endpoints, including hits absorbed by a substitute.
 struct AttackHits {

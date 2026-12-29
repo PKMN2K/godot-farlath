@@ -539,6 +539,8 @@ func _properties(r: Dictionary) -> void:
 		_choice("light","Lighting",Z.LIGHT,int(r.light))
 		_choice("camera","Camera",Z.CAMERA,int(r.camera))
 		_choice("battle","Battle background",Z.BATTLE,int(r.battle))
+		_choice("move_environment","Move environment",Z.MOVE_ENVIRONMENTS,int(r.move_environment))
+		_hint("Sets Nature Power, Camouflage and Secret Power without changing the artwork. Automatic uses the battle background and ground.")
 	_choice("landmark","Evolution landmark",Evo.LANDMARKS,int(r.landmark))
 	if native:
 		_hint("A landmark tag organizes your project. To use a built-in evolution site, connect a door to its original area. The game's evolution checks stay in place.")

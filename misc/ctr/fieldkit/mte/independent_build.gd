@@ -34,6 +34,7 @@ var multi:=false
 var presentations:=false
 var ruby_attacks:=false
 var attack_materials:=false
+var move_environments:=false
 var item_keys:=[]
 const KINDS := ["talk","heal","pickup","warp","trainer","shop","storage"]
 const Zones = preload("zone_data.gd")
@@ -785,6 +786,7 @@ func _compile_world(stream: Large) -> bool:
 	battle_profiles.clear()
 	ruby_attacks=false
 	attack_materials=false
+	move_environments=false
 	summary_models = false
 	usage = {"resident":{},"maps":[],"pages":0,"actors":0,"title":0,"scenery":0,"partners":0,"motion":0,"pcm":0,"ima":0}
 	position = 0
@@ -1011,6 +1013,7 @@ func _compile_world(stream: Large) -> bool:
 	var ids := maps.keys()
 	for key in ids:
 		var row: Dictionary = maps[key]
+		if row.get("world",{}).get("move_environment",0)!=0: move_environments=true
 		Zones.write(buffer,row,map_indices,map_indices[key],map_indices[cfg.home],_text)
 		if not _map(row,species.keys(),items.keys(),trainers.keys(),key,maps):
 			return false
@@ -1090,7 +1093,8 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 	# use the standard program and keep the same species data.
 	var startup_audio := audio.links.values().any(func(link): return link.area=="startup")
 	var installed_book := tools_dir.path_join("mte-notebook-icons.elf")
-	if notebook_icons or ((startup_audio or ruby_attacks or summary_models or not battle_profiles.is_empty()) and not field_program.is_empty()) or (presentations and not field_program.is_empty() and FileAccess.file_exists(installed_book)):
+	var need_current := startup_audio or ruby_attacks or move_environments or summary_models or not battle_profiles.is_empty()
+	if notebook_icons or (need_current and not field_program.is_empty()) or (presentations and not field_program.is_empty() and FileAccess.file_exists(installed_book)):
 		# The old embedded notebook program predates KMI1. Load the matching
 		# runtime from the installed SDK only, never from a project path.
 		elf = installed_book
@@ -1103,7 +1107,9 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 		if not preload("ui_art.gd").approved_program(field_program) or not store._write(elf,field_program):
 			return _fail("Cannot verify and stage the project field runtime.")
 		if report.is_valid(): report.call("Using approved project field runtime")
-	var runtime := FileAccess.get_file_as_bytes(elf).hex_encode() if startup_audio or ruby_attacks or summary_models or wide_icons or not battle_profiles.is_empty() else ""
+	var runtime := FileAccess.get_file_as_bytes(elf).hex_encode() if need_current or wide_icons else ""
+	if move_environments and not runtime.contains("MTE-OR-ENV/1".to_ascii_buffer().hex_encode()):
+		return _fail("Install the current standalone and notebook runtimes for move environments, then rebuild.")
 	if startup_audio and not runtime.contains("MTE-STARTUP-AUDIO/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching standalone runtime with opening music support and rebuild.")
 	if attack_materials and not runtime.contains("MTE-OR-ATTACK/3".to_ascii_buffer().hex_encode()):

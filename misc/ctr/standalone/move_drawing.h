@@ -126,8 +126,8 @@ struct AttackAnchor {
 };
 // Positions are relative to the two active attachment points, so the same
 // page can play on either side and on any number of affected lanes.
-static void draw_attack(const MovePresentation &fx, AttackSample sample, AttackAnchor source, AttackAnchor target, bool first) {
-	unsigned frame = sample.frame;
+static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnchor source, AttackAnchor target, bool first) {
+	unsigned frame = now.frame;
 	int begin = cursor3d;
 	unsigned mode = 0;
 	float heading = atan2f(target.center.x - source.center.x, target.center.z - source.center.z);
@@ -142,98 +142,104 @@ static void draw_attack(const MovePresentation &fx, AttackSample sample, AttackA
 		if (frame < cue.start || frame >= cue.end || (!first && cue.role == 0)) {
 			continue;
 		}
-		const AttackKey &key = base[frame - cue.start];
-		const AttackKey &next = frame + 1 < cue.end ? base[frame - cue.start + 1] : key;
-		uint32_t rgba = sample.tint(key.rgba, next.rgba);
-		float sx = sample.mix(key.sx, next.sx), sy = sample.mix(key.sy, next.sy);
-		if (!(rgba >> 24) || !sx || !sy) {
-			continue;
-		}
-		// Billboards use the rotation word for the current frame of the
-		// texture sheet. Models use it for their rotation about the Y axis.
-		unsigned tile = cue.count ? cue.tile : key.yaw;
-		if (tile >= grid * grid) {
-			continue;
-		}
-		float u = (tile % grid) * side + .5f / 256, v = (tile / grid) * side + .5f / 256, w = side - 1.f / 256;
-		if (mode != cue.material()) {
-			draw_particle_batch(begin, mode);
-			begin = cursor3d;
-			mode = cue.material();
-		}
-		uint32_t color = (ink(rgba) & 0xffffff) | (rgba & 0xff000000);
-		float link = unit(sample.mix(key.link, next.link) / 4096.f);
-		Point from = (mode & 8) ? source.surface : source.center;
-		// The launch point follows the same part of the rig through a
-		// lunge. Continuous strips and their moving fronts stay together.
-		if (mode && (cue.scale == 2 || cue.scale == 256) && cue.role != 1) {
-			from = source.muzzle;
-		}
-		Point to = (mode & 8) ? target.surface : target.center;
-		Point p = between(from, to, link);
-		// Keep authored offsets in the attacker's local coordinate system.
-		float dx = sample.mix(key.x, next.x) * .001f, dy = sample.mix(key.y, next.y) * .001f, dz = sample.mix(key.z, next.z) * .001f;
-		p = pt(p.x + cs * dx + sn * dz, p.y + dy, p.z - sn * dx + cs * dz);
-		float depth = fmaxf(.1f, view_depth(p.x, p.y, p.z) - .25f);
-		float cap = depth * (cue.count ? .48f : .32f) / fmaxf(.2f, cameraLens);
-		float mult = fminf(1.f / 4096, cap / fmaxf(sx, sy));
-		float rx = sx * mult, ry = sy * mult;
-		// Attachment 256 is a continuous beam, distinct from the
-		// individual particles that travel along the same path.
-		if (!cue.count && cue.role == 3 && cue.scale == 256) {
-			draw_beam(from, p, u, v, w, rx, color);
-			continue;
-		}
-		float roll = sample.rotation(key.roll, next.roll);
-		float age = frame - cue.start + sample.fraction;
-		if (cue.count) {
-			if (cursor3d + cue.count > vertexLimit) {
+		const AttackTrail history = AttackTrail::for_cue(cue);
+		Point previous = {};
+		for (unsigned trail = 0; trail < history.count; ++trail) {
+			AttackSample sample;
+			if (!history.sample(now, cue, trail, sample)) {
+				break;
+			}
+			const AttackKey &key = base[sample.frame];
+			const AttackKey &next = sample.frame + 1 < unsigned(cue.end - cue.start) ? base[sample.frame + 1] : key;
+			uint32_t rgba = sample.tint(key.rgba, next.rgba);
+			float sx = sample.mix(key.sx, next.sx), sy = sample.mix(key.sy, next.sy);
+			if (!(rgba >> 24) || !sx || !sy) {
 				continue;
 			}
-			int instances = bound(cue.group & 255, 1, 6);
-			for (int instance = 0; instance < instances && cursor3d + cue.count <= vertexLimit; instance++) {
-				float angle = instance * TAU / instances, radius = instances > 1 ? .5f * unit(age / float(max2(1, cue.group >> 8))) : 0;
-				Point center = pt(p.x + radius * cosf(angle), p.y, p.z + radius * sinf(angle));
-				float yaw = sample.rotation(key.yaw, next.yaw) + heading + angle, cy = cosf(yaw), sy = sinf(yaw), cr = cosf(roll), sr = sinf(roll);
-				for (unsigned j = 0; j < cue.count; ++j) {
-					const MoveVertex &q = fx.points()[fx.faces()[cue.first + j]];
-					float x = (q.x * cr - q.y * sr) * rx / 116, y = (q.y * cr + q.x * sr) * ry / 116, z = q.z * rx / 116;
-					Point pos = pt(center.x + x * cy + z * sy, center.y + y, center.z + z * cy - x * sy);
-					vertex(move_offset(pos, 0, 0, .12f), u + w * q.u / 255, v + w * q.v / 255, color);
+			// Billboards use the rotation word for the current frame of the
+			// texture sheet. Models use it for their rotation about the Y axis.
+			unsigned tile = cue.count ? cue.tile : key.yaw;
+			if (tile >= grid * grid) {
+				continue;
+			}
+			float u = (tile % grid) * side + .5f / 256, v = (tile / grid) * side + .5f / 256, w = side - 1.f / 256;
+			if (mode != cue.material()) {
+				draw_particle_batch(begin, mode);
+				begin = cursor3d;
+				mode = cue.material();
+			}
+			uint32_t color = (ink(rgba) & 0xffffff) | (rgba & 0xff000000);
+			float link = unit(sample.mix(key.link, next.link) / 4096.f);
+			Point from = (mode & 8) ? source.surface : source.center;
+			// The launch point follows the same part of the rig through a
+			// lunge. Continuous strips and their moving fronts stay together.
+			if (mode && (cue.scale == 2 || cue.scale == 256) && cue.role != 1) {
+				from = source.muzzle;
+			}
+			Point to = (mode & 8) ? target.surface : target.center;
+			Point p = between(from, to, link);
+			// Keep authored offsets in the attacker's local coordinate system.
+			float dx = sample.mix(key.x, next.x) * .001f, dy = sample.mix(key.y, next.y) * .001f, dz = sample.mix(key.z, next.z) * .001f;
+			p = pt(p.x + cs * dx + sn * dz, p.y + dy, p.z - sn * dx + cs * dz);
+			// Do not pile up translucent copies when the head stops at the target.
+			if (trail && p.x == previous.x && p.y == previous.y && p.z == previous.z) {
+				continue;
+			}
+			previous = p;
+			float depth = fmaxf(.1f, view_depth(p.x, p.y, p.z) - .25f);
+			float cap = depth * (cue.count ? .48f : .32f) / fmaxf(.2f, cameraLens);
+			float mult = fminf(1.f / 4096, cap / fmaxf(sx, sy));
+			float rx = sx * mult, ry = sy * mult;
+			// Attachment 256 is a continuous beam, distinct from the
+			// individual particles that travel along the same path.
+			if (!cue.count && cue.role == 3 && cue.scale == 256) {
+				draw_beam(from, p, u, v, w, rx, color);
+				continue;
+			}
+			float roll = sample.rotation(key.roll, next.roll);
+			float age = sample.frame + sample.fraction;
+			if (cue.count) {
+				if (cursor3d + cue.count > vertexLimit) {
+					continue;
 				}
+				int instances = bound(cue.group & 255, 1, 6);
+				for (int instance = 0; instance < instances && cursor3d + cue.count <= vertexLimit; instance++) {
+					float angle = instance * TAU / instances, radius = instances > 1 ? .5f * unit(age / float(max2(1, cue.group >> 8))) : 0;
+					Point center = pt(p.x + radius * cosf(angle), p.y, p.z + radius * sinf(angle));
+					float yaw = sample.rotation(key.yaw, next.yaw) + heading + angle, cy = cosf(yaw), sy = sinf(yaw), cr = cosf(roll), sr = sinf(roll);
+					for (unsigned j = 0; j < cue.count; ++j) {
+						const MoveVertex &q = fx.points()[fx.faces()[cue.first + j]];
+						float x = (q.x * cr - q.y * sr) * rx / 116, y = (q.y * cr + q.x * sr) * ry / 116, z = q.z * rx / 116;
+						Point pos = pt(center.x + x * cy + z * sy, center.y + y, center.z + z * cy - x * sy);
+						vertex(move_offset(pos, 0, 0, .12f), u + w * q.u / 255, v + w * q.v / 255, color);
+					}
+				}
+				continue;
 			}
-			continue;
-		}
-		int amount = bound(cue.group & 255, 1, 9), life = max2(1, cue.group >> 8);
-		// A beam is a train of the original textured particles along a
-		// sampled path. Sample the whole train in the same animation clock.
-		if (cue.role == 3) {
-			amount = 7;
-		}
-		static const int order[] = { 0, 1, 2, 0, 2, 3 };
-		for (int j = 0; j < amount && cursor3d + 6 <= vertexLimit; ++j) {
-			float t = age / life + j / float(amount);
-			t -= floorf(t);
-			float spin = TAU * (j / float(amount) + .097f * (i % 11) + .12f * t);
-			float drift = j ? (.38f + 1.55f * t) : 0;
-			float scale = j ? .42f : 1.f;
-			Point at = p;
+			int amount = bound(cue.group & 255, 1, 9), life = max2(1, cue.group >> 8);
 			if (cue.role == 3) {
-				// Span the moving front back to the source. A depth bias
-				// keeps the emitter visible on long, forward-facing models.
-				at = between(from, p, 1.f - j * .14f);
-				drift *= .15f;
-				scale = .60f - j * .047f;
+				amount = 1; // The history loop already placed these particles.
 			}
-			float a = roll + (amount > 1 ? spin : 0), ca = cosf(a), sa = sinf(a);
-			float x = cosf(spin) * drift * rx, y = sinf(spin) * drift * ry;
-			Point corners[4];
-			for (int n = 0; n < 4; ++n) {
-				float ox = (n == 1 || n == 2 ? rx : -rx) * scale, oy = (n < 2 ? -ry : ry) * scale;
-				corners[n] = move_offset(at, x + ox * ca - oy * sa, y + ox * sa + oy * ca, (mode & 8 ? .025f : .32f) + j * .006f);
-			}
-			for (int n : order) {
-				vertex(corners[n], u + (n == 1 || n == 2 ? w : 0), v + (n < 2 ? 0 : w), color);
+			static const int order[] = { 0, 1, 2, 0, 2, 3 };
+			for (int j = 0; j < amount && cursor3d + 6 <= vertexLimit; ++j) {
+				float t = age / life + j / float(amount);
+				t -= floorf(t);
+				float spin = TAU * (j / float(amount) + .097f * (i % 11) + .12f * t);
+				float drift = j ? (.38f + 1.55f * t) : 0;
+				float scale = j ? .42f : 1.f;
+				if (cue.role == 3) {
+					scale = .60f - trail * .047f;
+				}
+				float a = roll + (amount > 1 ? spin : 0), ca = cosf(a), sa = sinf(a);
+				float x = cosf(spin) * drift * rx, y = sinf(spin) * drift * ry;
+				Point corners[4];
+				for (int n = 0; n < 4; ++n) {
+					float ox = (n == 1 || n == 2 ? rx : -rx) * scale, oy = (n < 2 ? -ry : ry) * scale;
+					corners[n] = move_offset(p, x + ox * ca - oy * sa, y + ox * sa + oy * ca, (mode & 8 ? .025f : .32f) + (j + trail) * .006f);
+				}
+				for (int n : order) {
+					vertex(corners[n], u + (n == 1 || n == 2 ? w : 0), v + (n < 2 ? 0 : w), color);
+				}
 			}
 		}
 	}

@@ -10,6 +10,9 @@ const PAGE_SIZE := 64
 const LIGHT := ["Daylight","Sunset","Moonlight","Cavern","Warm interior"]
 const CAMERA := ["Standard","Close","High","Overhead"]
 const BATTLE := ["Meadow","Beach","Cavern","Indoor","Snowfield"]
+# Wire order matches MoveEnvironment in the standalone map reader.
+const MOVE_ENVIRONMENTS := ["Automatic","Plain or building","Grass or forest","Sand or rock",
+	"Cave","Water","Snow","Ice cave","Volcano","Burial ground","Sky or Sky Pillar","Space","Marsh","Encore (special)"]
 const ACTION := ["None","Show message","Heal party","Heal and show message"]
 # Wire order matches curves[] in standalone/encounters.h.
 const CURVES := [
@@ -22,9 +25,10 @@ const CURVES := [
 const DEFAULT := {"group":"","indoor":false,"light":0,"camera":0,"battle":0,"cycle":true,"surf":true,
 	"run":true,"fly":false,"landing":false,"escape":false,"return_map":"","x":50,"y":50,
 	"entry":0,"exit":0,"entry_text":"","exit_text":"","rate":20,
-	"adaptive":false,"grass_curve":0,"cave_curve":2,"surf_curve":4,"horde_rate":10}
+	"adaptive":false,"grass_curve":0,"cave_curve":2,"surf_curve":4,"horde_rate":10,"move_environment":0}
 const LIMITS := {"x":100,"y":100,"entry":3,"exit":3,"rate":100,"horde_rate":100,
-	"grass_curve":4,"cave_curve":4,"surf_curve":4,"light":4,"camera":3,"battle":4}
+	"grass_curve":4,"cave_curve":4,"surf_curve":4,"light":4,"camera":3,"battle":4,
+	"move_environment":13}
 const FLAGS := ["indoor","cycle","surf","run","fly","landing","escape"]
 
 static func properties(row: Dictionary, index: int) -> Dictionary:
@@ -68,7 +72,9 @@ static func write(out: StreamPeerBuffer, row: Dictionary, indices: Dictionary, i
 	for i in FLAGS.size():
 		if p[FLAGS[i]]:
 			flags |= 1<<i
-	for n in [flags,p.light,p.camera,p.battle,p.x,p.y,encounter_word(p),p.entry,p.exit,indices[p.return_map] if p.return_map else home]:
+	# Keep legacy backdrop IDs byte-for-byte when no override is selected.
+	var battle := int(p.battle) | (int(p.move_environment)<<8)
+	for n in [flags,p.light,p.camera,battle,p.x,p.y,encounter_word(p),p.entry,p.exit,indices[p.return_map] if p.return_map else home]:
 		out.put_u32(int(n))
 	for key in ["group","entry_text","exit_text"]:
 		put_text.call(p[key])

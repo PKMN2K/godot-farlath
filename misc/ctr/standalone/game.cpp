@@ -180,12 +180,17 @@ typedef struct {
 	uint32_t descriptor; // 12-bit model, width-1, depth-1, solid.
 	float scale;
 } ObjectBrush;
+// Matches ZoneData.MOVE_ENVIRONMENTS. Keep the display backdrop independent.
+enum class MoveEnvironment : uint8_t {
+	Auto, Plain, Grass, Sand, Cave, Water, Snow, Ice, Volcano, Burial, Sky, Space, Marsh, Encore, Count
+};
 typedef struct {
 	Text name, group, greeting, farewell;
 	int flags, lighting, camera, backdrop, pin_x, pin_y, chance, entry, exit, return_map;
 	int w, h, x, y, n, ne;
 	bool adaptive;
 	uint8_t curves[3], horde_rate;
+	MoveEnvironment move_environment;
 	const Cell *cells;
 	int model_count, placement_count;
 	int max_depth;
@@ -995,7 +1000,9 @@ static int load_world(void) {
 		m->flags = bounded(0, 127);
 		m->lighting = bounded(0, 4);
 		m->camera = bounded(0, 3);
-		m->backdrop = bounded(0, 4);
+		if (!read_environment(m, word())) {
+			return 0;
+		}
 		m->pin_x = bounded(0, 100);
 		m->pin_y = bounded(0, 100);
 		if (!read_pacing(m, word())) {

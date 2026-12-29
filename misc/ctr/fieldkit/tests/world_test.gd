@@ -49,6 +49,24 @@ func verify_pools(zone: Dictionary) -> void:
 	dialog._dialog.hide()
 	dialog.queue_free()
 
+func verify_environments() -> void:
+	check(Z.properties({},0).move_environment==0,"Older maps use automatic move rules")
+	for bad in [-1,0.5,"1",true,Z.MOVE_ENVIRONMENTS.size(),256]:
+		check(not Z.validate({"move_environment":bad},{}).is_empty(),"Reject malformed move environment "+str(bad))
+	for scene in Z.BATTLE.size():
+		var legacy := PackedByteArray()
+		for env in Z.MOVE_ENVIRONMENTS.size():
+			var settings := {"battle":scene}
+			if env: settings.move_environment=env
+			check(Z.validate(settings,{})=="","Valid battle settings")
+			var packet := StreamPeerBuffer.new()
+			Z.write(packet,{"world":settings},{},0,0,func(_s): pass)
+			var raw := packet.data_array
+			check(raw.size()==40 and raw.decode_u32(12)==(scene | (env<<8)),"Move environment and background share one word")
+			if not env: legacy=raw
+			raw.encode_u32(12,scene)
+			check(raw==legacy,"No change to the other map fields")
+
 func verify_doors(original: Dictionary, hall: String) -> void:
 	var maps := original.duplicate(true)
 	var street: Dictionary = maps.start.events[0]
@@ -82,6 +100,7 @@ func verify_doors(original: Dictionary, hall: String) -> void:
 		check(Z.door_flags(maps,"start",maps.start.events[0])==Z.SINGLE_DOOR,"Reverse order preserves door type")
 
 func run() -> void:
+	verify_environments()
 	var base := ProjectSettings.globalize_path("user://zones "+Crypto.new().generate_random_bytes(8).hex_encode())
 	DirAccess.make_dir_recursive_absolute(base)
 	var studio = Studio.instantiate()
@@ -130,6 +149,8 @@ func run() -> void:
 	panel.fields.fly.button_pressed = true
 	panel.fields.escape.button_pressed = true
 	panel.fields.camera.select(1)
+	check(panel.fields.move_environment.selected==0,"New rooms start on Automatic")
+	panel.fields.move_environment.select(Z.MOVE_ENVIRONMENTS.find("Burial ground"))
 	panel.fields.landmark.select(2)
 	panel.fields.rate.value = 42
 	panel.save()
@@ -185,6 +206,8 @@ func run() -> void:
 	painter._save()
 	studio._navigate("zones")
 	panel = studio.zones
+	check(panel.rows[hall].move_environment==9 and panel.rows[hall].battle==3,"Save burial rules independently of indoor graphics")
+	check(panel.rows.start.move_environment==0,"Move environments stay local to one map")
 	check(panel.rows.start.grass_curve==3 and panel.rows.start.horde_rate==25,"Store per-habitat settings")
 	check(not panel.rows[hall].adaptive and panel.rows[hall].rate==42,"Save fixed rate")
 	check(panel.rows.size()==2 and panel.rows[hall].indoor and panel.rows[hall].x==74 and panel.rows[hall].landmark==2 and panel.rows[hall].entry==3,"Saved properties")

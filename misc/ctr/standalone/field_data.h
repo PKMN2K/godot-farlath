@@ -80,6 +80,17 @@ enum { REGULAR,
 	SUN,
 	SAND,
 	HAIL };
+// Old maps store just the background. Check both fields before allowing
+// the renderer to use the low byte as an index into its five backdrops.
+static bool read_environment(Map *m, uint32_t code) {
+	static const volatile char protocol[] = "MTE-OR-ENV/1";
+	if (protocol[0] != 'M' || (code & 255) > 4 || (code >> 8) >= unsigned(MoveEnvironment::Count)) {
+		return false;
+	}
+	m->backdrop = code & 255;
+	m->move_environment = MoveEnvironment(code >> 8);
+	return true;
+}
 // See ZoneData.encounter_word. Old 0..100 map words retain fixed odds.
 enum { CURVE_COUNT = 5 };
 static bool read_pacing(Map *m, uint32_t code) {
