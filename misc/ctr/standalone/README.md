@@ -138,9 +138,9 @@ the full 660-page pack on ARM, including the move and sequence in each page.
 Keep that diagnostic program separate from the editor runtime.
 
 Install the pack’s `mte-attack-tints.json` beside `mte.elf`. The
-compiler uses that file to restore static emitter colours on 246 matching
-pages. Each update preserves alpha, animated colours and geometry.
-A missing palette keeps the original pack colours. A changed palette
+compiler uses that file to restore static emitter colors on 246 matching
+pages. Each update preserves alpha, animated colors and geometry.
+A missing palette keeps the original pack colors. A changed palette
 stops the build with a reinstall message. To regenerate it from your
 extracted private pack, run `python Update/Tools/emitters.py .` from
 the pack root. The script writes the file in the current directory.
