@@ -33,6 +33,26 @@
 #include <cassert>
 #include <initializer_list>
 
+static void test_attack_sockets() {
+	AttackSocket pair = { 36863, 0, 0, 0, 0 };
+	assert(pair.valid(36864, 256));
+	assert(!pair.valid(36863, 256));
+	pair.first = pair.second;
+	assert(!pair.valid(36864, 256));
+	pair.second = 36864;
+	assert(!pair.valid(36864, 256));
+	pair.second = 2;
+	pair.z = 1;
+	assert(!pair.valid(36864, 256));
+	AttackSocket joint = { 255, AttackSocket::JOINT, -1, .5f, 1 };
+	assert(joint.valid(3, 256));
+	assert(!joint.valid(3, 255));
+	joint.x = 100001;
+	assert(!joint.valid(3, 256));
+	joint.x = __builtin_nanf("");
+	assert(!joint.valid(3, 256));
+}
+
 static void test_trails() {
 	MoveCue cue = {};
 	cue.role = 3;
@@ -84,6 +104,7 @@ static void test_trails() {
 }
 
 int main() {
+	test_attack_sockets();
 	test_trails();
 	alignas(4) static uint8_t data[393216];
 	auto &fx = *reinterpret_cast<MovePresentation *>(data);

@@ -89,9 +89,34 @@ typedef struct {
 typedef struct {
 	int bones;
 	const Influence *weights;
+	const AttackSocket *mouth, *contact;
 	TrainerClip slot[MOTION_SLOTS];
 } TrainerMotion;
 static TrainerMotion motions[ART_SLOTS];
+
+// Both resident and streamed partners put the sockets before the weights.
+// Old clip counts have no flags and consume no additional bytes.
+static int battle_clip_count(TrainerMotion *rig, unsigned vertices) {
+	static const volatile char protocol[] = "MTE-OR-ANCHOR/1";
+	unsigned tag = word();
+	unsigned clips = tag & ~(AttackSocket::MOUTH | AttackSocket::CONTACT);
+	if (protocol[0] != 'M' || !clips || clips > PET_FAINT) {
+		return 0;
+	}
+	if (tag & AttackSocket::MOUTH) {
+		rig->mouth = static_cast<const AttackSocket *>(take(sizeof(AttackSocket)));
+		if (!rig->mouth || !rig->mouth->valid(vertices, rig->bones)) {
+			return 0;
+		}
+	}
+	if (tag & AttackSocket::CONTACT) {
+		rig->contact = static_cast<const AttackSocket *>(take(sizeof(AttackSocket)));
+		if (!rig->contact || rig->contact->second != AttackSocket::JOINT || !rig->contact->valid(vertices, rig->bones)) {
+			return 0;
+		}
+	}
+	return clips;
+}
 
 // Partner records describe external storage in the same order as the builder.
 // Descriptors remain available for the camera and animation selector. The
@@ -148,7 +173,10 @@ static int read_partners(uint64_t pos) {
 		}
 		TrainerMotion *rig = motions + id;
 		rig->bones = bounded(1, TRAINER_BONES);
-		int count = bounded(1, PET_FAINT);
+		int count = battle_clip_count(rig, 3 * a->count);
+		if (!count) {
+			return 0;
+		}
 		packed->weights = pos;
 		pos += 3 * a->count * sizeof(Influence);
 		for (int i = 0; i < count; i++) {
@@ -270,8 +298,11 @@ static int read_motions(void) {
 		}
 		int max_slot = partner ? PET_FAINT : id == player ? DIVE_RIDE
 														  : 4;
-		int clips = bounded(1, max_slot);
 		int vertices = art[id].count * 3;
+		int clips = partner ? battle_clip_count(rig, vertices) : bounded(1, max_slot);
+		if (!clips) {
+			return 0;
+		}
 		if (paged_world) {
 			partner_data[id].weights = stream_range(vertices * sizeof(Influence));
 		} else {

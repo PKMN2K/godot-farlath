@@ -45,7 +45,7 @@ static int tests_run, problem, additional;
 		}                               \
 	} while (0)
 static int catalog, distinct, now, bad, ruby_pages;
-static void fixture(int formation, int opponent = 0) {
+static void fixture(int formation, int opponent = 0, int lead_species = 0) {
 	wild_group = formation;
 	wild_guest = -1;
 	trainer_id = -1;
@@ -53,7 +53,7 @@ static void fixture(int formation, int opponent = 0) {
 	reset_search(true);
 	roster.count = 3;
 	for (int i = 0; i < 3; i++) {
-		roster.team[i] = new_member(0, 40);
+		roster.team[i] = new_member(lead_species, 40);
 		init_history(i, 0, rng);
 	}
 	start_arena(opponent, 40, NULL);
@@ -1725,6 +1725,51 @@ static void exercise_environment_moves() {
 	num_items = item_count;
 	rng = seed;
 }
+// Check the actual streamed corners and pose cache of the two test partners.
+// Old projects without any socket descriptors still run the move trials.
+static void exercise_attack_sockets() {
+	// Authored joints use the same row-major 3x4 palette as vertices.
+	const float matrices[24] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 1, 2, 0, 1, 0, 3, -1, 0, 0, 4 };
+	const AttackSocket marker = { 1, AttackSocket::JOINT, .25f, .5f, .75f };
+	Point pivot = posed_socket(marker, nullptr, matrices);
+	REQUIRE(pivot.x == 2.75f && pivot.y == 3.5f && pivot.z == 3.75f);
+	int before = cursor3d, old_mode = mode;
+	for (int id = 0; id < 2; ++id) {
+		int key = species[id].art;
+		const TrainerMotion &rig = motions[key];
+		if (!rig.mouth || key <= art_count) {
+			continue;
+		}
+		REQUIRE(prepare_partners(false, id, -1));
+		if (problem) {
+			break;
+		}
+		mode = BATTLE;
+		skin_count = 0;
+		int slot = rig.slot[PET_SPECIAL].samples ? PET_SPECIAL : PET_IDLE;
+		float sample = (rig.slot[slot].samples - 1) * .425f;
+		int start = skin_vertices(key, slot, sample);
+		REQUIRE(start >= 0 && skin_count == 1);
+		if (start >= 0 && skin_count == 1) {
+			REQUIRE(skin_vertices(key, slot, sample) == start && skin_count == 1);
+			const Point &p = frame_skins[0].mouth;
+			if (rig.mouth->second != AttackSocket::JOINT) {
+				const Point &a = stream[start + rig.mouth->first].p;
+				const Point &b = stream[start + rig.mouth->second].p;
+				REQUIRE(p.x == (a.x + b.x) * .5f && p.y == (a.y + b.y) * .5f && p.z == (a.z + b.z) * .5f);
+			}
+			int other = skin_vertices(key, slot, 0);
+			REQUIRE(other >= 0 && other != start && skin_count == 2);
+			REQUIRE(skin_count == 2 && frame_skins[0].sample == sample && frame_skins[1].sample == 0);
+		}
+		drop_partners();
+		skin_count = 0;
+		cursor3d = before;
+	}
+	mode = old_mode;
+}
+
 // Run these trials only with the full private Omega Ruby pack. Projects
 // containing just the base profiles and the 54 additions remain valid.
 static void exercise_ruby_attacks() {
@@ -1762,6 +1807,10 @@ static void exercise_ruby_attacks() {
 		return;
 	}
 	ruby_pages = count;
+	exercise_attack_sockets();
+	if (problem) {
+		return;
+	}
 	exercise_environment_moves();
 	// Double Kick spends PP once. Its second presentation must use
 	// the first hit's real endpoint and never rerun the damage routine.
@@ -1950,7 +1999,9 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		if (held & KEY_Y) {
 			triple_fixture(1);
 		} else {
-			fixture(held & KEY_R ? 0 : 1, 1);
+			// Hold B at entry to view the other model's face during launch.
+			bool swap = held & KEY_B;
+			fixture(held & KEY_R ? 0 : 1, swap ? 0 : 1, swap ? 1 : 0);
 		}
 		for (int k = 0; k < 6; ++k) {
 			if (!alive(k)) {
@@ -1965,11 +2016,14 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	}
 	// Start previews Pollen Puff. Select previews Secret Power in the
 	// current environment. Hold R with Select for Nature Power or with
-	// Start for Water Gun. All use the regular turn renderer.
+	// Start for Water Gun. Add Y to R + Start for Ice Beam.
 	if (interactive && arena_active && phase == READY && (held & (KEY_START | KEY_SELECT)) && alive(FOES) && alive(0)) {
 		int slot = (held & (KEY_SELECT | KEY_R)) ? 3 : 1;
 		if (slot == 3) {
 			int serial = held & KEY_START ? 55 : held & KEY_R ? 267 : 290;
+			if (serial == 55 && (held & KEY_Y)) {
+				serial = 58;
+			}
 			teach(&unit_at(FOES)->p, slot, serial_index(serial));
 		}
 		fight.post = false;

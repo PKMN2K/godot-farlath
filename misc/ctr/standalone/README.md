@@ -154,6 +154,35 @@ Follow Me and Hold Hands keep their regular camera by default. Set
 `alternate_camera` to true on either move in `data/moves.json` to use its
 other camera track. The original trigger for those two cameras is unverified.
 
+### Animated attack attachments
+
+Install matching editor scripts and both ARM runtimes, then rebuild
+Standard or Large. Existing move pages and animated GLBs can stay in the
+project. In **Assets → Game artwork**, enable **Use battle animations**
+for each rigged battler. Older builds and models without a usable attachment
+keep the existing mesh estimate.
+
+For a rig with a `Jaw` directly under `Head`, the compiler looks for a
+forward, central jaw vertex and a nearby head vertex just above it. The
+renderer uses the midpoint of those two animated vertices for launch
+cues 2 and 256. This is an estimate for rigs with unusual anatomy. Check
+the result while the mouth opens. To override it, include a joint named
+`AttackMouth` in the exported skeleton and place its pivot at the intended
+origin. An optional `AttackContact` joint sets the center for body effects
+and incoming hits. Joint names are case sensitive.
+
+Each attachment adds 16 resident bytes per model. Bits 8 and 9 of the
+battle clip count mark the mouth and contact records in that order.
+The pose cache resolves both before applying each lane's position, scale
+and facing. The external weight and animation streams keep their layout.
+The editor checks for `MTE-OR-ANCHOR/1` when a model has a record.
+
+In the private diagnostic, press R for a single battle or A for a double.
+Hold B when entering the battle to swap the two species.
+At the command menu, use R + Start for Water Gun or R + Y + Start for
+Ice Beam. Check that the launch flash and beam track the moving face.
+Repeat with a second instance of the same battler in another lane.
+
 ### Terrain and environment moves
 
 Open **World → Zone Manager → Map Properties → Environment** and set

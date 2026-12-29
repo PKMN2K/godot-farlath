@@ -34,6 +34,7 @@ var multi:=false
 var presentations:=false
 var ruby_attacks:=false
 var attack_materials:=false
+var attack_sockets:=false
 var move_environments:=false
 var item_keys:=[]
 const KINDS := ["talk","heal","pickup","warp","trainer","shop","storage"]
@@ -259,6 +260,7 @@ func _partners(data: Dictionary, slots: Array, species: Dictionary) -> bool:
 			if not large.append(packet): return _fail(large.error)
 		if animated and not rig.write(buffer,model,asset_ids[slot],[],large):
 			return _fail(slot+": "+rig.error)
+		if rig.socket_flags: attack_sockets=true
 	counts.sort()
 	textures.sort()
 	for n in counts.slice(maxi(0,counts.size()-7)): partner_triangles += n
@@ -777,6 +779,7 @@ func _animations(data: Dictionary, files: PackedStringArray, defaults: Dictionar
 		if large: actor_cost[asset_ids[slot]]=rig.influences.size()
 		if model.is_empty() or not rig.write(buffer,model,asset_ids[slot],groups[slot],large):
 			return _fail(slot+" • "+rig.error)
+		if rig.socket_flags: attack_sockets=true
 	return true
 
 func _validate() -> bool:
@@ -792,6 +795,7 @@ func _compile_world(stream: Large) -> bool:
 	large = stream
 	battle_profiles.clear()
 	ruby_attacks=false
+	attack_sockets=false
 	attack_materials=false
 	move_environments=false
 	summary_models = false
@@ -1100,7 +1104,7 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 	# use the standard program and keep the same species data.
 	var startup_audio := audio.links.values().any(func(link): return link.area=="startup")
 	var installed_book := tools_dir.path_join("mte-notebook-icons.elf")
-	var need_current := startup_audio or ruby_attacks or move_environments or summary_models or not battle_profiles.is_empty()
+	var need_current := startup_audio or ruby_attacks or attack_sockets or move_environments or summary_models or not battle_profiles.is_empty()
 	if notebook_icons or (need_current and not field_program.is_empty()) or (presentations and not field_program.is_empty() and FileAccess.file_exists(installed_book)):
 		# The old embedded notebook program predates KMI1. Load the matching
 		# runtime from the installed SDK only, never from a project path.
@@ -1115,6 +1119,8 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 			return _fail("Cannot verify and stage the project field runtime.")
 		if report.is_valid(): report.call("Using approved project field runtime")
 	var runtime := FileAccess.get_file_as_bytes(elf).hex_encode() if need_current or wide_icons else ""
+	if attack_sockets and not runtime.contains("MTE-OR-ANCHOR/1".to_ascii_buffer().hex_encode()):
+		return _fail("Install the current standalone and notebook runtimes for animated attack attachments, then rebuild.")
 	if move_environments and not runtime.contains("MTE-OR-ENV/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the current standalone and notebook runtimes for move environments, then rebuild.")
 	if startup_audio and not runtime.contains("MTE-STARTUP-AUDIO/1".to_ascii_buffer().hex_encode()):

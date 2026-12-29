@@ -74,6 +74,7 @@ typedef struct {
 	const TrainerClip *clip;
 	float sample;
 	int start;
+	Point mouth, contact;
 } SkinRange;
 static SkinRange frame_skins[LANES];
 static int skin_count;

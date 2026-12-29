@@ -44,25 +44,34 @@ static AttackAnchor attack_contact(int id, BattlePose pose, float size, float x,
 		return { contact, contact, contact };
 	}
 	int start = mesh.start;
+	const SkinRange *skin = NULL;
+	const TrainerMotion &rig = motions[art_id];
 	if (pose.slot) {
 		for (int i = 0; i < skin_count; ++i) {
 			const SkinRange &range = frame_skins[i];
-			if (range.clip == motions[art_id].slot + pose.slot && range.sample == pose.sample) {
+			if (range.clip == rig.slot + pose.slot && range.sample == pose.sample) {
 				start = range.start;
+				skin = &range;
 				break;
 			}
 		}
 	}
 	float c = size * cosf(angle), s = size * sinf(angle);
+	auto world_point = [=](Point p) {
+		return pt(x + c * p.x + s * p.z, y + size * p.y, z + c * p.z - s * p.x);
+	};
+	bool attached = skin && rig.mouth;
 	Point sum = {};
-	// Identify the front center in the bind pose. Selecting vertices by
-	// animated Z instead would jump between fins, limbs and head mid-turn.
+	// Legacy models use a fixed front region of the bind pose. Selecting
+	// by animated Z would jump between fins, limbs and head mid-turn.
 	float front = -1e6f;
 	float nearest = camDist + 100;
 	int stride = (mesh.n + 255) / 256, count = 0;
 	for (int j = 0; j < mesh.n; j += stride) {
-		const Point &rest = stream[mesh.start + j].p;
-		front = fmaxf(front, rest.z - fabsf(rest.x) * .5f);
+		if (!attached) {
+			const Point &rest = stream[mesh.start + j].p;
+			front = fmaxf(front, rest.z - fabsf(rest.x) * .5f);
+		}
 		const Point &p = stream[start + j].p;
 		sum.x += p.x;
 		sum.y += p.y;
@@ -70,22 +79,31 @@ static AttackAnchor attack_contact(int id, BattlePose pose, float size, float x,
 		nearest = fminf(nearest, view_depth(x + c * p.x + s * p.z, y + size * p.y, z + c * p.z - s * p.x));
 		++count;
 	}
-	if (pose.slot) {
+	if (skin && rig.contact) {
+		contact = world_point(skin->contact);
+	} else if (pose.slot) {
 		contact = pt(x + (sum.x * c + sum.z * s) / count, y + sum.y * size / count, z + (sum.z * c - sum.x * s) / count);
 	}
-	Point tip = {};
-	int tips = 0;
-	for (int j = 0; j < mesh.n; j += stride) {
-		const Point &rest = stream[mesh.start + j].p;
-		if (rest.z - fabsf(rest.x) * .5f >= front - .08f) {
-			const Point &p = stream[start + j].p;
-			tip.x += p.x;
-			tip.y += p.y;
-			tip.z += p.z;
-			++tips;
+	Point muzzle = contact;
+	if (attached) {
+		muzzle = world_point(skin->mouth);
+	} else {
+		Point tip = {};
+		int tips = 0;
+		for (int j = 0; j < mesh.n; j += stride) {
+			const Point &rest = stream[mesh.start + j].p;
+			if (rest.z - fabsf(rest.x) * .5f >= front - .08f) {
+				const Point &p = stream[start + j].p;
+				tip.x += p.x;
+				tip.y += p.y;
+				tip.z += p.z;
+				++tips;
+			}
+		}
+		if (tips) {
+			muzzle = pt(x + (tip.x * c + tip.z * s) / tips, y + tip.y * size / tips, z + (tip.z * c - tip.x * s) / tips);
 		}
 	}
-	Point muzzle = tips ? pt(x + (tip.x * c + tip.z * s) / tips, y + tip.y * size / tips, z + (tip.z * c - tip.x * s) / tips) : contact;
 	Point eye = move_offset(pt(camX, camY, camZ), 0, 0, camDist);
 	auto visible_surface = [eye, nearest](Point point) {
 		float depth = fmaxf(.25f, view_depth(point.x, point.y, point.z));

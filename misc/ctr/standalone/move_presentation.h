@@ -37,6 +37,22 @@ static inline bool regular_move(int id, int routine) {
 // Use the same bound for page validation and the two DSP playback buffers.
 static constexpr unsigned ATTACK_SAMPLE_LIMIT = 144000;
 static constexpr unsigned ATTACK_SAMPLE_RATE = 12000;
+// Optional resident battle rig descriptors. A pair references two mesh
+// corners after skinning. A joint stores its normalized bind-space pivot.
+struct AttackSocket {
+	enum { MOUTH = 0x100,
+		CONTACT = 0x200,
+		JOINT = 0xffff };
+	uint16_t first, second;
+	float x, y, z;
+	bool valid(unsigned vertices, unsigned bones) const {
+		if (second == JOINT) {
+			return first < bones && x >= -100000 && x <= 100000 && y >= -100000 && y <= 100000 && z >= -100000 && z <= 100000;
+		}
+		return first < vertices && second < vertices && first != second && x == 0 && y == 0 && z == 0;
+	}
+};
+static_assert(sizeof(AttackSocket) == 16, "Attack socket layout");
 struct MoveCue {
 	uint16_t start, end, tile, role, first, count, group, scale;
 	uint32_t rgb;

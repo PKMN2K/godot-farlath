@@ -82,6 +82,20 @@ static const float *pose_window(int id, int slot, int first) {
 	return w->values;
 }
 
+// Resolve while the exact interpolated palette and corners are both live.
+// Cache in model space so two lanes sharing a pose keep their own transforms.
+static Point posed_socket(const AttackSocket &socket, const WorldVertex *vertices, const float *palette) {
+	if (socket.second != AttackSocket::JOINT) {
+		const Point &a = vertices[socket.first].p;
+		const Point &b = vertices[socket.second].p;
+		return pt((a.x + b.x) * .5f, (a.y + b.y) * .5f, (a.z + b.z) * .5f);
+	}
+	const float *m = palette + 12 * socket.first;
+	return pt(m[0] * socket.x + m[1] * socket.y + m[2] * socket.z + m[3],
+			m[4] * socket.x + m[5] * socket.y + m[6] * socket.z + m[7],
+			m[8] * socket.x + m[9] * socket.y + m[10] * socket.z + m[11]);
+}
+
 // Skin into the dynamic end of the frame buffer. Actors sharing a mesh can
 // play different actions without writing into the immutable rest vertices.
 static int skin_vertices(int id, int slot, float sample) {
@@ -160,7 +174,14 @@ static int skin_vertices(int id, int slot, float sample) {
 		}
 	}
 	if (mode == BATTLE && skin_count < LANES) {
-		frame_skins[skin_count++] = (SkinRange){ clip, sample, start };
+		SkinRange &range = frame_skins[skin_count++];
+		range = { clip, sample, start, {}, {} };
+		if (rig->mouth) {
+			range.mouth = posed_socket(*rig->mouth, stream + start, palette);
+		}
+		if (rig->contact) {
+			range.contact = posed_socket(*rig->contact, stream + start, palette);
+		}
 	}
 	return start;
 }

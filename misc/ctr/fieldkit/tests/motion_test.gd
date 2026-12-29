@@ -21,14 +21,14 @@ func check(test: bool, reason: String) -> bool:
 		printerr("FAIL ",reason)
 	return test
 
-func triangle(file: String, actions := [], triangles := 1, bones := 2) -> void:
+func triangle(file: String, actions := [], triangles := 1, bones := 2, sockets := false) -> void:
 	var model := Node3D.new()
 	var rig := Skeleton3D.new()
 	rig.name="Rig"
 	model.add_child(rig)
 	rig.owner=model
-	rig.add_bone("LHandEX")
-	rig.add_bone("RHandEX")
+	rig.add_bone("AttackContact" if sockets else "LHandEX")
+	rig.add_bone("AttackMouth" if sockets else "RHandEX")
 	rig.set_bone_parent(1,0)
 	rig.set_bone_rest(1,Transform3D(Basis.IDENTITY,Vector3.UP))
 	for i in range(2,bones):
@@ -62,7 +62,7 @@ func triangle(file: String, actions := [], triangles := 1, bones := 2) -> void:
 			var anim := Animation.new()
 			anim.length = 0.1
 			var track := anim.add_track(Animation.TYPE_POSITION_3D)
-			anim.track_set_path(track,NodePath("Rig:RHandEX"))
+			anim.track_set_path(track,NodePath("Rig:"+rig.get_bone_name(1)))
 			anim.position_track_insert_key(track,0,Vector3.UP)
 			anim.position_track_insert_key(track,0.1,Vector3.UP+Vector3.RIGHT)
 			library.add_animation(title,anim)
@@ -125,9 +125,46 @@ func test_model_limits(dir: String) -> void:
 			check(samples==4 and block.size()==offset+8+samples*joints*48,"Full matrix stride in "+label)
 	DirAccess.remove_absolute(path)
 
+func test_attack_sockets() -> void:
+	var rig := Rig.new()
+	rig.names=PackedStringArray(["Head","Jaw","Arm"])
+	rig.parents=PackedInt32Array([-1,0,0])
+	# A fist is farther forward than either lip. The second corner of
+	# the second triangle carries its jaw influence in the fourth slot.
+	var model := {"size":Vector3(2,2,2),"faces":PackedFloat32Array([
+		1,1,2,0,0, 1,1.05,1.8,0,0, 1.7,1.04,1.8,0,0, 1,
+		1.7,1,1.9,0,0, 1,1,1.75,0,0, 1,1.8,1.9,0,0, 1])}
+	rig.influences=PackedByteArray([
+		2,0,0,0,255,0,0,0, 0,0,0,0,255,0,0,0, 0,0,0,0,255,0,0,0,
+		1,0,0,0,255,0,0,0, 0,0,0,1,32,0,0,223, 0,0,0,0,255,0,0,0])
+	check(rig._lip_pair(model)==Vector2i(4,1),"Lips follow head and jaw weights across triangles")
+	rig.parents[1]=2
+	check(rig._lip_pair(model).y<0,"Unrelated jaw keeps the mesh fallback")
+	rig.parents[1]=0
+	model.faces[6]=1.6
+	check(rig._lip_pair(model).y<0,"Distant geometry cannot act as a lip")
+	model.faces[6]=1.05
+	var data := StreamPeerBuffer.new()
+	var norm := Transform3D(Basis.IDENTITY,Vector3(-1,0,-1)).scaled(Vector3.ONE*0.5)
+	check(rig._battle_sockets(data,model,norm) and rig.socket_flags==Rig.MOUTH_SOCKET,"Automatic mouth")
+	check(data.get_size()==16 and data.data_array.decode_u16(0)==4 and data.data_array.decode_u16(2)==1,"Socket corner indices")
+	rig.names.append("AttackMouth")
+	rig.names.append("AttackContact")
+	rig.inverse[3]=Transform3D(Basis.IDENTITY,Vector3(-1,-1,-2))
+	rig.socket_flags=0
+	data=StreamPeerBuffer.new()
+	check(rig._battle_sockets(data,model,norm) and rig.socket_flags==0x300,"Both authored joints")
+	var bytes := data.data_array
+	check(bytes.size()==32 and bytes.decode_u16(0)==3 and bytes.decode_u16(2)==Rig.SOCKET_JOINT,"Authored mouth overrides automatic binding")
+	check(bytes.decode_float(4)==0 and bytes.decode_float(8)==0.5 and bytes.decode_float(12)==0.5,"Socket uses normalized bind pivot")
+	check(bytes.decode_u16(16)==4 and bytes.decode_float(20)==-0.5 and bytes.decode_float(28)==-0.5,"Unweighted marker uses the normalized origin")
+	rig.inverse[3]=Transform3D(Basis.IDENTITY.scaled(Vector3.ZERO),Vector3.ZERO)
+	check(not rig._joint_socket(data,3,norm),"Reject a singular socket bind")
+
 func test_partners(dir: String) -> void:
 	test_atlas()
 	test_model_limits(dir)
+	test_attack_sockets()
 	for example in [["00__01  Idle A",1],["Battle_009   •   Physical",9],["10_Double_Swipe",10],
 			["Special C",15],["Hit",17],["Faint",18],["RESET",0],["Amie_001_Idle",0],["26_Extra",0]]:
 		check(Motion.battle_slot(example[0])==example[1],"Battle action "+example[0])
@@ -218,8 +255,27 @@ func test_partners(dir: String) -> void:
 	if not check(store.restore(pack,dir.path_join("restored-partners")),store.error): return
 	check(build.compile_world() and animated==build.buffer.data_array,"Partner motion survives a checkpoint")
 	var cfg := Context.read_table("adventure")
+	triangle(glb,["01_Idle_A"],1,2,true)
+	var tagged := Project.add_asset(glb)
+	if not check(tagged.has("path"),str(tagged)): return
+	cfg.standalone.assets[key].file=tagged.path
+	check(store._json(Context.table_path("adventure"),cfg) and build.compile_world() and build.attack_sockets,"Resident partner requires the socket runtime")
+	for inline_data in [true,false]:
+		var stream := Build.Large.new()
+		stream.inline_data=inline_data
+		stream.counting=true
+		var packed := Build.new()
+		packed.large=stream
+		packed.asset_ids[key]=12
+		packed.buffer=StreamPeerBuffer.new()
+		if check(packed._partners(cfg.standalone,[key],{"dew":{}}),packed.error):
+			var desc := packed.buffer.data_array
+			check(packed.attack_sockets and desc.size()==76 and desc.decode_u32(32)==0x301,"Two sockets precede the streamed idle clip")
+			check(desc.decode_u32(36)==0xffff0001 and desc.decode_u32(52)==0xffff0000,"Mouth then contact joint")
+			check(desc.decode_u32(68)==1 and desc.decode_u32(72)==4,"Streamed idle samples follow both sockets")
+	cfg.standalone.assets[key].file=asset.path
 	cfg.standalone.assets[key].erase("animated")
-	check(store._json(Context.table_path("adventure"),cfg) and build.compile_world() and old==build.buffer.data_array,"Disabling restores the original world")
+	check(store._json(Context.table_path("adventure"),cfg) and build.compile_world() and not build.attack_sockets and old==build.buffer.data_array,"Disabling restores the original world")
 	cfg.standalone.assets.hero={"file":asset.path,"animated":true}
 	check(store._json(Context.table_path("adventure"),cfg) and not build.compile_world(),"Partner-only property")
 	cfg.standalone.assets.erase("hero")

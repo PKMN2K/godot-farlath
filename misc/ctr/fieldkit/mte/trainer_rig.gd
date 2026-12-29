@@ -7,6 +7,11 @@ const Context = preload("context.gd")
 # The handheld places a 1.54-tile trainer 0.245 tiles above the road.
 const BIKE_CENTER := Vector3(0,0.776-0.245,0.31)/1.54
 const ROD_TRACK := 0x100
+# Flags on the battle clip count, separate from the fishing flag on a slot.
+const MOUTH_SOCKET := 0x100
+const CONTACT_SOCKET := 0x200
+const SOCKET_JOINT := 0xffff
+var socket_flags := 0
 const WORLD_LIMIT := 20*1024*1024
 var error := ""
 var names := PackedStringArray()
@@ -179,6 +184,75 @@ func _studio(node: Node3D, folder: String) -> bool:
 			index+=1
 	return true
 
+func _lip_pair(model: Dictionary) -> Vector2i:
+	var head := names.find("Head")
+	var jaw := names.find("Jaw")
+	var pair := Vector2i(-1,-1)
+	if head<0 or jaw<0 or parents[jaw]!=head: return pair
+	# Bind once in the same expanded corner order used by _sprite and _bind.
+	# EndJaw can be below the chin. Use the skin itself on both sides of
+	# the opening so the midpoint follows the full four-weight animation.
+	var faces: PackedFloat32Array = model.faces
+	var center: float = model.size.x*0.5
+	var best := -INF
+	var lip := Vector3.ZERO
+	for bone in [jaw,head]:
+		if bone==head:
+			if pair.x<0: break
+			# Reject distant geometry when there is no adjacent upper lip.
+			var size: Vector3 = model.size
+			var reach := size[size.max_axis_index()]*0.1
+			best=reach*reach
+		for i in influences.size()/8:
+			var base := 8*i
+			var weight := 0
+			for j in 4:
+				if influences[base+j]==bone: weight+=influences[base+j+4]
+			if weight<128: continue
+			var offset := 16*(i/3)+5*(i%3)
+			var p := Vector3(faces[offset],faces[offset+1],faces[offset+2])
+			if bone==jaw:
+				var score := p.z-absf(p.x-center)
+				if score>best:
+					best=score
+					pair.x=i
+					lip=p
+			elif p.y>=lip.y and p.distance_squared_to(lip)<best:
+				best=p.distance_squared_to(lip)
+				pair.y=i
+	return pair
+
+func _joint_socket(data: StreamPeerBuffer, joint: int, normalize: Transform3D) -> bool:
+	# An unweighted marker need not have a skin bind. Its matrix then
+	# contains the full global pose, so feed it the normalized origin.
+	var bind: Transform3D = inverse.get(joint,Transform3D.IDENTITY)
+	if not bind.basis.determinant(): return _fail("Invalid bind pose for "+names[joint])
+	var pivot := normalize*bind.affine_inverse().origin
+	if not pivot.is_finite() or pivot.abs()[pivot.abs().max_axis_index()]>100000:
+		return _fail("Invalid attack attachment for "+names[joint])
+	data.put_u16(joint)
+	data.put_u16(SOCKET_JOINT)
+	for k in 3: data.put_float(pivot[k])
+	return true
+
+func _battle_sockets(data: StreamPeerBuffer, model: Dictionary, normalize: Transform3D) -> bool:
+	var mouth := names.find("AttackMouth")
+	if mouth>=0:
+		if not _joint_socket(data,mouth,normalize): return false
+		socket_flags|=MOUTH_SOCKET
+	else:
+		var lips := _lip_pair(model)
+		if lips.y>=0:
+			data.put_u16(lips.x)
+			data.put_u16(lips.y)
+			for k in 3: data.put_float(0.0)
+			socket_flags|=MOUTH_SOCKET
+	var contact := names.find("AttackContact")
+	if contact>=0:
+		if not _joint_socket(data,contact,normalize): return false
+		socket_flags|=CONTACT_SOCKET
+	return true
+
 func write(buffer: StreamPeerBuffer, model: Dictionary, id: int, files: Array, stream = null) -> bool:
 	var size: Vector3 = model.size
 	var center: Vector3 = model.low+Vector3(size.x*0.5,0,size.z*0.5)
@@ -190,7 +264,11 @@ func write(buffer: StreamPeerBuffer, model: Dictionary, id: int, files: Array, s
 	var assignments := actions.keys()
 	assignments.sort()
 	if not battle: assignments.append_array(files)
-	buffer.put_u32(assignments.size())
+	socket_flags=0
+	var sockets := StreamPeerBuffer.new()
+	if battle and not _battle_sockets(sockets,model,normalize): return false
+	buffer.put_u32(assignments.size()|socket_flags)
+	if socket_flags: buffer.put_data(sockets.data_array)
 	if stream:
 		if not stream.append(influences): return _fail(stream.error)
 	else:
