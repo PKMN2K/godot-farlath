@@ -262,6 +262,8 @@ static void transform(float x, float y, float z, float angle, float size) {
 	uniform(locModel + 1, 0, size, 0, y);
 	uniform(locModel + 2, -s, 0, c, z);
 }
+static constexpr float CAMERA_NEAR = .23f;
+static constexpr float CAMERA_ASPECT = 240.f / 400.f;
 static void banked_pose(float x, float y, float z, float yaw, float pitch, float distance, float lens, float bank) {
 	camX = x;
 	camY = y;
@@ -273,9 +275,9 @@ static void banked_pose(float x, float y, float z, float yaw, float pitch, float
 	camCos = h;
 	camDist = distance;
 	cameraLens = lens;
-	float a = lens, b = -lens * 0.6f;
+	float a = lens, b = -lens * CAMERA_ASPECT;
 	float dx = -s * h, dy = -e, dz = -c * h, dw = distance - dx * x - dy * y - dz * z;
-	const float close = 0.23f, far = 65.0f, depth = close / (far - close);
+	const float far = 65.0f, depth = CAMERA_NEAR / (far - CAMERA_NEAR);
 	float cb = cosf(bank), sb = sinf(bank);
 	Point up = pt(-s * e * cb - c * sb, h * cb, -c * e * cb + s * sb);
 	Point right = pt(c * cb - s * e * sb, h * sb, -s * cb - c * e * sb);

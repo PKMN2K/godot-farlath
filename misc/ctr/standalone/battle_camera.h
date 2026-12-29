@@ -334,6 +334,15 @@ static bool idle_view(int near_id, int id, uint32_t elapsed) {
 	}
 	return true;
 }
+// When aiming at a small landing pose, a low camera can cut the floor
+// with one corner of the rolled near plane. Bound the vertical half-span
+// by its value at zero pitch and keep the aim point and distance fixed.
+static float entrance_pitch(float height, float distance, float pitch, float bank, float lens) {
+	float span = CAMERA_NEAR * (fabsf(cosf(bank)) + fabsf(sinf(bank)) / CAMERA_ASPECT) / lens;
+	float minimum = (span + .005f - height) / (distance - CAMERA_NEAR);
+	return sinf(pitch) >= minimum ? pitch : asinf(fminf(minimum, 1.f));
+}
+
 // Trainer send-outs cut from the approach to a low, banked close-up.
 // Adapt the measured framing to the selected model class and beat length.
 static void entrance_view(bool player_side, float u, int id, LandingBounds shape) {
@@ -347,23 +356,24 @@ static void entrance_view(bool player_side, float u, int id, LandingBounds shape
 	float yaw = (33.f - 2.7f * tail) * TAU / 360;
 	float pitch = -3.23f * TAU / 360;
 	float bank = (player_side ? 7.03f : -5.8f - .4f * tail) * TAU / 360;
+	float lens = focal_length(35.23f);
 	float standing = model_height(id, size);
 	float d = distance * fmaxf(.82f, standing);
 	Point aim = pt(0, .55f * standing, z);
 	if (shape.high > shape.low) {
 		float height = shape.high - shape.low;
 		aim.y = .045f + .5f * (shape.high + shape.low);
-		float lens = focal_length(35.23f);
 		d = fmaxf(d, mesh_distance(0, shape.low - aim.y, 0, yaw, pitch, lens, shape.radius, height) + shape.radius * fabsf(sinf(bank)) * lens);
 	} else if (species[id].art) {
 		// Fit the GLB's standing height during the banked close-up. Keep
 		// clearance for the idle bounce, camera roll and nearer vertices.
 		float height = model_height(id, size);
 		aim.y = .07f + .5f * height;
-		d = fmaxf(d, (.55f * height + .04f) * focal_length(35.23f) + .3f * size);
+		d = fmaxf(d, (.55f * height + .04f) * lens + .3f * size);
 	}
+	pitch = entrance_pitch(aim.y, d, pitch, bank, lens);
 	Point eye = pt(d * sinf(yaw) * cosf(pitch), aim.y + d * sinf(pitch), z + sign * d * cosf(yaw) * cosf(pitch));
-	look_at((BattleView){ eye, aim }, focal_length(35.23f), bank, -1, -1);
+	look_at((BattleView){ eye, aim }, lens, bank, -1, -1);
 }
 // Camera fitting uses the same motion sample and lunge as the stage.
 // Only extend the ordinary view if a posed extremity would be cropped.

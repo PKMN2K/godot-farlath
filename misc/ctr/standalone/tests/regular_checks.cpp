@@ -1725,6 +1725,25 @@ static void exercise_environment_moves() {
 	num_items = item_count;
 	rng = seed;
 }
+static void exercise_entrance_camera() {
+	const float lens = focal_length(35.23f);
+	const float pitch = -3.23f * TAU / 360;
+	const float rolls[] = { 7.03f, -5.8f, -6.2f };
+	for (float degrees : rolls) {
+		float bank = degrees * TAU / 360;
+		REQUIRE(entrance_pitch(.7f, 3.6f, pitch, bank, lens) == pitch);
+		for (int i = 0; i <= 16; ++i) {
+			float distance = 1.25f + i * .15f;
+			float adjusted = entrance_pitch(.15f, distance, pitch, bank, lens);
+			float middle = .15f + (distance - CAMERA_NEAR) * sinf(adjusted);
+			float edge = CAMERA_NEAR * cosf(adjusted) / lens;
+			float bottom = middle - edge * cosf(bank);
+			float roll = edge * sinf(bank) / CAMERA_ASPECT;
+			REQUIRE(bottom - roll > 0 && bottom + roll > 0 && adjusted >= pitch);
+		}
+	}
+}
+
 // Check the actual streamed corners and pose cache of the two test partners.
 // Old projects without any socket descriptors still run the move trials.
 static void exercise_attack_sockets() {
@@ -1807,6 +1826,7 @@ static void exercise_ruby_attacks() {
 		return;
 	}
 	ruby_pages = count;
+	exercise_entrance_camera();
 	exercise_attack_sockets();
 	if (problem) {
 		return;
