@@ -130,6 +130,9 @@ static void draw_emitter(const MovePresentation &fx, unsigned i, AttackSample no
 		AttackAnchor source, AttackAnchor target, float sn, float cs) {
 	const MoveCue &cue = fx.cues()[i];
 	const ParticleRun &run = fx.runs()[i];
+	const ParticleCurves *curves = fx.curved() ? fx.curves() + i : nullptr;
+	const bool keyed_alpha = curves && (curves->mask & ParticleCurves::ALPHA);
+	const bool keyed_size = curves && (curves->mask & ParticleCurves::SIZE);
 	unsigned length = cue.end - cue.start;
 	float time = now.frame - cue.start + now.fraction;
 	unsigned grid = fx.track()->grid;
@@ -161,8 +164,9 @@ static void draw_emitter(const MovePresentation &fx, unsigned i, AttackSample no
 		float phase = age / particle.life;
 		// Sample one-frame flashes at their center, including at 60 Hz.
 		float t = particle.life == 1 ? .5f : phase;
-		float opacity = ParticleRun::sample(run.alpha, t);
-		float width = ParticleRun::sample(run.sx, t), height = ParticleRun::sample(run.sy, t);
+		float opacity = keyed_alpha ? 255.f * ParticleCurves::clamp_channel(curves->opacity.sample(t)) : ParticleRun::sample(run.alpha, t);
+		float width = keyed_size ? 32.f * curves->size.sample(t, 0) : ParticleRun::sample(run.sx, t);
+		float height = keyed_size ? 32.f * curves->size.sample(t, 1) : ParticleRun::sample(run.sy, t);
 		if (!opacity || !width || !height) {
 			continue;
 		}
@@ -173,6 +177,9 @@ static void draw_emitter(const MovePresentation &fx, unsigned i, AttackSample no
 		const AttackKey &key = keys[sample.frame];
 		const AttackKey &next = sample.frame + 1 < length ? keys[sample.frame + 1] : key;
 		uint32_t rgba = sample.tint(key.rgba, next.rgba);
+		if (curves) {
+			rgba = curves->tint(rgba, t);
+		}
 		unsigned alpha = unsigned(((rgba >> 24) * opacity) / 255.f + .5f);
 		if (!alpha || key.yaw >= grid * grid) {
 			continue;
@@ -190,8 +197,10 @@ static void draw_emitter(const MovePresentation &fx, unsigned i, AttackSample no
 		// The older keys describe a cluster. Use the size curve of each
 		// individual sprite and retain the same close-camera clipping bound.
 		float scale = particle.scale * (.46f / (128.f * 32.f * 4096.f));
-		float rx = sample.mix(key.sx, next.sx) * scale * width;
-		float ry = sample.mix(key.sy, next.sy) * scale * height;
+		// Negative scale mirrors a sprite. Saturate the projected extent,
+		// preserving the original aspect ratio even above the ORF2 limit.
+		float rx = sample.mix(key.sx, next.sx) * scale * fabsf(width);
+		float ry = sample.mix(key.sy, next.sy) * scale * fabsf(height);
 		if (rx <= 0 || ry <= 0) {
 			continue;
 		}
@@ -210,7 +219,9 @@ static void draw_emitter(const MovePresentation &fx, unsigned i, AttackSample no
 		}
 		static const int order[] = { 0, 1, 2, 0, 2, 3 };
 		for (int n : order) {
-			vertex(corners[n], u + (n == 1 || n == 2 ? w : 0), v + (n < 2 ? 0 : w), color);
+			bool right = (n == 1 || n == 2) != (width < 0);
+			bool bottom = (n >= 2) != (height < 0);
+			vertex(corners[n], u + (right ? w : 0), v + (bottom ? w : 0), color);
 		}
 	}
 }

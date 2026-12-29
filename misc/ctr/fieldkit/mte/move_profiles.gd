@@ -160,26 +160,46 @@ static func valid_presentation(b: PackedByteArray, serial: int = -1, alternate: 
 const ATTACK_TINTS := "mte-attack-tints.json"
 const TINT_DIGEST := "0429999269c17b72ff68f460d482cfc0fb796848df442ff4751ca988aa981259"
 
-# The input remains ORF1. ORF2 is only written to the compiled game,
+# The input remains ORF1. ORF2 and ORF3 are only written to the compiled game,
 # after the atlas, cues, audio, camera and all pose keys have been checked.
 const ATTACK_PARTICLES := "mte-attack-particles.json"
 const PARTICLE_DIGEST := "13e5cfae22a4bfad3f3f1c7f4ca4b298bccb8f63e49bd0eeb1c9749d0bb8e14a"
 const PARTICLES := 0x3246524f
+const ATTACK_CURVES := "mte-attack-curves.json"
+const CURVE_DIGEST := "e4d07766e3397835dd43458f51d23bc057b324a4062b7c6323111cc4023aeafb"
+const CURVES := 0x3346524f
+const CURVE_BYTES := 148
 const RUN_BYTES := 32
 const BIRTH_BYTES := 24
 
-static func append_particles(bytes: PackedByteArray, payload: PackedByteArray) -> bool:
-	if bytes.size()<131104 or bytes.decode_u32(28)!=RUBY or bytes.size()+payload.size()>393216: return false
+# The three groups contain 2 time values and 5 coefficients per channel.
+# Validate before mutating the animation, just like the ARM page reader.
+static func valid_curves(curves: PackedByteArray, at: int, enabled: bool) -> bool:
+	var mask:=curves.decode_u32(at)
+	if mask>7 or (mask and not enabled): return false
+	for offset in [4,32,80]:
+		var rise:=curves.decode_float(at+offset)
+		var fall:=curves.decode_float(at+offset+4)
+		if not (0<=rise and rise<=fall and fall<=1): return false
+	for offset in range(4,CURVE_BYTES,4):
+		var coefficient:=curves.decode_float(at+offset)
+		if not (-1024<=coefficient and coefficient<=1024): return false
+	return true
+
+static func append_particles(bytes: PackedByteArray, payload: PackedByteArray, curves: PackedByteArray=PackedByteArray()) -> bool:
+	if bytes.size()<131104 or bytes.decode_u32(28)!=RUBY or bytes.size()+payload.size()+curves.size()>393216: return false
 	var count:=bytes.decode_u32(8)
 	var header:=count*RUN_BYTES
 	if count<1 or count>512 or bytes.size()<131104+count*20 or payload.size()<header: return false
 	if (payload.size()-header)%BIRTH_BYTES: return false
+	if not curves.is_empty() and curves.size()!=count*CURVE_BYTES: return false
 	var pos:=header
 	for i in count:
 		var cue:=131104+i*20
 		var at:=i*RUN_BYTES
 		var flags:=payload.decode_u16(at+30)
 		var run:=payload.decode_u16(at+2)
+		if not curves.is_empty() and not valid_curves(curves,i*CURVE_BYTES,flags!=0): return false
 		if bytes.decode_u16(cue+10) or (bytes.decode_u16(cue+6)==3 and bytes.decode_u16(cue+14)==256):
 			if flags or run or payload.decode_u16(at): return false
 			continue
@@ -194,8 +214,14 @@ static func append_particles(bytes: PackedByteArray, payload: PackedByteArray) -
 			previous=birth
 			pos+=BIRTH_BYTES
 	if pos!=payload.size(): return false
-	bytes.append_array(payload)
-	bytes.encode_u32(28,PARTICLES)
+	if curves.is_empty():
+		bytes.append_array(payload)
+		bytes.encode_u32(28,PARTICLES)
+	else:
+		bytes.append_array(payload.slice(0,header))
+		bytes.append_array(curves)
+		bytes.append_array(payload.slice(header))
+		bytes.encode_u32(28,CURVES)
 	return true
 
 static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
@@ -222,7 +248,7 @@ static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
 	return at==bytes.size()
 
 # The first 64 characters bind these modes to one exact compressed page.
-static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}) -> bool:
+static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}) -> bool:
 	var modes=row.get("surface_modes",{})
 	if not modes is Dictionary: return false
 	if not modes.has(part): return true
@@ -246,7 +272,11 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 	var digest: String=field.left(64)
 	if tints.has(digest) and not apply_tints(bytes,tints[digest]): return false
 	if particles.has(digest):
-		return append_particles(bytes,Marshalls.base64_to_raw(particles[digest]))
+		var tracks:=PackedByteArray()
+		if curves.has(digest):
+			tracks=Marshalls.base64_to_raw(curves[digest])
+			if tracks.is_empty(): return false
+		return append_particles(bytes,Marshalls.base64_to_raw(particles[digest]),tracks)
 	return true
 
 # Exact transitions from the first release to the directional beam pages.

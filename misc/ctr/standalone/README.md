@@ -167,23 +167,48 @@ parent position when the trigger fires. Field effects use the arena
 center once per attack. Attached effects follow the existing launch
 and target points. Continuous beam strips use the original beam path.
 The seeded distributions repeat across builds without consuming battle
-randomness. Positions between the three samples, sprite size and
-opacity curves are approximations. Very long lifetimes are limited
+randomness. Positions between the three samples are approximate.
+ORF2 interpolates size and opacity between eight samples. Very long lifetimes are limited
 to 255 ticks and all particles stop at the cue boundary. The legacy
 renderer still uses up to seven trail samples per travelling sprite.
 
-To reproduce the private table and run the optional fixture test, set
+### Particle size, fade and color
+
+Install `mte-attack-curves.json` alongside the particle table and use
+the matching editor and two ARM programs. Rebuild each standalone game.
+The compiler requires the particle table and the `MTE-OR-CURVES/1`
+runtime marker for curved pages. Removing only the curve table restores
+the previous particle renderer on the next build.
+
+On a matching page with animation curves, ORF3 inserts a 148-byte
+record per cue after the run table and before the unchanged births.
+The mask selects opacity, horizontal and vertical size, and RGB.
+Each group stores two transition times and five coefficients per
+channel. The renderer samples them at the age of each particle.
+A keyed color replaces the cluster RGB while the cue still controls
+the overall fade. Signed sizes mirror the sprite. Channels without
+curves retain their previous behavior. Camera clipping and the
+existing estimates for emitter position and scale still apply.
+
+In the 660-page pack, 640 pages use curves for 7,857 cues. Three
+retain ORF2 and 17 retain ORF1. Curves add 1,335,108 bytes to the
+stream. The largest page uses 366,384 of the available 393,216 bytes.
+
+To reproduce the private tables and run the optional fixture test, set
 `PACK` to the extracted version 3 pack root and `MTE_CTR_HOME` to the
 private tools directory. Run these commands from the repository root.
 
 ```sh
-python3 misc/ctr/standalone/tools/attack_particles.py "$PACK" --out "$MTE_CTR_HOME/mte-attack-particles.json"
+python3 misc/ctr/standalone/tools/attack_particles.py "$PACK" \
+    --out "$MTE_CTR_HOME/mte-attack-particles.json" \
+    --curves-out "$MTE_CTR_HOME/mte-attack-curves.json"
 godot --headless --path misc/ctr/fieldkit --script res://tests/move_pack_test.gd -- --particles "$PACK/MTE/moves.json"
 ```
 
 In the private `regular-checks` battle, press R and Start for Water Gun.
 Hold Y as well for Ice Beam, Left for Bubble Beam, Right for Flamethrower
-or Up for Blizzard. Check that a double battle has one snow field and a
+or Up for Blizzard. Add Down for Shadow Ball, B for Overheat or A for
+Draco Meteor. Check that a double battle has one snow field and a
 separate hit at each affected target. Keep generated data and test
 images outside source control.
 

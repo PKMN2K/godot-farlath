@@ -103,6 +103,61 @@ static void test_trails() {
 	assert(AttackTrail::for_cue(cue).count == 1);
 }
 
+static void test_native_curves() {
+	constexpr unsigned size = sizeof(MovePresentation) + 131072 + sizeof(MoveCue) + sizeof(AttackTrack) +
+			30 * sizeof(AttackView) + 22 * sizeof(AttackKey) + sizeof(ParticleRun) + sizeof(ParticleCurves) + sizeof(ParticleBirth);
+	alignas(4) static uint8_t data[size];
+	auto &fx = *reinterpret_cast<MovePresentation *>(data);
+	fx.magic = 0x3158464d;
+	fx.reserved = MovePresentation::CURVES;
+	fx.frames = 30;
+	fx.impact = 5;
+	fx.count = 1;
+	auto &cue = *const_cast<MoveCue *>(fx.cues());
+	cue = { 2, 24, 0, 1, 0, 0, 0, 0, 0x4d090064 };
+	*const_cast<AttackTrack *>(fx.track()) = { 152, 8, 22, 33 };
+	auto &run = *const_cast<ParticleRun *>(fx.runs());
+	run.enabled = ParticleRun::FIELD;
+	run.count = 1;
+	auto &tracks = *const_cast<ParticleCurves *>(fx.curves());
+	tracks.mask = 7;
+	tracks.opacity = { .015625f, .03125f, { { 0, 1, 64, 0, 0 } } };
+	tracks.size = { .5f, .5f, { { 0, 10, 20, -20, 20 }, { -2, 0, 4, 2, -1 } } };
+	tracks.color = { .25f, .75f, { { 0, 1, 4, -4, 4 }, { 1, .5f, -2, 2, -1 }, { 0, 0, 0, 0, 0 } } };
+	auto *b = const_cast<ParticleBirth *>(fx.births());
+	assert(reinterpret_cast<const uint8_t *>(b) == data + size - sizeof(ParticleBirth));
+	*b = { 2, 16, 128, {}, 0 };
+	const unsigned bytes = reinterpret_cast<const uint8_t *>(b + 1) - data;
+	assert(fx.valid(bytes) && fx.curved() && fx.ruby() && fx.particles());
+	assert(!fx.valid(bytes - 4) && !fx.valid(bytes - sizeof(ParticleCurves)));
+	assert(tracks.opacity.sample(.0078125f) == .5f);
+	assert(tracks.opacity.sample(.015625f) == 1 && tracks.opacity.sample(.03125f) == 0);
+	assert(tracks.size.sample(.5f, 0) == 10 && tracks.size.sample(.25f, 1) == -1);
+	assert(tracks.tint(0x38ffffff, .25f) == 0x38ff8000);
+	assert(tracks.tint(0x38ffffff, 1.f) == 0x3800ff00);
+	for (unsigned rate : { 30u, 40u, 60u }) {
+		float t = (rate * 2 / 5) * 30.f / rate;
+		assert(tracks.tint(0x38ffffff, (t - b->born) / b->life) == 0x38ff8000);
+	}
+	tracks.mask = 3;
+	assert(tracks.tint(0xf1314177, .25f) == 0xf1314177);
+	tracks.mask = 8;
+	assert(!fx.valid(bytes));
+	tracks.mask = 1;
+	tracks.size.rise_end = .75f;
+	assert(!fx.valid(bytes));
+	tracks.size.rise_end = 0.f;
+	tracks.color.values[2].fall = __builtin_nanf("");
+	assert(!fx.valid(bytes));
+	tracks.color.values[2].fall = 0;
+	cue.role = 3;
+	cue.scale = 256;
+	run = {};
+	assert(!fx.valid(bytes - sizeof(*b)));
+	tracks = {};
+	assert(fx.valid(bytes - sizeof(*b)));
+}
+
 static void test_particle_pages() {
 	alignas(4) static uint8_t data[132000];
 	auto &fx = *reinterpret_cast<MovePresentation *>(data);
@@ -161,6 +216,7 @@ static void test_particle_pages() {
 }
 
 int main() {
+	test_native_curves();
 	test_particle_pages();
 	test_attack_sockets();
 	test_trails();

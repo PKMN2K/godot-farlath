@@ -12,6 +12,34 @@ import attack_particles as fx
 
 
 class ParticleTest(unittest.TestCase):
+    def test_native_curves(self):
+        # A short flash is already gone by the second legacy sample.
+        data = bytearray(84)
+        struct.pack_into("<II5i", data, 16, 1024, 2048, 0, 65536, 64 << 16, 0, 0)
+        opacity = fx.read_curve(data, 0, 4)
+        self.assertEqual(fx.sampled(opacity, 0), [0.0] * 8)
+        struct.pack_into("<II15f", data, 16, 0, 65536, *range(15))
+        size = fx.read_curve(data, 0, 8)
+        color = fx.read_curve(data, 0, 3)
+        raw = fx.encode_curves({3: color, 4: opacity, 8: size})
+        self.assertEqual(len(raw), 148)
+        self.assertEqual(struct.unpack_from("<I", raw)[0], 7)
+        self.assertEqual(struct.unpack_from("<7f", raw, 4), (1 / 64, 1 / 32, 0, 1, 64, 0, 0))
+        self.assertEqual(struct.unpack_from("<12f", raw, 32), (0, 1, 0, 3, 6, 9, 12, 1, 4, 7, 10, 13))
+        self.assertEqual(struct.unpack_from("<5f", raw, 128), (2, 5, 8, 11, 14))
+        self.assertEqual(fx.encode_curves({}), bytes(148))
+
+    def test_invalid_curves(self):
+        data = bytearray(84)
+        for start, end in [(65537, 65537), (1, 0)]:
+            struct.pack_into("<II", data, 16, start, end)
+            with self.assertRaises(ValueError):
+                fx.read_curve(data, 0, 4)
+        for bad in (math.nan, math.inf, -1025):
+            struct.pack_into("<2If", data, 16, 0, 0, bad)
+            with self.assertRaises(ValueError):
+                fx.read_curve(data, 0, 3)
+
     def test_bursts_and_window(self):
         data = bytearray(260)
         struct.pack_into("<ffIfIII", data, 192, 2.5, 0, 3, 0, 0, 10, 2)

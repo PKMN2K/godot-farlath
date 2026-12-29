@@ -17,11 +17,17 @@ import re
 import struct
 import zlib
 from pathlib import Path
+from typing import Dict
 
 ZERO = (0.0, 0.0, 0.0)
 ONE = (1.0, 1.0, 1.0)
 RUN = struct.Struct("<HH24BhH")
 SPAWN = struct.Struct("<hBB10h")
+# One record per cue. The channel groups have 1, 2 and 3 components,
+# each with its own pair of transition times and five terms per component.
+CURVES = struct.Struct("<I36f")
+ALPHA, SIZE, COLOR = 1, 2, 4
+CURVE_SLOTS = {4: (ALPHA, 1), 8: (SIZE, 2), 3: (COLOR, 3)}
 
 
 def word(data, offset):
@@ -135,14 +141,34 @@ def fixed(x, scale, lo=-32768, hi=32767):
     return min(hi, max(lo, round(x * scale)))
 
 
-def curve(data, q, channel):
-    # Piecewise linear CNOD keys. Time and the scalar alpha track use Q16.
+def read_curve(data, q, slot):
+    # CNOD uses signed Q16 for scalar transparency and floats for vectors.
+    # Keep both slopes and the final intercept, even for coincident breaks.
     a, b = [word(data, q + i) / 65536 for i in (16, 20)]
-    if channel < 0:
-        start, mid, rise, fall, intercept = [v / 65536 for v in struct.unpack_from("<5i", data, q + 24)]
+    if not 0 <= a <= b <= 1:
+        raise ValueError("Invalid particle transition times")
+    if slot == 4:
+        values = [v / 65536 for v in struct.unpack_from("<5i", data, q + 24)]
     else:
-        start, mid, rise, fall, intercept = [scalar(data, q + i + channel * 4) for i in (24, 36, 48, 60, 72)]
+        values = [scalar(data, q + i + ch * 4) for ch in range(CURVE_SLOTS[slot][1]) for i in (24, 36, 48, 60, 72)]
+    if not all(-1024 <= v <= 1024 for v in values):
+        raise ValueError("Invalid particle curve coefficient")
+    return [a, b, *values]
+
+
+def sampled(curve, channel):
+    # Retain the exact ORF2 fallback for existing tools and projects.
+    a, b = curve[:2]
+    start, mid, rise, fall, intercept = curve[2 + 5 * channel : 7 + 5 * channel]
     return [start + rise * t if t < a else mid if t < b else intercept + fall * t for t in (i / 7 for i in range(8))]
+
+
+def encode_curves(tracks):
+    mask = sum(CURVE_SLOTS[slot][0] for slot in tracks)
+    values = []
+    for slot, (_, channels) in CURVE_SLOTS.items():
+        values.extend(tracks.get(slot, [0.0] * (2 + 5 * channels)))
+    return CURVES.pack(mask, *values)
 
 
 def properties(data, n):
@@ -166,6 +192,7 @@ class Node:
         self.force = ZERO
         self.velocities = []
         self.children = []
+        self.tracks = {}
         self.sizes = [1.0] * 16
         self.alpha = [1.0] * 8
         for slot, pos in properties(data, n):
@@ -186,9 +213,12 @@ class Node:
             elif slot == 12 and tag == 0x20000000:
                 self.force = add(self.force, vector(data, q + 20), scalar(data, q + 16))
             elif slot == 4 and tag == 0x200000:
-                self.alpha = curve(data, q, -1)
-            elif slot == 8 and tag == 0x100000:
-                self.sizes = curve(data, q, 0) + curve(data, q, 1)
+                self.tracks[4] = read_curve(data, q, 4)
+                self.alpha = sampled(self.tracks[4], 0)
+            elif slot in (8, 3) and tag == 0x100000:
+                self.tracks[slot] = read_curve(data, q, slot)
+                if slot == 8:
+                    self.sizes = sampled(self.tracks[8], 0) + sampled(self.tracks[8], 1)
             elif slot == 0 and tag == 0x10000000:
                 self.spin = scalar(data, q + 16)
         self.path = [(0, 0)]
@@ -333,10 +363,12 @@ def timeline_transforms(commands):
     return result
 
 
-def bake_page(page, banks, commands, counters):
+def bake_page(page, banks, commands, counters, curves=None):
     count = word(page, 8)
     cues = [struct.unpack_from("<8HI", page, 131104 + 20 * i) for i in range(count)]
     runs, births = bytearray(), bytearray()
+    if curves is not None:
+        curves.extend(bytes(count * CURVES.size))
     sequence = timeline_transforms(commands)
     for rid, records in itertools.groupby(enumerate(cues), lambda pair: pair[1][8]):
         group = list(records)
@@ -361,7 +393,7 @@ def bake_page(page, banks, commands, counters):
                 origin = start
             scale = tuple(min(12, max(0.01, abs(x))) for x in scale)
             events = bank.simulate(end - origin, (rid << 16) + cluster[0][0])
-            for (_, cue), (key, node) in zip(cluster, bank.nodes.items()):
+            for (index, cue), (key, node) in zip(cluster, bank.nodes.items()):
                 begin, stop, _, role, _, geometry, _, socket, _ = cue
                 if geometry:
                     raise ValueError("Unexpected geometry in particle bank")
@@ -369,6 +401,11 @@ def bake_page(page, banks, commands, counters):
                     runs.extend(bytes(RUN.size))
                     counters["beams"] += 1
                     continue
+                if curves is not None and node.tracks:
+                    curves[index * CURVES.size : (index + 1) * CURVES.size] = encode_curves(node.tracks)
+                    counters["animated"] += 1
+                    for slot in node.tracks:
+                        counters[{4: "opacity", 8: "size", 3: "color"}[slot]] += 1
                 first = len(births) // SPAWN.size
                 counters["root" if key in bank.emitters else "child"] += 1
                 # Target-local pages already face the opponent. Factor out
@@ -390,14 +427,24 @@ def bake_page(page, banks, commands, counters):
                     births.extend(SPAWN.pack(born, life, size, *coords, roll))
                 number = len(births) // SPAWN.size - first
                 runs.extend(node.run(first, number, field))
-    if len(runs) != count * RUN.size or len(page) + len(runs) + len(births) > 393216:
+    size = len(page) + len(runs) + len(births)
+    if curves is not None:
+        if not any(curves):
+            curves.clear()
+        size += len(curves)
+        counters["curve_bytes"] += len(curves)
+    if len(runs) != count * RUN.size or size > 393216:
         raise ValueError("Page exceeds the standalone attack buffer")
     counters["births"] += len(births) // SPAWN.size
-    counters["max_page"] = max(counters["max_page"], len(page) + len(runs) + len(births))
+    counters["max_page"] = max(counters["max_page"], size)
     return bytes(runs + births)
 
 
-def build(root):
+def serialize(table):
+    return (json.dumps(table, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
+
+
+def build(root, curve_table=None):
     moves = json.loads((root / "MTE/moves.json").read_text("utf-8"))
     commands = json.loads((root / "Source/OmegaRuby/Attack-cues.json").read_text("utf-8"))
     folder = root / "Source/OmegaRuby/Banks/Emitters"
@@ -416,17 +463,28 @@ def build(root):
                 word(raw, 131120 + 20 * i) for i in range(count) if raw[131114 + 20 * i : 131116 + 20 * i] == b"\0\0"
             }
             banks = {v: Bank((folder / ("%04d.bcres" % v)).read_bytes()) for v in ids}
-            payload = bake_page(raw, banks, timeline, counters)
+            curves = bytearray() if curve_table is not None else None
+            payload = bake_page(raw, banks, timeline, counters, curves)
+            if curves:
+                curve_table[digest] = base64.b64encode(curves).decode("ascii")
             table[digest] = base64.b64encode(payload).decode("ascii")
     print(len(table), "pages", dict(counters))
-    return (json.dumps(table, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
+    return serialize(table)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pack", type=Path)
     parser.add_argument("--out", type=Path, default=Path("mte-attack-particles.json"))
+    parser.add_argument("--curves-out", type=Path, help="Also emit per-particle size, opacity and color tracks")
     args = parser.parse_args()
-    content = build(args.pack)
+    tracks: Dict[str, str] = {}
+    if args.curves_out and args.out.resolve() == args.curves_out.resolve():
+        parser.error("Particle and curve outputs must be different files")
+    content = build(args.pack, tracks if args.curves_out else None)
+    if args.curves_out:
+        curves = serialize(tracks)
+        args.curves_out.write_bytes(curves)
+        print(len(tracks), "curve pages", hashlib.sha256(curves).hexdigest())
     args.out.write_bytes(content)
     print(hashlib.sha256(content).hexdigest())

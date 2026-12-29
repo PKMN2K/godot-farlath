@@ -31,6 +31,7 @@
 #ifndef MOVE_PRESENTATION_H
 #define MOVE_PRESENTATION_H
 #include <stdint.h>
+#include <initializer_list>
 static inline bool regular_move(int id, int routine) {
 	return (id >= 0 && (id <= 621 || (id >= 659 && id <= 694) || (id >= 704 && id <= 718) || (id >= 720 && id <= 722))) && ((routine >= 0 && routine <= 411) || routine == 419);
 }
@@ -152,6 +153,76 @@ struct ParticleRun {
 	}
 };
 static_assert(sizeof(ParticleRun) == 32 && sizeof(ParticleBirth) == 24, "ORF2 layout");
+
+// ORF3 inserts the native piecewise functions between the run directory
+// and the unchanged births. Each channel has a start, plateau, two slopes
+// and a final intercept. No division is needed for zero-duration segments.
+template <unsigned Channels>
+struct ParticleCurve {
+	float rise_end, fall_start;
+	struct Channel {
+		float start, plateau, rise, fall, intercept;
+
+		bool valid() const {
+			for (float value : { start, plateau, rise, fall, intercept }) {
+				if (!(value >= -1024.f && value <= 1024.f)) {
+					return false;
+				}
+			}
+			return true;
+		}
+	} values[Channels];
+
+	bool valid() const {
+		if (!(0 <= rise_end && rise_end <= fall_start && fall_start <= 1)) {
+			return false;
+		}
+		for (const Channel &v : values) {
+			if (!v.valid()) {
+				return false;
+			}
+		}
+		return true;
+	}
+	float sample(float phase, unsigned channel = 0) const {
+		const Channel &v = values[channel];
+		if (phase < rise_end) {
+			return v.start + phase * v.rise;
+		}
+		return phase < fall_start ? v.plateau : v.intercept + phase * v.fall;
+	}
+};
+
+struct ParticleCurves {
+	enum { ALPHA = 1,
+		SIZE = 2,
+		COLOR = 4 };
+	uint32_t mask;
+	ParticleCurve<1> opacity;
+	ParticleCurve<2> size;
+	ParticleCurve<3> color;
+
+	bool valid() const {
+		return mask <= 7 && opacity.valid() && size.valid() && color.valid();
+	}
+	static float clamp_channel(float value) {
+		return value <= 0 ? 0 : value >= 1 ? 1
+										   : value;
+	}
+	// A keyed color replaces the clustered RGB approximation. The original
+	// cue still controls its overall fade. Static tints survive unchanged.
+	uint32_t tint(uint32_t rgba, float phase) const {
+		if (!(mask & COLOR)) {
+			return rgba;
+		}
+		uint32_t rgb = 0;
+		for (unsigned ch = 0; ch < 3; ++ch) {
+			rgb = (rgb << 8) | unsigned(255.f * clamp_channel(color.sample(phase, ch)) + .5f);
+		}
+		return (rgba & 0xff000000u) | rgb;
+	}
+};
+static_assert(sizeof(ParticleCurves) == 148, "ORF3 curve layout");
 
 // Sample the history of a travelling sprite on the same 30 Hz clock
 // as its head. The packed group gives density and lifetime. Spread at
@@ -282,7 +353,9 @@ struct MovePresentation {
 	uint32_t magic, frames, count, vertices, indices, samples, impact, reserved;
 	static constexpr uint32_t RUBY = 0x3146524f;
 	static constexpr uint32_t PARTICLES = 0x3246524f;
-	bool particles() const { return reserved == PARTICLES; }
+	static constexpr uint32_t CURVES = 0x3346524f;
+	bool curved() const { return reserved == CURVES; }
+	bool particles() const { return reserved == PARTICLES || curved(); }
 	bool ruby() const { return reserved == RUBY || particles(); }
 	unsigned atlas_bytes() const { return ruby() ? 131072 : 32768; }
 	const uint8_t *atlas() const { return reinterpret_cast<const uint8_t *>(this + 1); }
@@ -294,13 +367,17 @@ struct MovePresentation {
 	const AttackView *camera() const { return reinterpret_cast<const AttackView *>(track() + 1); }
 	const AttackKey *keys() const { return reinterpret_cast<const AttackKey *>(camera() + frames); }
 	const ParticleRun *runs() const { return reinterpret_cast<const ParticleRun *>(keys() + track()->keys); }
-	const ParticleBirth *births() const { return reinterpret_cast<const ParticleBirth *>(runs() + count); }
+	const ParticleCurves *curves() const { return reinterpret_cast<const ParticleCurves *>(runs() + count); }
+	const ParticleBirth *births() const {
+		return curved() ? reinterpret_cast<const ParticleBirth *>(curves() + count) : reinterpret_cast<const ParticleBirth *>(runs() + count);
+	}
 
 	bool valid_particles(unsigned bytes) const {
-		if (!count || bytes < count * sizeof(ParticleRun)) {
+		const unsigned header = count * (sizeof(ParticleRun) + (curved() ? sizeof(ParticleCurves) : 0));
+		if (!count || bytes < header) {
 			return false;
 		}
-		bytes -= count * sizeof(ParticleRun);
+		bytes -= header;
 		unsigned total = bytes / sizeof(ParticleBirth), next = 0;
 		if (bytes % sizeof(ParticleBirth)) {
 			return false;
@@ -308,6 +385,9 @@ struct MovePresentation {
 		for (unsigned i = 0; i < count; ++i) {
 			const MoveCue &cue = cues()[i];
 			const ParticleRun &run = runs()[i];
+			if (curved() && (!curves()[i].valid() || (!run.enabled && curves()[i].mask))) {
+				return false;
+			}
 			if (cue.count || (cue.role == 3 && cue.scale == 256)) {
 				if (run.enabled || run.first || run.count) {
 					return false;

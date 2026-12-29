@@ -109,6 +109,25 @@ func _check_omega() -> void:
 	assert(enhanced_page.decode_u32(28)==Profiles.PARTICLES and enhanced_page.slice(tinted.size())==births)
 	assert(plain.decode_u32(28)==Profiles.RUBY and tinted.decode_u32(28)==Profiles.RUBY)
 	assert(not Profiles.append_particles(enhanced_page,births))
+	var curves:=PackedByteArray()
+	curves.resize(Profiles.CURVE_BYTES)
+	curves.encode_u32(0,7)
+	curves.encode_float(4,0.01)
+	curves.encode_float(8,0.25)
+	var keyed:=plain.duplicate()
+	var table:={}
+	table[digest]=Marshalls.raw_to_base64(curves)
+	assert(Profiles.apply_surface_modes(sample,"presentation",keyed,palette,tracks,table))
+	assert(keyed.decode_u32(28)==Profiles.CURVES)
+	assert(keyed.slice(tinted.size())==births.slice(0,32)+curves+births.slice(32))
+	for bad in [[0,8],[4,0.5],[32,-1.0],[80,INF],[144,NAN],[12,1025.0]]:
+		var invalid:=curves.duplicate()
+		if bad[0]==0: invalid.encode_u32(0,bad[1])
+		else: invalid.encode_float(bad[0],bad[1])
+		var prior:=tinted.duplicate()
+		assert(not Profiles.append_particles(prior,births,invalid) and prior==tinted)
+	assert(not Profiles.append_particles(tinted.duplicate(),births,curves.slice(4)))
+	assert(not Profiles.append_particles(tinted.duplicate(),births,curves+curves))
 	var field:=births.duplicate()
 	field.encode_u16(30,2)
 	assert(Profiles.append_particles(tinted.duplicate(),field))
@@ -170,6 +189,14 @@ func _check_particle_pack(path: String) -> void:
 	assert(FileAccess.get_sha256(particles_path)==Profiles.PARTICLE_DIGEST)
 	var particles: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(particles_path))
 	assert(particles.size()==643)
+	var curves: Dictionary={}
+	var path_curves:=OS.get_environment("MTE_CTR_HOME").path_join(Profiles.ATTACK_CURVES)
+	if FileAccess.file_exists(path_curves):
+		assert(FileAccess.get_sha256(path_curves)==Profiles.CURVE_DIGEST)
+		curves=JSON.parse_string(FileAccess.get_file_as_string(path_curves))
+		assert(curves.size()==640)
+	var curved:=0
+	var animated:=0
 	var checked:=0
 	var births:=0
 	var largest:=0
@@ -180,14 +207,22 @@ func _check_particle_pack(path: String) -> void:
 			var seq:=int(part) if part.is_valid_int() else 0
 			assert(Profiles.valid_presentation(bytes,int(row.serial),part=="alternate",seq))
 			var start:=bytes.size()
-			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles))
-			assert(bytes.decode_u32(28)==Profiles.PARTICLES)
+			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves))
+			var keyed:=curves.has(text.sha256_text())
+			assert(bytes.decode_u32(28)==(Profiles.CURVES if keyed else Profiles.PARTICLES))
+			if keyed: curved+=1
 			var count:=bytes.decode_u32(8)
 			for i in count:
 				births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
+				if keyed and bytes.decode_u32(start+count*Profiles.RUN_BYTES+i*Profiles.CURVE_BYTES):
+					animated+=1
 			checked+=1
 			largest=maxi(largest,bytes.size())
-	assert(checked==643 and births==178708 and largest==361352)
+	assert(checked==643 and births==178708)
+	if curves.is_empty(): assert(largest==361352)
+	else:
+		assert(curved==640 and animated==7857 and largest==366384)
+		print("Verified %d curve pages and %d animated cues." % [curved,animated])
 	print("Verified %d particle pages and %d births." % [checked,births])
 
 func _initialize() -> void:
