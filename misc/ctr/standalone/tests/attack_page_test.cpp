@@ -153,6 +153,30 @@ static void test_particle_motion() {
 	b[1] = { 4, 9, 100, 0, 0, {}, {} };
 	const unsigned bytes = reinterpret_cast<const uint8_t *>(b + 2) - data;
 	assert(fx.moving() && fx.curved() && fx.valid(bytes));
+	run.enabled |= ParticleRun::DIMENSIONS;
+	assert(!fx.valid(bytes)); // ORF4 cannot reinterpret the old key pairs.
+	fx.reserved = MovePresentation::DIMENSIONS;
+	assert(fx.moving() && fx.dimensions() && fx.valid(bytes) && run.sized() && !run.field());
+	run.enabled = ParticleRun::FIELD | ParticleRun::DIMENSIONS;
+	assert(fx.valid(bytes) && run.field());
+	for (unsigned flag : { 4u, 7u, 8u, 9u, 0xffffu }) {
+		run.enabled = flag;
+		assert(!fx.valid(bytes));
+	}
+	run.enabled = ParticleRun::ATTACHED;
+	assert(fx.valid(bytes)); // Unsupported size sources keep the original keys.
+	fx.reserved = MovePresentation::MOTION;
+	AttackSample halfway{ 0, .5f };
+	assert(ParticleRun::radius(halfway, 512, 1536, 128, 32) == .5f);
+	assert(ParticleRun::radius(halfway, 512, 1536, 64, 16) == .125f);
+	assert(ParticleRun::radius(halfway, uint16_t(-512), 512, 128, 32) == 0.f);
+	assert(ParticleRun::radius(halfway, uint16_t(-1024), uint16_t(-512), 128, 32) == -.375f);
+	assert(ParticleRun::near_opacity(.25f, .25f) == 0);
+	assert(ParticleRun::near_opacity(.375f, .25f) == .5f);
+	assert(ParticleRun::near_opacity(.5f, .25f) == 1);
+	for (int n = 1; n <= 100; ++n) {
+		assert(ParticleRun::near_opacity(n * .01f, .23f) >= ParticleRun::near_opacity((n - 1) * .01f, .23f));
+	}
 	for (unsigned n = 0; n < bytes; ++n) {
 		assert(!fx.valid(n));
 	}

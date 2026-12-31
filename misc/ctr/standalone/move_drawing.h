@@ -148,7 +148,7 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	// Field coordinates are relative to the center line. Positive Z points
 	// towards the attacking team. A second recipient must not turn the
 	// whole weather system or spawn another copy of it.
-	if (run.enabled == ParticleRun::FIELD) {
+	if (run.field()) {
 		from = to = pt(0.f, 0.f, 0.f);
 		sn = 0.f;
 		cs = source.center.z < 0 ? -1.f : 1.f;
@@ -205,23 +205,50 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		}
 		p = pt(p.x + cs * dx + sn * dz, p.y + dy, p.z - sn * dx + cs * dz);
 		float depth = view_depth(p.x, p.y, p.z);
-		if (depth < .28f) {
-			continue;
+		float rx, ry;
+		if (run.sized()) {
+			// Position follows the projectile clock. Instance scale follows
+			// the command timeline even for particles emitted later.
+			AttackSample stamp = AttackSample::at(time, length);
+			const AttackKey &k = keys[stamp.frame];
+			const AttackKey &l = stamp.frame + 1 < length ? keys[stamp.frame + 1] : k;
+			rx = ParticleRun::radius(stamp, k.sx, l.sx, particle.scale, width);
+			ry = ParticleRun::radius(stamp, k.sy, l.sy, particle.scale, height);
+			if (!rx || !ry) {
+				continue;
+			}
+			width = rx;
+			height = ry;
+			rx = fabsf(rx);
+			ry = fabsf(ry);
+			// The four billboard corners share a depth. Let the GPU clip
+			// their edges. Only the first three blend modes use source alpha.
+			float z = depth - (depth_test ? .025f : 0.f);
+			if (z <= CAMERA_NEAR) {
+				continue;
+			}
+			if ((cue.material() & 7) <= 3 && z < CAMERA_NEAR * 2.f) {
+				alpha = unsigned(alpha * ParticleRun::near_opacity(z, CAMERA_NEAR) + .5f);
+				if (!alpha) {
+					continue;
+				}
+			}
+		} else {
+			// Legacy keys describe a whole cluster, including its envelope.
+			if (depth < .28f) {
+				continue;
+			}
+			float scale = particle.scale * (.46f / (128.f * 32.f * 4096.f));
+			rx = sample.mix(key.sx, next.sx) * scale * fabsf(width);
+			ry = sample.mix(key.sy, next.sy) * scale * fabsf(height);
+			if (rx <= 0 || ry <= 0) {
+				continue;
+			}
+			float cap = .32f * (depth - .25f) / fmaxf(.2f, cameraLens);
+			float shrink = fminf(1.f, cap / fmaxf(rx, ry));
+			rx *= shrink;
+			ry *= shrink;
 		}
-		// The older keys describe a cluster. Use the size curve of each
-		// individual sprite and retain the same close-camera clipping bound.
-		float scale = particle.scale * (.46f / (128.f * 32.f * 4096.f));
-		// Negative scale mirrors a sprite. Saturate the projected extent,
-		// preserving the original aspect ratio even above the ORF2 limit.
-		float rx = sample.mix(key.sx, next.sx) * scale * fabsf(width);
-		float ry = sample.mix(key.sy, next.sy) * scale * fabsf(height);
-		if (rx <= 0 || ry <= 0) {
-			continue;
-		}
-		float cap = .32f * (depth - .25f) / fmaxf(.2f, cameraLens);
-		float shrink = fminf(1.f, cap / fmaxf(rx, ry));
-		rx *= shrink;
-		ry *= shrink;
 		float a = sample.rotation(key.roll, next.roll) + (particle.roll + age * run.spin) * .001f;
 		float ca = cosf(a), sa = sinf(a);
 		float u = (key.yaw % grid) * side + .5f / 256, v = (key.yaw / grid) * side + .5f / 256;
@@ -259,7 +286,7 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 			continue;
 		}
 		if (fx.particles() && fx.runs()[i].enabled) {
-			if (!first && fx.runs()[i].enabled == ParticleRun::FIELD) {
+			if (!first && fx.runs()[i].field()) {
 				continue;
 			}
 			if (mode != cue.material()) {

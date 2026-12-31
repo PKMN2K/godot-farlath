@@ -12,6 +12,37 @@ import attack_particles as fx
 
 
 class ParticleTest(unittest.TestCase):
+    def test_dimension_instances(self):
+        def command(t, end, lane, action, value):
+            args = [value] if action == 43 else struct.unpack("<3I", struct.pack("<3f", value, -value, 1))
+            return (t, end, 7, lane, action, args)
+
+        events = [
+            command(2, 9, 0, 43, 4), command(2, 9, 1, 43, 4),
+            command(2, 2, 0, 52, 2), command(3, 7, 0, 52, 6),
+            command(5, 7, 0, 52, 0), command(6, 6, 1, 52, 3),
+        ]
+        left, right = [t[-1] for t in fx.dimension_tracks(events)]
+        self.assertEqual([fx.instance_scale(left, t)[0] for t in range(2, 9)], [2, 2, 3, 4, 2, 0, 0])
+        self.assertEqual(fx.instance_scale(right, 5), (1, 1))
+        self.assertEqual(fx.instance_scale(right, 6), (3, -3))
+        with self.assertRaises(ValueError):
+            fx.dimension_tracks(events + [command(7, 9, 0, 52, math.nan)])
+
+    def test_dimension_runs(self):
+        stats = fx.collections.Counter()
+        keys = [(4, 4, (2, -1)), (6, 6, (0, 1))]
+        data = fx.encode_dimensions((25, 50), keys, 4, 9, stats)
+        self.assertEqual(struct.unpack("<HHhhHhh", data), (2, 2, 512, -512, 3, 0, 512))
+        self.assertEqual(fx.encode_dimensions(None, [], 0, 4, stats), bytes(2))
+        self.assertEqual(fx.encode_dimensions((1, 1), None, 0, 4, stats), bytes(2))
+        self.assertEqual(fx.encode_dimensions((4000, 1), [], 0, 4, stats), bytes(2))
+        curve = [0, 1] + [0.5] * 10
+        data = fx.encode_dimensions(None, [], 1, 3, stats, curve)
+        self.assertEqual(struct.unpack("<H12fHhh", data), (0x8001, *curve, 2, 1024, 1024))
+        with self.assertRaises(ValueError):
+            fx.encode_dimensions((math.inf, 0), [], 0, 4, stats)
+
     def test_motion_vectors(self):
         self.assertEqual((fx.MOTION.size, fx.LAUNCH.size), (16, 32))
         # Rotate the scaled vector before suppressing travel along the

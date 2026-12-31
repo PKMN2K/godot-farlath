@@ -262,6 +262,55 @@ this correction into the pose data for both package formats. Other
 exports keep ordinary glTF scale inheritance. The camera still fits
 the actual posed model.
 
+### Particle dimensions and camera distance
+
+Install `mte-attack-sizes.json` with the particle, curve, motion and tint
+tables, both ARM programs and the matching editor scripts. Rebuild both
+Standard and Large. Projects that already contain the version 3 animations
+keep their move data. Remove only the sizes file and rebuild to compare
+with ORF4. A mismatch between the table and the editor, a missing motion
+table or a runtime without `MTE-OR-SIZES/1` stops the build.
+
+Regenerate the tables from a private pack with this command.
+
+```sh
+python3 misc/ctr/standalone/tools/attack_particles.py "$PACK" \
+    --out "$MTE_CTR_HOME/mte-attack-particles.json" \
+    --curves-out "$MTE_CTR_HOME/mte-attack-curves.json" \
+    --motion-out "$MTE_CTR_HOME/mte-attack-motion.json" \
+    --sizes-out "$MTE_CTR_HOME/mte-attack-sizes.json"
+```
+
+Static node dimensions come from property 1 or the base vector in the
+randomized size command. Slot 1 absolute life curves supply dimensions
+directly on 107 cues. The converter tracks command 52 scale setters and
+linear ramps per group and lane. It converts 100 source units to one
+world unit, matching particle displacement. The instance scale follows
+the cue clock. Each particle retains its own age and random multiplier.
+This avoids a second application of the old cluster size envelope.
+
+The private table stores one run count per cue, followed by spans of
+length, width and height. Bit 15 of the count supplies a 48-byte absolute
+size curve before the spans. Zero leaves the cue unchanged. ORF5 reuses
+the ORF4 layout. Bit 2 of the run flags selects signed Q10 full dimensions
+in the existing key pair. The other bits keep their attachment and field
+meanings. The compiler checks that spans cover the entire cue before
+replacing any keys. The largest page still uses 373,256 bytes.
+
+The renderer clips sized quads to the viewport at their projected size.
+For alpha, additive and reverse-subtractive sprites it fades the final
+near-plane interval. Replacement and multiply modes retain their blend
+rules. The conversion and fade are standalone rendering choices. There
+are 8,484 sized cues and 178,362 affected launches on 643 pages. The
+38 cues with a different slot 1 update command retain their previous
+sizing. Mesh and beam drawing stay on their existing paths.
+
+Run the private pack test above with and without the sizes file.
+In Azahar, press Select after the diagnostic totals and check the spray
+layers in Waterfall, the changing flame sizes in Overheat, and the
+spread of Eruption on both double and triple fields. Open the release
+build separately to test normal trainer selection and move playback.
+
 ### Animated attack attachments
 
 Install matching editor scripts and both ARM runtimes, then rebuild

@@ -1809,6 +1809,7 @@ static void exercise_attack_sockets() {
 // An emitted particle must be visible only during its own half-open interval.
 static int particle_pages, particle_births, curve_pages, curve_cues, color_cues, size_cues, alpha_cues;
 static int motion_pages, drag_births, force_births;
+static int dimension_pages, sized_cues, sized_births;
 static void exercise_particle_clock(const MovePresentation *fx) {
 	if (!fx || !fx->particles()) {
 		return;
@@ -1816,6 +1817,7 @@ static void exercise_particle_clock(const MovePresentation *fx) {
 	++particle_pages;
 	int prior_curves = curve_cues;
 	motion_pages += fx->moving();
+	dimension_pages += fx->dimensions();
 	for (unsigned i = 0; i < fx->count; ++i) {
 		const ParticleRun &run = fx->runs()[i];
 		if (!run.enabled) {
@@ -1829,6 +1831,10 @@ static void exercise_particle_clock(const MovePresentation *fx) {
 			size_cues += (curves.mask & ParticleCurves::SIZE) != 0;
 			color_cues += (curves.mask & ParticleCurves::COLOR) != 0;
 			REQUIRE(curves.valid() && (curves.tint(0x47ffffff, .5f) >> 24) == 0x47);
+		}
+		if (run.sized()) {
+			++sized_cues;
+			sized_births += run.count;
 		}
 		particle_births += run.count;
 		if (!run.count) {
@@ -1863,6 +1869,7 @@ static void exercise_ruby_attacks() {
 	int count = 0;
 	particle_pages = particle_births = 0;
 	motion_pages = drag_births = force_births = 0;
+	dimension_pages = sized_cues = sized_births = 0;
 	curve_pages = curve_cues = color_cues = size_cues = alpha_cues = 0;
 	for (int serial = 1; serial <= 621; serial++) {
 		int id = serial_index(serial);
@@ -1901,9 +1908,12 @@ static void exercise_ruby_attacks() {
 	if (motion_pages) {
 		REQUIRE(motion_pages == 643 && drag_births == 39622 && force_births == 26179);
 	}
+	if (dimension_pages) {
+		REQUIRE(dimension_pages == 643 && sized_cues == 8484 && sized_births == 178362);
+	}
 	if (curve_pages) {
-		REQUIRE(curve_pages == 640 && curve_cues == 7857);
-		REQUIRE(alpha_cues == 6541 && size_cues == 6603 && color_cues == 2926);
+		REQUIRE(curve_pages == 640 && curve_cues == (dimension_pages ? 7868 : 7857));
+		REQUIRE(alpha_cues == 6541 && size_cues == (dimension_pages ? 6710 : 6603) && color_cues == 2926);
 	}
 	exercise_entrance_camera();
 	exercise_attack_sockets();
@@ -2081,6 +2091,8 @@ static void verify_multi(void) {
 	char line[150];
 	if (problem) {
 		snprintf(line, sizeof line, "Lines %d, %d. Move %d / %d.", problem, additional, bad, now);
+	} else if (dimension_pages) {
+		snprintf(line, sizeof line, "%d checks passed. %d moves, %d pages. %d sized cues.", tests_run, num_moves, ruby_pages, sized_cues);
 	} else if (motion_pages) {
 		snprintf(line, sizeof line, "%d checks passed. %d moves, %d pages. %d motion paths.", tests_run, num_moves, ruby_pages, particle_births);
 	} else if (curve_pages) {
@@ -2119,11 +2131,14 @@ static void preview_motion() {
 		if (clock_ms - command_start < 350) {
 			return;
 		}
-		teach(&unit_at(FOES)->p, 3, serial_index(test.serial));
+		// Do not leave a gap before the preview move on a short learnset.
+		Partner &attacker = unit_at(FOES)->p;
+		int slot = min2(3, slots(&attacker));
+		teach(&attacker, slot, serial_index(test.serial));
 		fight.post = false;
 		fight.total = fight.current = 0;
 		unit_at(FOES)->done = false;
-		queue_action(Choice{ .actor = FOES, .kind = STRIKE, .slot = 3, .target = 0 });
+		queue_action(Choice{ .actor = FOES, .kind = STRIKE, .slot = slot, .target = 0 });
 		arena_next();
 		state = PLAYING;
 	} else if (state == PLAYING && phase != AFTER_MOVE) {

@@ -192,6 +192,7 @@ class Node:
         self.life = min(self.life, 255)
         if not 0 < self.life < 256:
             raise ValueError("Unsupported node life")
+        self.dimensions = self.dimension_curve = None
         self.size_var = self.roll = self.spin = 0
         self.drag = 1
         self.force = ZERO
@@ -201,12 +202,15 @@ class Node:
         self.sizes = [1.0] * 16
         self.alpha = [1.0] * 8
         for slot, pos in properties(data, n):
+            if slot == 1:
+                self.dimensions = vector(data, pos)[:2]
             if slot == 4:
                 self.alpha = [scalar(data, pos)] * 8
         for tag, slot, q in commands(data, n):
             if slot == 12:
                 self.velocities.append((tag, q + 12))
             elif tag == 0x200000 and slot == 1:
+                self.dimensions = vector(data, q + 12)[:2]
                 self.size_var = scalar(data, q + 24)
             elif tag == 0x100000 and slot == 2:
                 self.roll = scalar(data, q + 20)
@@ -217,6 +221,11 @@ class Node:
                 self.drag = min(1, max(0, scalar(data, q + 16)))
             elif slot == 12 and tag == 0x20000000:
                 self.force = add(self.force, vector(data, q + 20), scalar(data, q + 16))
+            elif slot == 1 and tag == 0x100000:
+                # Slot 1 can animate the absolute dimensions instead of
+                # supplying a constant base for slot 8's multipliers.
+                curve = read_curve(data, q, 8)
+                self.dimension_curve = curve[:2] + [v * 0.01 for v in curve[2:]]
             elif slot == 4 and tag == 0x200000:
                 self.tracks[4] = read_curve(data, q, 4)
                 self.alpha = sampled(self.tracks[4], 0)
@@ -368,6 +377,73 @@ def timeline_transforms(commands):
     return result
 
 
+def dimension_tracks(commands):
+    # Command 52 addresses an instance by both indices. Different
+    # instances of the same bank can be interleaved in one sequence.
+    active, tracks = {}, []
+    for start, end, group, lane, cmd, args in commands:
+        if cmd == 43:
+            track = (args[0], start, end, [])
+            tracks.append(track)
+            active[group, lane] = track
+        elif cmd == 52:
+            track = active.get((group, lane))
+            if not track or not track[1] <= start <= track[2]:
+                continue
+            scale = struct.unpack("<3f", struct.pack("<3I", *args[:3]))[:2]
+            if end < start or not all(math.isfinite(v) for v in scale):
+                raise ValueError("Invalid emitter scale")
+            track[3].append((start, end, scale))
+    return tracks
+
+
+def instance_scale(keys, tick):
+    # A zero-duration setter takes effect at its own tick. A subsequent
+    # ramp begins at the value reached by the preceding one.
+    value = (1.0, 1.0)
+    for i, (a, b, goal) in enumerate(keys):
+        if tick < a:
+            break
+        t = min(tick, keys[i + 1][0]) if i + 1 < len(keys) else tick
+        if t >= b:
+            value = goal
+        else:
+            value = tuple(x + (y - x) * (t - a) / (b - a) for x, y in zip(value, goal))
+    return value
+
+
+def encode_dimensions(dimensions, keys, begin, stop, counters, curve=None):
+    # The position converter uses 100 source units per world unit.
+    # Supply full dimensions, leaving the life curve and random launch
+    # multiplier to the renderer. Signed Q10 retains mirror transitions.
+    if curve is not None:
+        dimensions = (100, 100)
+    if dimensions is None or keys is None:
+        counters["fallback_sizes"] += 1
+        return b"\0\0"
+    if not all(math.isfinite(x) and x > 0 for x in dimensions) or begin >= stop:
+        raise ValueError("Invalid base dimensions")
+    keys = sorted(keys, key=lambda k: k[0])
+    samples = []
+    for tick in range(begin, stop):
+        scale = instance_scale(keys, tick)
+        pair = tuple(round(x * y * 10.24) for x, y in zip(dimensions, scale))
+        if not all(-32768 <= x <= 32767 for x in pair):
+            counters["oversize"] += 1
+            return b"\0\0"
+        samples.append(pair)
+    runs = [(len(list(items)), *pair) for pair, items in itertools.groupby(samples)]
+    counters["sized"] += 1
+    counters["animated_sizes"] += int(len(runs) > 1)
+    counters["sized_keys"] += len(samples)
+    counters["non_square"] += int(any(abs(x) != abs(y) for x, y in samples))
+    header = struct.pack("<H", len(runs))
+    if curve is not None:
+        counters["absolute_sizes"] += 1
+        header = struct.pack("<H12f", len(runs) | 0x8000, *curve)
+    return header + b"".join(struct.pack("<Hhh", *r) for r in runs)
+
+
 def motion_vector(value, scale, angles, role):
     result = rotate(mul(value, scale), angles)
     if role == 3:  # The page carries the forward motion between sockets.
@@ -378,7 +454,7 @@ def motion_vector(value, scale, angles, role):
     return result
 
 
-def bake_page(page, banks, commands, counters, curves=None, motion=None):
+def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensions=None):
     count = word(page, 8)
     cues = [struct.unpack_from("<8HI", page, 131104 + 20 * i) for i in range(count)]
     runs, births = bytearray(), bytearray()
@@ -387,6 +463,8 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None):
     if motion is not None:
         motion.extend(bytes(count * MOTION.size))
     sequence = timeline_transforms(commands)
+    instances = dimension_tracks(commands) if dimensions is not None else []
+    sizes = [b"\0\0"] * count
     for rid, records in itertools.groupby(enumerate(cues), lambda pair: pair[1][8]):
         group = list(records)
         if group[0][1][5]:
@@ -409,6 +487,9 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None):
             if dist > 3 or origin > start:
                 origin = start
             scale = tuple(min(12, max(0.01, abs(x))) for x in scale)
+            if dimensions is not None:
+                matches = [(abs(start - a) + abs(end - b), j) for j, (k, a, b, _) in enumerate(instances) if k == rid]
+                keys = instances.pop(min(matches)[1])[3] if matches else None
             events = bank.simulate(end - origin, (rid << 16) + cluster[0][0])
             for (index, cue), (key, node) in zip(cluster, bank.nodes.items()):
                 begin, stop, _, role, _, geometry, _, socket, _ = cue
@@ -418,6 +499,14 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None):
                     runs.extend(bytes(RUN.size))
                     counters["beams"] += 1
                     continue
+                if dimensions is not None:
+                    if node.dimension_curve is not None and 8 in node.tracks:
+                        raise ValueError("Conflicting particle size curves")
+                    sizes[index] = encode_dimensions(node.dimensions, keys, begin, stop, counters, node.dimension_curve)
+                    if sizes[index] != b"\0\0":
+                        counters["sized_births"] += sum(
+                            dt + origin + life > begin and dt + origin < stop for dt, life, *_ in events[key]
+                        )
                 if curves is not None and node.tracks:
                     curves[index * CURVES.size : (index + 1) * CURVES.size] = encode_curves(node.tracks)
                     counters["animated"] += 1
@@ -455,6 +544,8 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None):
                         counters["force_births"] += int(force != ZERO)
                 number = len(births) // SPAWN.size - first
                 runs.extend(node.run(first, number, field))
+    if dimensions is not None:
+        dimensions.extend(b"".join(sizes))
     size = len(page) + len(runs) + len(births)
     if curves is not None:
         if not any(curves):
@@ -480,7 +571,7 @@ def serialize(table):
     return (json.dumps(table, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
 
 
-def build(root, curve_table=None, motion_table=None):
+def build(root, curve_table=None, motion_table=None, dimension_table=None):
     moves = json.loads((root / "MTE/moves.json").read_text("utf-8"))
     commands = json.loads((root / "Source/OmegaRuby/Attack-cues.json").read_text("utf-8"))
     folder = root / "Source/OmegaRuby/Banks/Emitters"
@@ -501,7 +592,10 @@ def build(root, curve_table=None, motion_table=None):
             banks = {v: Bank((folder / ("%04d.bcres" % v)).read_bytes()) for v in ids}
             curves = bytearray() if curve_table is not None else None
             motion = bytearray() if motion_table is not None else None
-            payload = bake_page(raw, banks, timeline, counters, curves, motion)
+            sizes = bytearray() if dimension_table is not None else None
+            payload = bake_page(raw, banks, timeline, counters, curves, motion, sizes)
+            if sizes is not None:
+                dimension_table[digest] = base64.b64encode(sizes).decode("ascii")
             if motion is not None:
                 motion_table[digest] = base64.b64encode(motion).decode("ascii")
             if curves:
@@ -517,15 +611,24 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, default=Path("mte-attack-particles.json"))
     parser.add_argument("--curves-out", type=Path, help="Also emit per-particle size, opacity and color tracks")
     parser.add_argument("--motion-out", type=Path, help="Also emit launch positions, velocities, drag and forces")
+    parser.add_argument("--sizes-out", type=Path, help="Also emit per-instance source dimensions for particle cues")
     args = parser.parse_args()
+    sizes: Dict[str, str] = {}
     tracks: Dict[str, str] = {}
     motions: Dict[str, str] = {}
-    paths = [p.resolve() for p in (args.out, args.curves_out, args.motion_out) if p]
+    paths = [p.resolve() for p in (args.out, args.curves_out, args.motion_out, args.sizes_out) if p]
     if len(set(paths)) != len(paths):
         parser.error("Choose different files for each output")
     if args.motion_out and not args.curves_out:
         parser.error("--motion-out also requires --curves-out")
-    content = build(args.pack, tracks if args.curves_out else None, motions if args.motion_out else None)
+    if args.sizes_out and not args.motion_out:
+        parser.error("--sizes-out also requires --motion-out")
+    content = build(args.pack, tracks if args.curves_out else None, motions if args.motion_out else None,
+                    sizes if args.sizes_out else None)
+    if args.sizes_out:
+        packed = serialize(sizes)
+        args.sizes_out.write_bytes(packed)
+        print(len(sizes), "dimension pages", hashlib.sha256(packed).hexdigest())
     if args.motion_out:
         motion = serialize(motions)
         args.motion_out.write_bytes(motion)

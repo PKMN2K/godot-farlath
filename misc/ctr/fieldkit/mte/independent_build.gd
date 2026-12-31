@@ -37,6 +37,7 @@ var attack_materials:=false
 var attack_particles:=false
 var attack_curves:=false
 var attack_motion:=false
+var attack_sizes:=false
 var attack_sockets:=false
 var move_environments:=false
 var item_keys:=[]
@@ -606,6 +607,7 @@ func _moves(moves: Dictionary) -> bool:
 	var particles: Dictionary={}
 	var curves: Dictionary={}
 	var motions: Dictionary={}
+	var sizes: Dictionary={}
 	if presentations:
 		var path:=HomeMenu.tools_dir().path_join(Profiles.ATTACK_TINTS)
 		if FileAccess.file_exists(path):
@@ -627,6 +629,11 @@ func _moves(moves: Dictionary) -> bool:
 			if curves.is_empty() or FileAccess.get_sha256(path)!=Profiles.MOTION_DIGEST:
 				return _fail("Reinstall the matching particle, curve and motion files from the protected move pack.")
 			motions=JSON.parse_string(FileAccess.get_file_as_string(path))
+		path=HomeMenu.tools_dir().path_join(Profiles.ATTACK_SIZES)
+		if FileAccess.file_exists(path):
+			if motions.is_empty() or FileAccess.get_sha256(path)!=Profiles.SIZE_DIGEST:
+				return _fail("Reinstall the matching attack motion and size files from the protected move pack.")
+			sizes=JSON.parse_string(FileAccess.get_file_as_string(path))
 	# Half units keep the chart exact, including dual-type immunities.
 	for attack in types:
 		_text(battle.types[attack].name)
@@ -656,12 +663,13 @@ func _moves(moves: Dictionary) -> bool:
 					continue
 				var bytes:=Marshalls.base64_to_raw(move[key]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
 				var serial:=int(move.get("serial",0))
-				if not Profiles.valid_presentation(bytes,serial,key=="alternate") or not Profiles.apply_surface_modes(move,key,bytes,tints,particles,curves,motions):
+				if not Profiles.valid_presentation(bytes,serial,key=="alternate") or not Profiles.apply_surface_modes(move,key,bytes,tints,particles,curves,motions,sizes):
 					return _fail("Invalid animation for "+move.name+".")
 				var format:=bytes.decode_u32(28)
-				attack_motion=attack_motion or format==Profiles.MOTION
-				attack_curves=attack_curves or format in [Profiles.CURVES,Profiles.MOTION]
-				var generated:=format in [Profiles.PARTICLES,Profiles.CURVES,Profiles.MOTION]
+				attack_sizes=attack_sizes or format==Profiles.DIMENSIONS
+				attack_motion=attack_motion or format in [Profiles.MOTION,Profiles.DIMENSIONS]
+				attack_curves=attack_curves or format in [Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS]
+				var generated:=format in [Profiles.PARTICLES,Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS]
 				attack_particles=attack_particles or generated
 				var ruby:=generated or bytes.decode_u32(28)==Profiles.RUBY
 				if key=="presentation":
@@ -685,12 +693,13 @@ func _moves(moves: Dictionary) -> bool:
 				_word(choices.size()|(0x100 if move.get("alternate_camera",false) else 0))
 				for sequence in choices:
 					var page:=Marshalls.base64_to_raw(variants[sequence]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
-					if not Profiles.valid_presentation(page,int(move.serial),false,int(sequence)) or not Profiles.apply_surface_modes(move,sequence,page,tints,particles,curves,motions):
+					if not Profiles.valid_presentation(page,int(move.serial),false,int(sequence)) or not Profiles.apply_surface_modes(move,sequence,page,tints,particles,curves,motions,sizes):
 						return _fail("Invalid animation variant for "+move.name+".")
 					var format:=page.decode_u32(28)
-					attack_motion=attack_motion or format==Profiles.MOTION
-					attack_curves=attack_curves or format in [Profiles.CURVES,Profiles.MOTION]
-					attack_particles=attack_particles or format in [Profiles.PARTICLES,Profiles.CURVES,Profiles.MOTION]
+					attack_sizes=attack_sizes or format==Profiles.DIMENSIONS
+					attack_motion=attack_motion or format in [Profiles.MOTION,Profiles.DIMENSIONS]
+					attack_curves=attack_curves or format in [Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS]
+					attack_particles=attack_particles or format in [Profiles.PARTICLES,Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS]
 					_word(int(sequence))
 					_word(page.size())
 					if not large.append(page): return _fail(large.error)
@@ -830,6 +839,7 @@ func _compile_world(stream: Large) -> bool:
 	attack_particles=false
 	attack_curves=false
 	attack_motion=false
+	attack_sizes=false
 	move_environments=false
 	summary_models = false
 	usage = {"resident":{},"maps":[],"pages":0,"actors":0,"title":0,"scenery":0,"partners":0,"motion":0,"pcm":0,"ima":0}
@@ -1158,6 +1168,8 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 		return _fail("Install the current standalone and notebook runtimes for move environments, then rebuild.")
 	if startup_audio and not runtime.contains("MTE-STARTUP-AUDIO/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching standalone runtime with opening music support and rebuild.")
+	if attack_sizes and not runtime.contains("MTE-OR-SIZES/1".to_ascii_buffer().hex_encode()):
+		return _fail("Install the matching standalone runtime and notebook program for particle dimensions.")
 	if attack_motion and not runtime.contains("MTE-OR-MOTION/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching standalone runtime and notebook program for particle motion.")
 	if attack_curves and not runtime.contains("MTE-OR-CURVES/1".to_ascii_buffer().hex_encode()):

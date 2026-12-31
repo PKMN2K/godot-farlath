@@ -201,8 +201,33 @@ struct ParticleRun {
 	uint8_t alpha[8], sx[8], sy[8];
 	int16_t spin;
 	enum { ATTACHED = 1,
-		FIELD = 2 };
+		FIELD = 2,
+		DIMENSIONS = 4 };
 	uint16_t enabled;
+
+	bool field() const { return enabled & FIELD; }
+	bool sized() const { return enabled & DIMENSIONS; }
+	bool valid_mode(bool dimensions) const {
+		unsigned mode = dimensions ? enabled & ~DIMENSIONS : enabled;
+		return mode == ATTACHED || mode == FIELD;
+	}
+
+	// ORF5 stores signed full extents in Q10. One launch multiplier
+	// (Q7) and one life curve (scaled by 32) turn them into half extents.
+	static float radius(AttackSample sample, uint16_t first, uint16_t second, unsigned scale, float curve) {
+		return sample.mix(int16_t(first), int16_t(second)) * scale * curve * (0.5f / (1024.f * 128.f * 32.f));
+	}
+
+	static float near_opacity(float depth, float plane) {
+		if (depth <= plane) {
+			return 0.f;
+		}
+		if (depth >= plane * 2.f) {
+			return 1.f;
+		}
+		float t = (depth - plane) / plane;
+		return t * t * (3.f - 2.f * t);
+	}
 
 	static float sample(const uint8_t *curve, float t) {
 		float x = t * 7.f;
@@ -414,7 +439,9 @@ struct MovePresentation {
 	static constexpr uint32_t PARTICLES = 0x3246524f;
 	static constexpr uint32_t CURVES = 0x3346524f;
 	static constexpr uint32_t MOTION = 0x3446524f;
-	bool moving() const { return reserved == MOTION; }
+	static constexpr uint32_t DIMENSIONS = 0x3546524f;
+	bool dimensions() const { return reserved == DIMENSIONS; }
+	bool moving() const { return reserved == MOTION || dimensions(); }
 	bool curved() const { return reserved == CURVES || moving(); }
 	bool particles() const { return reserved == PARTICLES || curved(); }
 	bool ruby() const { return reserved == RUBY || particles(); }
@@ -462,7 +489,7 @@ struct MovePresentation {
 				}
 				continue;
 			}
-			if ((run.enabled != ParticleRun::ATTACHED && run.enabled != ParticleRun::FIELD) || !cue.material() || run.first != next || run.count > total - next) {
+			if (!run.valid_mode(dimensions()) || !cue.material() || run.first != next || run.count > total - next) {
 				return false;
 			}
 			int previous = -256;

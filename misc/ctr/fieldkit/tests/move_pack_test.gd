@@ -132,9 +132,41 @@ func _check_omega() -> void:
 	assert(Profiles.apply_surface_modes(sample,"presentation",moving,palette,tracks,table,motions))
 	assert(moving.decode_u32(28)==Profiles.MOTION)
 	assert(moving.slice(tinted.size())==births.slice(0,32)+curves+motion)
+	var sizes:=PackedByteArray()
+	sizes.resize(8)
+	sizes.encode_u16(0,1)
+	sizes.encode_u16(2,2)
+	sizes.encode_s16(4,-512)
+	sizes.encode_s16(6,1024)
+	var sized:=moving.duplicate()
+	assert(Profiles.apply_sizes(sized,plain.size(),sizes))
+	assert(sized.size()==moving.size() and sized.decode_u32(28)==Profiles.DIMENSIONS)
+	assert(sized.decode_u16(plain.size()+30)==5)
+	for key in [plain.size()-32,plain.size()-12]:
+		assert(sized.decode_s16(key)==-512 and sized.decode_s16(key+2)==1024)
+	assert(sized.slice(plain.size()+32)==moving.slice(plain.size()+32))
+	for bad in [sizes.slice(0,7),sizes+sizes,sizes.slice(0,2),PackedByteArray([0,0]),PackedByteArray([1,0,0,0,0,0,0,0])]:
+		var prior:=moving.duplicate()
+		assert(not Profiles.apply_sizes(prior,plain.size(),bad) and prior==moving)
 	var constant:=tinted.duplicate()
 	assert(Profiles.append_particles(constant,births,PackedByteArray(),motion))
 	assert(constant.size()==moving.size() and constant.decode_u32(tinted.size()+32)==0)
+	var absolute:=PackedByteArray()
+	absolute.resize(50)
+	absolute.encode_u16(0,0x8001)
+	absolute.encode_float(6,1.0)
+	absolute.encode_float(10,0.375)
+	absolute.append_array(sizes.slice(2))
+	var life:=constant.duplicate()
+	assert(Profiles.apply_sizes(life,plain.size(),absolute))
+	assert(life.decode_u32(plain.size()+32)==2)
+	assert(life.decode_float(plain.size()+32+32+8)==0.375)
+	assert(not Profiles.apply_sizes(moving.duplicate(),plain.size(),absolute))
+	for i in [2,6,10,46]:
+		var invalid:=absolute.duplicate()
+		invalid.encode_float(i,NAN)
+		var unmodified:=constant.duplicate()
+		assert(not Profiles.apply_sizes(unmodified,plain.size(),invalid) and unmodified==constant)
 	for bad in [[0,1.1],[0,-0.1],[0,NAN],[8,INF],[24,-4097.0],[44,NAN]]:
 		var invalid:=motion.duplicate()
 		invalid.encode_float(bad[0],bad[1])
@@ -227,6 +259,14 @@ func _check_particle_pack(path: String) -> void:
 		assert(not curves.is_empty() and FileAccess.get_sha256(path_motion)==Profiles.MOTION_DIGEST)
 		motions=JSON.parse_string(FileAccess.get_file_as_string(path_motion))
 		assert(motions.size()==643)
+	var sizes: Dictionary={}
+	var path_sizes:=OS.get_environment("MTE_CTR_HOME").path_join(Profiles.ATTACK_SIZES)
+	if FileAccess.file_exists(path_sizes):
+		assert(FileAccess.get_sha256(path_sizes)==Profiles.SIZE_DIGEST)
+		sizes=JSON.parse_string(FileAccess.get_file_as_string(path_sizes))
+		assert(sizes.size()==643)
+	var sized_cues:=0
+	var sized_births:=0
 	var curved:=0
 	var animated:=0
 	var checked:=0
@@ -239,12 +279,16 @@ func _check_particle_pack(path: String) -> void:
 			var seq:=int(part) if part.is_valid_int() else 0
 			assert(Profiles.valid_presentation(bytes,int(row.serial),part=="alternate",seq))
 			var start:=bytes.size()
-			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions))
+			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes))
 			var keyed:=curves.has(text.sha256_text())
-			assert(bytes.decode_u32(28)==(Profiles.MOTION if not motions.is_empty() else (Profiles.CURVES if keyed else Profiles.PARTICLES)))
+			var format:=Profiles.MOTION if not motions.is_empty() else (Profiles.CURVES if keyed else Profiles.PARTICLES)
+			assert(bytes.decode_u32(28)==(Profiles.DIMENSIONS if not sizes.is_empty() else format))
 			if keyed: curved+=1
 			var count:=bytes.decode_u32(8)
 			for i in count:
+				if bytes.decode_u16(start+i*Profiles.RUN_BYTES+30)&4:
+					sized_cues+=1
+					sized_births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
 				births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
 				if keyed and bytes.decode_u32(start+count*Profiles.RUN_BYTES+i*Profiles.CURVE_BYTES):
 					animated+=1
@@ -253,7 +297,10 @@ func _check_particle_pack(path: String) -> void:
 	assert(checked==643 and births==178708)
 	if curves.is_empty(): assert(largest==361352)
 	else:
-		assert(curved==640 and animated==7857)
+		if not sizes.is_empty():
+			assert(sized_cues==8484 and sized_births==178362)
+			print("Verified dimensions for %d cues and %d launches." % [sized_cues,sized_births])
+		assert(curved==640 and animated==(7857 if sizes.is_empty() else 7868))
 		assert(largest==(366384 if motions.is_empty() else 373256))
 		if not motions.is_empty(): print("Verified motion on 643 pages. Largest page uses %d bytes." % largest)
 		print("Verified %d curve pages and %d animated cues." % [curved,animated])
