@@ -73,6 +73,23 @@ func triangle(file: String, actions := [], triangles := 1, bones := 2, sockets :
 	check(doc.append_from_scene(model,state)==OK and doc.write_to_filesystem(state,file)==OK,"Generate GLB")
 	model.free()
 
+func test_segment_scale() -> void:
+	# A cascade of nine stretches must extend a chain linearly. Preserve
+	# inherited orientation and scale above the stretching joints.
+	var stretch:=Vector3(1.6,1,1)
+	var world:=Transform3D(Basis(Vector3.UP,0.9).scaled(Vector3.ONE*2.0),Vector3(0,2,0))
+	var tip:=world*Transform3D(Basis.from_scale(stretch),Vector3.ZERO)
+	var next:=Transform3D(Basis.from_scale(stretch),Vector3.RIGHT)
+	for i in 9:
+		tip=Rig._segment(tip,stretch,next)
+		check(tip.origin.is_equal_approx(world*(Vector3.RIGHT*stretch.x*(i+1))),"Segment should advance one stretched length")
+		check(tip.basis.is_equal_approx(world.basis*next.basis),"Child scale must not compound")
+	var bend:=Transform3D(Basis(Vector3.FORWARD,0.7),Vector3.RIGHT)
+	var bent:=Rig._segment(tip,stretch,bend)
+	check(bent.basis.is_equal_approx(world.basis*bend.basis) and bent.origin.is_equal_approx(tip*bend.origin),"Anchor and rotate at the moved pivot")
+	check(Rig._segment(world,Vector3.ONE,bend).is_equal_approx(world*bend),"Unscaled parent")
+	check(Rig._segment(tip,Vector3.ZERO,bend).is_equal_approx(tip*bend),"Guard zero scales")
+
 func test_atlas() -> void:
 	var surfaces: Array = []
 	var keys: Array = []
@@ -198,6 +215,7 @@ func test_partners(dir: String) -> void:
 	check(not Context.read_table("adventure").standalone.assets[key].has("watercolor"),"Keep unmarked assignments intact")
 	var painted := Rig.new()
 	var art := painted.load_model(ref,"",true)
+	check(painted.segment_scales.is_empty(),"Ordinary GLB joints retain glTF scale inheritance")
 	if not check(not art.is_empty(),painted.error): return
 	check(art.ink.size()==3 and art.faces[15]==1.0,"Normals and painted brightness")
 	var packet := Build.new()
@@ -456,6 +474,7 @@ func test_model(dir: String, args: PackedStringArray) -> void:
 		check(FileAccess.get_file_as_bytes(Context.root.path_join(slot))==data,"Cartridge assignment survived restore")
 
 func run() -> void:
+	test_segment_scale()
 	var args := OS.get_cmdline_user_args()
 	var dir := ProjectSettings.globalize_path("user://trainer-"+Crypto.new().generate_random_bytes(8).hex_encode())
 	DirAccess.make_dir_recursive_absolute(dir)

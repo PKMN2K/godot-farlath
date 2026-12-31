@@ -20,6 +20,10 @@ var rest: Array[Transform3D] = []
 var skeleton_world := Transform3D.IDENTITY
 var inverse := {}
 var influences := PackedByteArray()
+# This legacy GLB stores the native segment scales as plain glTF tracks.
+# Bind the repair to the exact export. Other GLBs can use inherited scale.
+const LEGACY_VINE_RIG := "21a74b4d0b95b4ae3ada581221f1b4bb7127c0637f32215b78b90c479cd75fd2"
+var segment_scales := {}
 var battle := false
 var actions := {}
 var player_defaults := {}
@@ -37,7 +41,20 @@ func load_model(ref: Dictionary, folder := "", embedded := false) -> Dictionary:
 	var art := Art.new()
 	var model := art._glb(path,self,folder,Art.Project.character_watercolor(ref))
 	if model.is_empty(): error = art.error
+	segment_scales.clear()
+	if battle and not model.is_empty() and names.has("LFeelerC01") and FileAccess.get_sha256(Context.root.path_join(path))==LEGACY_VINE_RIG:
+		for side in ["L","R"]:
+			for number in range(1,10):
+				var index:=names.find("%sFeelerC%02d" % [side,number])
+				if index>=0: segment_scales[index]=Vector3.ONE
 	return model
+
+# A stretched segment moves the next pivot, but its scale must not be
+# multiplied into that joint's axes. Retain the full ancestor transform.
+static func _segment(parent: Transform3D, scale: Vector3, child: Transform3D) -> Transform3D:
+	if scale.x<=0 or scale.y<=0 or scale.z<=0: return parent*child
+	var axes:=parent.basis*Basis.from_scale(scale.inverse())
+	return Transform3D(axes*child.basis,parent*child.origin)
 
 func _bind(part: Dictionary, rig: Skeleton3D) -> bool:
 	var obj: MeshInstance3D = part.instance
@@ -316,7 +333,13 @@ func write(buffer: StreamPeerBuffer, model: Dictionary, id: int, files: Array, s
 			var t := anim.length*frame/(samples-1) if anim else 0.0
 			for j in names.size():
 				var base := skeleton_world if parents[j]<0 else global[parents[j]]
-				global[j] = base*(_sample(anim,tracks,j,t) if anim else clip[frame*names.size()+j])
+				var local: Transform3D = _sample(anim,tracks,j,t) if anim else clip[frame*names.size()+j]
+				if segment_scales.is_empty():
+					global[j] = base*local
+				else:
+					if segment_scales.has(j): segment_scales[j]=local.basis.get_scale()
+					var parent:=parents[j]
+					global[j] = _segment(base,segment_scales[parent],local) if segment_scales.has(parent) else base*local
 			var shift := Vector3.ZERO
 			if bike:
 				var hands := (global[left].origin+global[right].origin)*0.5

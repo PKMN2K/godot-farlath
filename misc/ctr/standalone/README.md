@@ -177,8 +177,8 @@ renderer still uses up to seven trail samples per travelling sprite.
 Install `mte-attack-curves.json` alongside the particle table and use
 the matching editor and two ARM programs. Rebuild each standalone game.
 The compiler requires the particle table and the `MTE-OR-CURVES/1`
-runtime marker for curved pages. Removing only the curve table restores
-the previous particle renderer on the next build.
+runtime marker for curved pages. Remove both the curve and motion tables
+to restore the previous particle renderer on the next build.
 
 On a matching page with animation curves, ORF3 inserts a 148-byte
 record per cue after the run table and before the unchanged births.
@@ -215,6 +215,52 @@ images outside source control.
 Follow Me and Hold Hands keep their regular camera by default. Set
 `alternate_camera` to true on either move in `data/moves.json` to use its
 other camera track. The original trigger for those two cameras is unverified.
+
+### Particle motion
+
+For both Standard and Large, install `mte-attack-motion.json` beside the
+particle, tint and curve tables. Update both ARM programs and the editor,
+then rebuild. The compiler checks the table digest, the original birth
+schedule and the `MTE-OR-MOTION/1` marker. Remove just the motion file
+and rebuild to compare against the previous curved pages.
+
+ORF4 stores a 16-byte drag and acceleration record per cue after the
+curves. Each 32-byte launch replaces the three sampled positions with an
+origin and velocity. Birth time, lifetime, scale and roll stay the same.
+The particle moves by its current velocity on each 30 Hz source tick.
+Then the emitter applies drag to velocity and adds acceleration.
+The draw pass interpolates between ticks and shares coefficients within
+one cue. Seeking or rendering a second target needs no persistent state.
+This covers constant drag and acceleration. The existing attachment and
+scale estimates, clipping, lifetime limit and cue boundaries still apply.
+
+The version 3 pack uses motion on 643 of 660 pages. The three pages
+without keyed curves have empty curve records. The other 17 pages
+keep ORF1. The change adds 1,574,984 bytes across the attack pages.
+The largest uses 373,256 of 393,216 bytes. To regenerate all three
+private particle tables from the repository root, run
+
+```sh
+python3 misc/ctr/standalone/tools/attack_particles.py "$PACK" \
+    --out "$MTE_CTR_HOME/mte-attack-particles.json" \
+    --curves-out "$MTE_CTR_HOME/mte-attack-curves.json" \
+    --motion-out "$MTE_CTR_HOME/mte-attack-motion.json"
+godot --headless --path misc/ctr/fieldkit --script res://tests/move_pack_test.gd -- --particles "$PACK/MTE/moves.json"
+```
+
+In a private `regular-checks` build with the pack installed, press Select
+at the results screen to play the nine seeded trials. Compare Razor Leaf,
+Waterfall, Flame Charge and Overheat in singles, Eruption, Origin Pulse
+and Land's Wrath in doubles, then Draco Meteor and Eruption in triples.
+The normal games do not include these test controls.
+
+The compiler also recognizes the legacy animated Bulbasaur GLB by its
+file digest. For its two vine chains the original export stored each
+segment's stretch as a local scale. The stretch moves the next pivot,
+but does not scale the axes of the next segment. The compiler bakes
+this correction into the pose data for both package formats. Other
+exports keep ordinary glTF scale inheritance. The camera still fits
+the actual posed model.
 
 ### Animated attack attachments
 

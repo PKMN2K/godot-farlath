@@ -1808,12 +1808,14 @@ static void exercise_attack_sockets() {
 // Check every upgraded page while it is still in the shared stream buffer.
 // An emitted particle must be visible only during its own half-open interval.
 static int particle_pages, particle_births, curve_pages, curve_cues, color_cues, size_cues, alpha_cues;
+static int motion_pages, drag_births, force_births;
 static void exercise_particle_clock(const MovePresentation *fx) {
 	if (!fx || !fx->particles()) {
 		return;
 	}
 	++particle_pages;
-	curve_pages += fx->curved();
+	int prior_curves = curve_cues;
+	motion_pages += fx->moving();
 	for (unsigned i = 0; i < fx->count; ++i) {
 		const ParticleRun &run = fx->runs()[i];
 		if (!run.enabled) {
@@ -1832,10 +1834,22 @@ static void exercise_particle_clock(const MovePresentation *fx) {
 		if (!run.count) {
 			continue;
 		}
+		if (fx->moving()) {
+			const ParticleMotion &m = fx->motions()[i];
+			drag_births += m.drag < 1 ? run.count : 0;
+			force_births += (m.force[0] || m.force[1] || m.force[2]) ? run.count : 0;
+			const ParticleLaunch &b = fx->launches()[run.first + run.count - 1];
+			REQUIRE(!b.live(b.born - .5f) && b.live(b.born) && b.live(b.born + b.life - .5f) && !b.live(b.born + b.life));
+			ParticleSteps steps;
+			ParticleWeights w = steps.at(.5f, m.drag);
+			REQUIRE(w.speed == .5f && w.force == 0 && b.position(0, w, m) == b.origin[0] + b.velocity[0] * .5f);
+			continue;
+		}
 		const ParticleBirth &b = fx->births()[run.first + run.count - 1];
 		REQUIRE(!b.live(b.born - .5f) && b.live(b.born) && b.live(b.born + b.life - .5f) && !b.live(b.born + b.life));
 		REQUIRE(b.position(0, .5f) * 512 == b.path[1][0] && b.position(2, 1.f) * 512 == b.path[2][2]);
 	}
+	curve_pages += curve_cues != prior_curves;
 }
 
 // Run these trials only with the full private Omega Ruby pack. Projects
@@ -1848,6 +1862,7 @@ static void exercise_ruby_attacks() {
 	const int previous_items = num_items;
 	int count = 0;
 	particle_pages = particle_births = 0;
+	motion_pages = drag_births = force_births = 0;
 	curve_pages = curve_cues = color_cues = size_cues = alpha_cues = 0;
 	for (int serial = 1; serial <= 621; serial++) {
 		int id = serial_index(serial);
@@ -1882,6 +1897,9 @@ static void exercise_ruby_attacks() {
 	ruby_pages = count;
 	if (particle_pages) {
 		REQUIRE(particle_pages == 643 && particle_births == 178708);
+	}
+	if (motion_pages) {
+		REQUIRE(motion_pages == 643 && drag_births == 39622 && force_births == 26179);
 	}
 	if (curve_pages) {
 		REQUIRE(curve_pages == 640 && curve_cues == 7857);
@@ -2063,6 +2081,8 @@ static void verify_multi(void) {
 	char line[150];
 	if (problem) {
 		snprintf(line, sizeof line, "Lines %d, %d. Move %d / %d.", problem, additional, bad, now);
+	} else if (motion_pages) {
+		snprintf(line, sizeof line, "%d checks passed. %d moves, %d pages. %d motion paths.", tests_run, num_moves, ruby_pages, particle_births);
 	} else if (curve_pages) {
 		snprintf(line, sizeof line, "%d checks passed. %d moves, %d pages. %d cues with curves.", tests_run, num_moves, ruby_pages, curve_cues);
 	} else if (particle_pages) {
@@ -2074,10 +2094,62 @@ static void verify_multi(void) {
 	}
 	say(problem ? "Move check failed" : "Move checks passed", line, FIELD);
 }
+// Select at the results screen runs the same seeded trials with or
+// without the motion table. Use the ordinary arena queue and draw path.
+static void preview_motion() {
+	static const struct Trial {
+		int serial, lanes;
+	} trials[] = { { 75, 1 }, { 127, 1 }, { 488, 1 }, { 315, 1 }, { 284, 2 }, { 618, 2 }, { 616, 2 }, { 434, 3 }, { 284, 3 } };
+	static unsigned index;
+	static enum { BEGIN, INTRO, PLAYING, BETWEEN, FINISHED } state;
+	static uint32_t since;
+	if (state == FINISHED) {
+		return;
+	}
+	const auto &test = trials[index];
+	if (state == BEGIN) {
+		rng = 304831 + test.serial;
+		if (test.lanes == 3) {
+			triple_fixture(1);
+		} else {
+			fixture(test.lanes - 1, 1, 0);
+		}
+		state = INTRO;
+	} else if (state == INTRO && phase == READY) {
+		if (clock_ms - command_start < 350) {
+			return;
+		}
+		teach(&unit_at(FOES)->p, 3, serial_index(test.serial));
+		fight.post = false;
+		fight.total = fight.current = 0;
+		unit_at(FOES)->done = false;
+		queue_action(Choice{ .actor = FOES, .kind = STRIKE, .slot = 3, .target = 0 });
+		arena_next();
+		state = PLAYING;
+	} else if (state == PLAYING && phase != AFTER_MOVE) {
+		state = BETWEEN;
+		since = clock_ms;
+	} else if (state == BETWEEN && clock_ms - since >= 650) {
+		if (++index == sizeof(trials) / sizeof(*trials)) {
+			state = FINISHED;
+			say("Motion checks", "Playback complete.", FIELD);
+		} else {
+			state = BEGIN;
+		}
+	}
+}
+
 extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	// A opens a double, Y a triple and R a single for screen and controller checks.
-	static bool interactive;
+	static bool interactive, preview;
 	int r = application_play(upper, lower, interactive ? held : 0, tx, ty);
+	if (frame > 30 && !problem && ruby_pages && !interactive && (held & KEY_SELECT)) {
+		preview = true;
+	}
+	if (preview) {
+		preview_motion();
+		return r;
+	}
 	if (frame > 30 && !problem && !interactive && (held & (KEY_Y | KEY_R | KEY_A))) {
 		// Set the opponent before battle_intro chooses its name and artwork.
 		// The active battler and any reserves must inherit that species' data.

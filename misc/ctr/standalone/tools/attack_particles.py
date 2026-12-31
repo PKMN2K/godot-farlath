@@ -23,6 +23,11 @@ ZERO = (0.0, 0.0, 0.0)
 ONE = (1.0, 1.0, 1.0)
 RUN = struct.Struct("<HH24BhH")
 SPAWN = struct.Struct("<hBB10h")
+# ORF4 stores one motion record per cue, then a launch per live birth.
+# Velocities, forces and origins are all in attack-local units.
+MOTION = struct.Struct("<4f")
+LAUNCH = struct.Struct("<hBBhH6f")
+MOTION_LIMIT = 4096.0
 # One record per cue. The channel groups have 1, 2 and 3 components,
 # each with its own pair of transition times and five terms per component.
 CURVES = struct.Struct("<I36f")
@@ -321,7 +326,7 @@ class Bank:
                 if odd:
                     middle = mul(add(middle, point(half + 1)), (0.5,) * 3)
                 path = (origin, middle, point(node.life))
-                events[key].append((tick, node.life, size, path, roll))
+                events[key].append((tick, node.life, size, path, roll, speed))
                 for q in node.children:
                     for age in child_times(data, q, node.life):
                         emit(
@@ -363,12 +368,24 @@ def timeline_transforms(commands):
     return result
 
 
-def bake_page(page, banks, commands, counters, curves=None):
+def motion_vector(value, scale, angles, role):
+    result = rotate(mul(value, scale), angles)
+    if role == 3:  # The page carries the forward motion between sockets.
+        result = result[:2] + (0.0,)
+    result = tuple(x * 0.01 for x in result)
+    if not all(-MOTION_LIMIT <= x <= MOTION_LIMIT for x in result):
+        raise ValueError("Invalid particle motion vector")
+    return result
+
+
+def bake_page(page, banks, commands, counters, curves=None, motion=None):
     count = word(page, 8)
     cues = [struct.unpack_from("<8HI", page, 131104 + 20 * i) for i in range(count)]
     runs, births = bytearray(), bytearray()
     if curves is not None:
         curves.extend(bytes(count * CURVES.size))
+    if motion is not None:
+        motion.extend(bytes(count * MOTION.size))
     sequence = timeline_transforms(commands)
     for rid, records in itertools.groupby(enumerate(cues), lambda pair: pair[1][8]):
         group = list(records)
@@ -413,7 +430,12 @@ def bake_page(page, banks, commands, counters, curves=None):
                 angles = rotation
                 if not field and role == 1 and abs(rotation[1]) > math.pi / 2:
                     angles = (rotation[0], rotation[1] - math.copysign(math.pi, rotation[1]), rotation[2])
-                for t, life, size, path, roll in sorted(events[key], key=lambda ev: ev[0]):
+                if motion is not None:
+                    if not 0 <= node.drag <= 1:
+                        raise ValueError("Invalid particle drag")
+                    force = motion_vector(node.force, scale, angles, role)
+                    MOTION.pack_into(motion, index * MOTION.size, node.drag, *force)
+                for t, life, size, path, roll, speed in sorted(events[key], key=lambda ev: ev[0]):
                     born = t + origin - begin
                     if born + life <= 0 or born >= stop - begin:
                         continue
@@ -425,6 +447,12 @@ def bake_page(page, banks, commands, counters, curves=None):
                         for axis, x in enumerate(rotate(mul(point, scale), angles))
                     ]
                     births.extend(SPAWN.pack(born, life, size, *coords, roll))
+                    if motion is not None:
+                        start_pos = motion_vector(path[0], scale, angles, role)
+                        velocity = motion_vector(speed, scale, angles, role)
+                        motion.extend(LAUNCH.pack(born, life, size, roll, 0, *start_pos, *velocity))
+                        counters["drag_births"] += int(node.drag < 1)
+                        counters["force_births"] += int(force != ZERO)
                 number = len(births) // SPAWN.size - first
                 runs.extend(node.run(first, number, field))
     size = len(page) + len(runs) + len(births)
@@ -433,6 +461,14 @@ def bake_page(page, banks, commands, counters, curves=None):
             curves.clear()
         size += len(curves)
         counters["curve_bytes"] += len(curves)
+    if motion is not None:
+        # ORF4 replaces the old samples. A blank curve directory retains
+        # the unkeyed channels on the three pages with no native curves.
+        upgraded = len(page) + len(runs) + count * CURVES.size + len(motion)
+        if upgraded > 393216:
+            raise ValueError("Motion page exceeds the standalone attack buffer")
+        counters["motion_delta"] += upgraded - size
+        counters["max_motion_page"] = max(counters["max_motion_page"], upgraded)
     if len(runs) != count * RUN.size or size > 393216:
         raise ValueError("Page exceeds the standalone attack buffer")
     counters["births"] += len(births) // SPAWN.size
@@ -444,7 +480,7 @@ def serialize(table):
     return (json.dumps(table, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
 
 
-def build(root, curve_table=None):
+def build(root, curve_table=None, motion_table=None):
     moves = json.loads((root / "MTE/moves.json").read_text("utf-8"))
     commands = json.loads((root / "Source/OmegaRuby/Attack-cues.json").read_text("utf-8"))
     folder = root / "Source/OmegaRuby/Banks/Emitters"
@@ -464,7 +500,10 @@ def build(root, curve_table=None):
             }
             banks = {v: Bank((folder / ("%04d.bcres" % v)).read_bytes()) for v in ids}
             curves = bytearray() if curve_table is not None else None
-            payload = bake_page(raw, banks, timeline, counters, curves)
+            motion = bytearray() if motion_table is not None else None
+            payload = bake_page(raw, banks, timeline, counters, curves, motion)
+            if motion is not None:
+                motion_table[digest] = base64.b64encode(motion).decode("ascii")
             if curves:
                 curve_table[digest] = base64.b64encode(curves).decode("ascii")
             table[digest] = base64.b64encode(payload).decode("ascii")
@@ -477,11 +516,20 @@ if __name__ == "__main__":
     parser.add_argument("pack", type=Path)
     parser.add_argument("--out", type=Path, default=Path("mte-attack-particles.json"))
     parser.add_argument("--curves-out", type=Path, help="Also emit per-particle size, opacity and color tracks")
+    parser.add_argument("--motion-out", type=Path, help="Also emit launch positions, velocities, drag and forces")
     args = parser.parse_args()
     tracks: Dict[str, str] = {}
-    if args.curves_out and args.out.resolve() == args.curves_out.resolve():
-        parser.error("Particle and curve outputs must be different files")
-    content = build(args.pack, tracks if args.curves_out else None)
+    motions: Dict[str, str] = {}
+    paths = [p.resolve() for p in (args.out, args.curves_out, args.motion_out) if p]
+    if len(set(paths)) != len(paths):
+        parser.error("Choose different files for each output")
+    if args.motion_out and not args.curves_out:
+        parser.error("--motion-out also requires --curves-out")
+    content = build(args.pack, tracks if args.curves_out else None, motions if args.motion_out else None)
+    if args.motion_out:
+        motion = serialize(motions)
+        args.motion_out.write_bytes(motion)
+        print(len(motions), "motion pages", hashlib.sha256(motion).hexdigest())
     if args.curves_out:
         curves = serialize(tracks)
         args.curves_out.write_bytes(curves)

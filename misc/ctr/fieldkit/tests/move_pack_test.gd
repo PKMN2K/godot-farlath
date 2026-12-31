@@ -120,6 +120,32 @@ func _check_omega() -> void:
 	assert(Profiles.apply_surface_modes(sample,"presentation",keyed,palette,tracks,table))
 	assert(keyed.decode_u32(28)==Profiles.CURVES)
 	assert(keyed.slice(tinted.size())==births.slice(0,32)+curves+births.slice(32))
+	var motion:=PackedByteArray()
+	motion.resize(Profiles.MOTION_BYTES+Profiles.LAUNCH_BYTES)
+	motion.encode_float(0,0.75)
+	motion.encode_float(8,-0.015)
+	motion.encode_u32(16,births.decode_u32(32))
+	motion.encode_float(36,0.05)
+	var moving:=plain.duplicate()
+	var motions:={}
+	motions[digest]=Marshalls.raw_to_base64(motion)
+	assert(Profiles.apply_surface_modes(sample,"presentation",moving,palette,tracks,table,motions))
+	assert(moving.decode_u32(28)==Profiles.MOTION)
+	assert(moving.slice(tinted.size())==births.slice(0,32)+curves+motion)
+	var constant:=tinted.duplicate()
+	assert(Profiles.append_particles(constant,births,PackedByteArray(),motion))
+	assert(constant.size()==moving.size() and constant.decode_u32(tinted.size()+32)==0)
+	for bad in [[0,1.1],[0,-0.1],[0,NAN],[8,INF],[24,-4097.0],[44,NAN]]:
+		var invalid:=motion.duplicate()
+		invalid.encode_float(bad[0],bad[1])
+		var prior:=tinted.duplicate()
+		assert(not Profiles.append_particles(prior,births,curves,invalid) and prior==tinted)
+	for offset in [16,18,19,20,22]:
+		var invalid:=motion.duplicate()
+		invalid[offset]+=1
+		assert(not Profiles.append_particles(tinted.duplicate(),births,curves,invalid))
+	assert(not Profiles.append_particles(tinted.duplicate(),births,curves,motion.slice(4)))
+	assert(not Profiles.append_particles(tinted.duplicate(),births,curves,motion+motion))
 	for bad in [[0,8],[4,0.5],[32,-1.0],[80,INF],[144,NAN],[12,1025.0]]:
 		var invalid:=curves.duplicate()
 		if bad[0]==0: invalid.encode_u32(0,bad[1])
@@ -195,6 +221,12 @@ func _check_particle_pack(path: String) -> void:
 		assert(FileAccess.get_sha256(path_curves)==Profiles.CURVE_DIGEST)
 		curves=JSON.parse_string(FileAccess.get_file_as_string(path_curves))
 		assert(curves.size()==640)
+	var motions: Dictionary={}
+	var path_motion:=OS.get_environment("MTE_CTR_HOME").path_join(Profiles.ATTACK_MOTION)
+	if FileAccess.file_exists(path_motion):
+		assert(not curves.is_empty() and FileAccess.get_sha256(path_motion)==Profiles.MOTION_DIGEST)
+		motions=JSON.parse_string(FileAccess.get_file_as_string(path_motion))
+		assert(motions.size()==643)
 	var curved:=0
 	var animated:=0
 	var checked:=0
@@ -207,9 +239,9 @@ func _check_particle_pack(path: String) -> void:
 			var seq:=int(part) if part.is_valid_int() else 0
 			assert(Profiles.valid_presentation(bytes,int(row.serial),part=="alternate",seq))
 			var start:=bytes.size()
-			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves))
+			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions))
 			var keyed:=curves.has(text.sha256_text())
-			assert(bytes.decode_u32(28)==(Profiles.CURVES if keyed else Profiles.PARTICLES))
+			assert(bytes.decode_u32(28)==(Profiles.MOTION if not motions.is_empty() else (Profiles.CURVES if keyed else Profiles.PARTICLES)))
 			if keyed: curved+=1
 			var count:=bytes.decode_u32(8)
 			for i in count:
@@ -221,7 +253,9 @@ func _check_particle_pack(path: String) -> void:
 	assert(checked==643 and births==178708)
 	if curves.is_empty(): assert(largest==361352)
 	else:
-		assert(curved==640 and animated==7857 and largest==366384)
+		assert(curved==640 and animated==7857)
+		assert(largest==(366384 if motions.is_empty() else 373256))
+		if not motions.is_empty(): print("Verified motion on 643 pages. Largest page uses %d bytes." % largest)
 		print("Verified %d curve pages and %d animated cues." % [curved,animated])
 	print("Verified %d particle pages and %d births." % [checked,births])
 

@@ -169,6 +169,11 @@ const ATTACK_CURVES := "mte-attack-curves.json"
 const CURVE_DIGEST := "e4d07766e3397835dd43458f51d23bc057b324a4062b7c6323111cc4023aeafb"
 const CURVES := 0x3346524f
 const CURVE_BYTES := 148
+const ATTACK_MOTION := "mte-attack-motion.json"
+const MOTION_DIGEST := "3582ed4f064d75ffd27b6fb959a85dc4dcaf265b2dcae54a7f04021699395e3e"
+const MOTION := 0x3446524f
+const MOTION_BYTES := 16
+const LAUNCH_BYTES := 32
 const RUN_BYTES := 32
 const BIRTH_BYTES := 24
 
@@ -186,13 +191,41 @@ static func valid_curves(curves: PackedByteArray, at: int, enabled: bool) -> boo
 		if not (-1024<=coefficient and coefficient<=1024): return false
 	return true
 
-static func append_particles(bytes: PackedByteArray, payload: PackedByteArray, curves: PackedByteArray=PackedByteArray()) -> bool:
-	if bytes.size()<131104 or bytes.decode_u32(28)!=RUBY or bytes.size()+payload.size()+curves.size()>393216: return false
+# ORF4 replaces the sampled positions, preserving the exact ORF2 schedule.
+# Check the complete packet before touching the caller's page.
+static func valid_motion(motion: PackedByteArray, payload: PackedByteArray, count: int) -> bool:
+	var pos:=count*RUN_BYTES
+	var offset:=count*MOTION_BYTES
+	if motion.size()!=offset+(payload.size()-pos)/BIRTH_BYTES*LAUNCH_BYTES: return false
+	for i in count:
+		var at:=i*MOTION_BYTES
+		var drag:=motion.decode_float(at)
+		if not (0<=drag and drag<=1): return false
+		for axis in [4,8,12]:
+			var force:=motion.decode_float(at+axis)
+			if not (-4096<=force and force<=4096): return false
+		if not payload.decode_u16(i*RUN_BYTES+30) and (motion.decode_u64(at) or motion.decode_u64(at+8)): return false
+	while pos<payload.size():
+		if motion.decode_u32(offset)!=payload.decode_u32(pos) or motion.decode_s16(offset+4)!=payload.decode_s16(pos+22) or motion.decode_u16(offset+6):
+			return false
+		for j in range(8,LAUNCH_BYTES,4):
+			var value:=motion.decode_float(offset+j)
+			if not (-4096<=value and value<=4096): return false
+		pos+=BIRTH_BYTES
+		offset+=LAUNCH_BYTES
+	return true
+
+static func append_particles(bytes: PackedByteArray, payload: PackedByteArray, curves: PackedByteArray=PackedByteArray(), motion: PackedByteArray=PackedByteArray()) -> bool:
+	if bytes.size()<131104 or bytes.decode_u32(28)!=RUBY: return false
 	var count:=bytes.decode_u32(8)
 	var header:=count*RUN_BYTES
 	if count<1 or count>512 or bytes.size()<131104+count*20 or payload.size()<header: return false
 	if (payload.size()-header)%BIRTH_BYTES: return false
 	if not curves.is_empty() and curves.size()!=count*CURVE_BYTES: return false
+	if motion.is_empty():
+		if bytes.size()+payload.size()+curves.size()>393216: return false
+	else:
+		if bytes.size()+header+count*CURVE_BYTES+motion.size()>393216 or not valid_motion(motion,payload,count): return false
 	var pos:=header
 	for i in count:
 		var cue:=131104+i*20
@@ -214,7 +247,16 @@ static func append_particles(bytes: PackedByteArray, payload: PackedByteArray, c
 			previous=birth
 			pos+=BIRTH_BYTES
 	if pos!=payload.size(): return false
-	if curves.is_empty():
+	if not motion.is_empty():
+		bytes.append_array(payload.slice(0,header))
+		if curves.is_empty():
+			var empty:=PackedByteArray()
+			empty.resize(count*CURVE_BYTES)
+			bytes.append_array(empty)
+		else: bytes.append_array(curves)
+		bytes.append_array(motion)
+		bytes.encode_u32(28,MOTION)
+	elif curves.is_empty():
 		bytes.append_array(payload)
 		bytes.encode_u32(28,PARTICLES)
 	else:
@@ -248,7 +290,7 @@ static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
 	return at==bytes.size()
 
 # The first 64 characters bind these modes to one exact compressed page.
-static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}) -> bool:
+static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}) -> bool:
 	var modes=row.get("surface_modes",{})
 	if not modes is Dictionary: return false
 	if not modes.has(part): return true
@@ -276,7 +318,11 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 		if curves.has(digest):
 			tracks=Marshalls.base64_to_raw(curves[digest])
 			if tracks.is_empty(): return false
-		return append_particles(bytes,Marshalls.base64_to_raw(particles[digest]),tracks)
+		var motion:=PackedByteArray()
+		if motions.has(digest):
+			motion=Marshalls.base64_to_raw(motions[digest])
+			if motion.is_empty(): return false
+		return append_particles(bytes,Marshalls.base64_to_raw(particles[digest]),tracks,motion)
 	return true
 
 # Exact transitions from the first release to the directional beam pages.

@@ -137,6 +137,65 @@ struct ParticleBirth {
 		return (a + t * (c - a + (1.f - t) * (4 * b - 2 * (a + c)))) / 512.f;
 	}
 };
+// ORF4 keeps the emitter's drag and force separate from each launch.
+// All three vectors have already been rotated and scaled into cue space.
+struct ParticleMotion {
+	float drag, force[3];
+
+	static bool bounded(float x) { return x >= -4096.f && x <= 4096.f; }
+	bool valid(bool enabled) const {
+		return drag >= 0 && drag <= 1 && bounded(force[0]) && bounded(force[1]) && bounded(force[2]) &&
+				(enabled || (!drag && !force[0] && !force[1] && !force[2]));
+	}
+};
+struct ParticleWeights {
+	float speed, force;
+};
+// One scratch table per active emitter. All its particles share the same
+// coefficients. Reconstruct only the ticks visited by this draw, so a
+// seek, frame skip or second target never advances simulation state.
+struct ParticleSteps {
+	ParticleWeights ticks[256];
+	unsigned last = 0;
+
+	ParticleSteps() { ticks[0] = { 0, 0 }; }
+	ParticleWeights at(float age, float drag) {
+		// A live particle is strictly younger than its 8-bit lifetime.
+		unsigned i = unsigned(age);
+		float fraction = age - i;
+		if (drag == 1.f) {
+			return { age, i * (.5f * (i - 1.f) + fraction) };
+		}
+		while (last <= i) {
+			const ParticleWeights prev = ticks[last];
+			ticks[++last] = { 1.f + drag * prev.speed, prev.force + prev.speed };
+		}
+		const ParticleWeights a = ticks[i], b = ticks[i + 1];
+		return { a.speed + fraction * (b.speed - a.speed), a.force + fraction * a.speed };
+	}
+};
+struct ParticleLaunch {
+	int16_t born;
+	uint8_t life, scale;
+	int16_t roll;
+	uint16_t reserved;
+	float origin[3], velocity[3];
+
+	bool live(float frame) const { return frame >= born && frame < born + life; }
+	bool valid() const {
+		for (unsigned axis = 0; axis < 3; ++axis) {
+			if (!ParticleMotion::bounded(origin[axis]) || !ParticleMotion::bounded(velocity[axis])) {
+				return false;
+			}
+		}
+		return !reserved;
+	}
+	float position(unsigned axis, ParticleWeights w, const ParticleMotion &motion) const {
+		return origin[axis] + velocity[axis] * w.speed + motion.force[axis] * w.force;
+	}
+};
+static_assert(sizeof(ParticleMotion) == 16 && sizeof(ParticleLaunch) == 32, "ORF4 motion layout");
+
 struct ParticleRun {
 	uint16_t first, count;
 	uint8_t alpha[8], sx[8], sy[8];
@@ -354,7 +413,9 @@ struct MovePresentation {
 	static constexpr uint32_t RUBY = 0x3146524f;
 	static constexpr uint32_t PARTICLES = 0x3246524f;
 	static constexpr uint32_t CURVES = 0x3346524f;
-	bool curved() const { return reserved == CURVES; }
+	static constexpr uint32_t MOTION = 0x3446524f;
+	bool moving() const { return reserved == MOTION; }
+	bool curved() const { return reserved == CURVES || moving(); }
 	bool particles() const { return reserved == PARTICLES || curved(); }
 	bool ruby() const { return reserved == RUBY || particles(); }
 	unsigned atlas_bytes() const { return ruby() ? 131072 : 32768; }
@@ -372,19 +433,26 @@ struct MovePresentation {
 		return curved() ? reinterpret_cast<const ParticleBirth *>(curves() + count) : reinterpret_cast<const ParticleBirth *>(runs() + count);
 	}
 
+	const ParticleMotion *motions() const { return reinterpret_cast<const ParticleMotion *>(curves() + count); }
+	const ParticleLaunch *launches() const { return reinterpret_cast<const ParticleLaunch *>(motions() + count); }
+
 	bool valid_particles(unsigned bytes) const {
-		const unsigned header = count * (sizeof(ParticleRun) + (curved() ? sizeof(ParticleCurves) : 0));
+		const unsigned header = count * (sizeof(ParticleRun) + (curved() ? sizeof(ParticleCurves) : 0) + (moving() ? sizeof(ParticleMotion) : 0));
 		if (!count || bytes < header) {
 			return false;
 		}
 		bytes -= header;
-		unsigned total = bytes / sizeof(ParticleBirth), next = 0;
-		if (bytes % sizeof(ParticleBirth)) {
+		unsigned stride = moving() ? sizeof(ParticleLaunch) : sizeof(ParticleBirth);
+		unsigned total = bytes / stride, next = 0;
+		if (bytes % stride) {
 			return false;
 		}
 		for (unsigned i = 0; i < count; ++i) {
 			const MoveCue &cue = cues()[i];
 			const ParticleRun &run = runs()[i];
+			if (moving() && !motions()[i].valid(run.enabled != 0)) {
+				return false;
+			}
 			if (curved() && (!curves()[i].valid() || (!run.enabled && curves()[i].mask))) {
 				return false;
 			}
@@ -399,11 +467,17 @@ struct MovePresentation {
 			}
 			int previous = -256;
 			for (unsigned j = 0; j < run.count; ++j) {
-				const ParticleBirth &b = births()[next++];
-				if (!b.life || !b.scale || b.born < previous || b.born + b.life <= 0 || b.born >= cue.end - cue.start) {
+				auto valid_clock = [&](const auto &b) {
+					if (!b.life || !b.scale || b.born < previous || b.born + b.life <= 0 || b.born >= cue.end - cue.start) {
+						return false;
+					}
+					previous = b.born;
+					return true;
+				};
+				if (moving() ? !launches()[next].valid() || !valid_clock(launches()[next]) : !valid_clock(births()[next])) {
 					return false;
 				}
-				previous = b.born;
+				++next;
 			}
 		}
 		return next == total;

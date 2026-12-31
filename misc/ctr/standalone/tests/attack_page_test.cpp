@@ -103,6 +103,78 @@ static void test_trails() {
 	assert(AttackTrail::for_cue(cue).count == 1);
 }
 
+static void test_particle_motion() {
+	// Independent per-tick reference. No dropped render frame or other
+	// particle in the run should change the result, even at zero drag.
+	for (float drag : { 0.f, .1f, .75f, .98f, .99999f, 1.f }) {
+		ParticleMotion motion = { drag, { .01f, -.02f, .003f } };
+		ParticleLaunch launch = { -3, 255, 128, 0, 0, { .4f, -.5f, 1.f }, { -.31f, .1f, .07f } };
+		ParticleSteps steps;
+		double positions[256][3], velocity[3];
+		for (int i = 0; i < 3; ++i) {
+			positions[0][i] = launch.origin[i];
+			velocity[i] = launch.velocity[i];
+		}
+		for (int tick = 0; tick < 255; ++tick) {
+			for (int i = 0; i < 3; ++i) {
+				positions[tick + 1][i] = positions[tick][i] + velocity[i];
+				velocity[i] = velocity[i] * drag + motion.force[i];
+			}
+		}
+		for (int rate : { 30, 40, 60 }) {
+			for (int frame = 255 * rate / 30 - 1; frame >= 0; --frame) {
+				float age = frame * 30.f / rate;
+				const auto w = steps.at(age, drag);
+				int tick = int(age);
+				for (int i = 0; i < 3; ++i) {
+					double x = positions[tick][i] + (age - tick) * (positions[tick + 1][i] - positions[tick][i]);
+					double error = launch.position(i, w, motion) - x;
+					assert(error > -.002 && error < .002);
+				}
+			}
+		}
+	}
+	alignas(4) static uint8_t data[133000];
+	auto &fx = *reinterpret_cast<MovePresentation *>(data);
+	fx.magic = 0x3158464d;
+	fx.reserved = MovePresentation::MOTION;
+	fx.frames = 30;
+	fx.impact = 5;
+	fx.count = 1;
+	*const_cast<MoveCue *>(fx.cues()) = { 2, 24, 0, 1, 0, 0, 0, 0, 0x4d090064 };
+	*const_cast<AttackTrack *>(fx.track()) = { 152, 8, 22, 33 };
+	auto &run = *const_cast<ParticleRun *>(fx.runs());
+	run.enabled = ParticleRun::ATTACHED;
+	run.count = 2;
+	auto &m = *const_cast<ParticleMotion *>(fx.motions());
+	m = { .75f, { 0, -.15f, 0 } };
+	auto *b = const_cast<ParticleLaunch *>(fx.launches());
+	b[0] = { -2, 12, 128, 0, 0, {}, { 1, 2, 3 } };
+	b[1] = { 4, 9, 100, 0, 0, {}, {} };
+	const unsigned bytes = reinterpret_cast<const uint8_t *>(b + 2) - data;
+	assert(fx.moving() && fx.curved() && fx.valid(bytes));
+	for (unsigned n = 0; n < bytes; ++n) {
+		assert(!fx.valid(n));
+	}
+	assert(!fx.valid(bytes + 1) && !fx.valid(bytes + sizeof(ParticleLaunch)));
+	m.drag = 1.01f;
+	assert(!fx.valid(bytes));
+	m.drag = 0;
+	m.force[1] = __builtin_nanf("");
+	assert(!fx.valid(bytes));
+	m.force[1] = 0;
+	b[1].velocity[2] = __builtin_inff();
+	assert(!fx.valid(bytes));
+	b[1].velocity[2] = 0;
+	b[1].reserved = 1;
+	assert(!fx.valid(bytes));
+	b[1].reserved = 0;
+	b[1].born = -3;
+	assert(!fx.valid(bytes));
+	b[1].born = 3;
+	assert(fx.valid(bytes));
+}
+
 static void test_native_curves() {
 	constexpr unsigned size = sizeof(MovePresentation) + 131072 + sizeof(MoveCue) + sizeof(AttackTrack) +
 			30 * sizeof(AttackView) + 22 * sizeof(AttackKey) + sizeof(ParticleRun) + sizeof(ParticleCurves) + sizeof(ParticleBirth);
@@ -216,6 +288,7 @@ static void test_particle_pages() {
 }
 
 int main() {
+	test_particle_motion();
 	test_native_curves();
 	test_particle_pages();
 	test_attack_sockets();

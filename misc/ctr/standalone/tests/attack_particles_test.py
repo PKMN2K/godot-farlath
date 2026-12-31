@@ -12,6 +12,49 @@ import attack_particles as fx
 
 
 class ParticleTest(unittest.TestCase):
+    def test_motion_vectors(self):
+        self.assertEqual((fx.MOTION.size, fx.LAUNCH.size), (16, 32))
+        # Rotate the scaled vector before suppressing travel along the
+        # projectile axis. The target and the field retain all three axes.
+        args = ((1, 2, 3), (2, 3, 4), (0, math.pi / 2, 0))
+        for role in (0, 1, 3):
+            x, y, z = fx.motion_vector(*args, role)
+            self.assertAlmostEqual(x, 0.12)
+            self.assertAlmostEqual(y, 0.06)
+            self.assertAlmostEqual(z, 0 if role == 3 else -0.02)
+        for value in (math.inf, math.nan, 500000):
+            with self.assertRaises(ValueError):
+                fx.motion_vector((value, 0, 0), fx.ONE, fx.ZERO, 0)
+
+    def test_launch_and_clock(self):
+        # Preserve a child born before the cue. Drop expired and late ones.
+        class TestBank:
+            class Emitter:
+                drag = 0.5
+                force = (0, -5, 0)
+                tracks = {}
+                spin = 0
+                alpha = [1.0] * 8
+                sizes = [1.0] * 16
+                run = fx.Node.run
+
+            nodes = {"drop": Emitter()}
+            emitters = {}
+
+            def simulate(self, duration, seed):
+                return {"drop": [(t, 4, 120, ((100, 0, 0), fx.ZERO, fx.ZERO), -123, (0, 25, 0)) for t in (-4, -2, 8)]}
+
+        page = bytearray(131124)
+        struct.pack_into("<I", page, 8, 1)
+        struct.pack_into("<8HI", page, 131104, 2, 10, 0, 1, 0, 0, 0, 0, 11)
+        motion = bytearray()
+        payload = fx.bake_page(page, {11: TestBank()}, [], fx.collections.Counter(), bytearray(), motion)
+        self.assertEqual(len(motion), 48)
+        self.assertAlmostEqual(fx.MOTION.unpack_from(motion)[2], -0.05)
+        self.assertEqual(fx.LAUNCH.unpack_from(motion, 16), (-2, 4, 120, -123, 0, 1, 0, 0, 0, 0.25, 0))
+        self.assertEqual(payload[32:36], motion[16:20])
+        self.assertEqual(payload[-2:], motion[20:22])
+
     def test_native_curves(self):
         # A short flash is already gone by the second legacy sample.
         data = bytearray(84)

@@ -30,6 +30,7 @@
 
 #ifndef MOVE_DRAWING_H
 #define MOVE_DRAWING_H
+#include <type_traits>
 
 static C3D_Tex move_texture;
 static const MovePresentation *uploaded_move;
@@ -126,7 +127,8 @@ struct AttackAnchor {
 };
 // The stream is sorted by birth within a cue. The trajectory and the
 // sprite's envelope have separate clocks from the move camera and audio.
-static void draw_emitter(const MovePresentation &fx, unsigned i, AttackSample now, const AttackKey *keys,
+template <typename Particle>
+static void draw_emitter(const Particle *particles, const MovePresentation &fx, unsigned i, AttackSample now, const AttackKey *keys,
 		AttackAnchor source, AttackAnchor target, float sn, float cs) {
 	const MoveCue &cue = fx.cues()[i];
 	const ParticleRun &run = fx.runs()[i];
@@ -151,9 +153,10 @@ static void draw_emitter(const MovePresentation &fx, unsigned i, AttackSample no
 		sn = 0.f;
 		cs = source.center.z < 0 ? -1.f : 1.f;
 	}
-	const ParticleBirth *particles = fx.births() + run.first;
+	ParticleSteps steps;
+	particles += run.first;
 	for (unsigned j = 0; j < run.count && cursor3d + 6 <= vertexLimit; ++j) {
-		const ParticleBirth &particle = particles[j];
+		const Particle &particle = particles[j];
 		if (particle.born > time) {
 			break;
 		}
@@ -186,9 +189,20 @@ static void draw_emitter(const MovePresentation &fx, unsigned i, AttackSample no
 		}
 		float link = unit(sample.mix(key.link, next.link) / 4096.f);
 		Point p = between(from, to, link);
-		float dx = sample.mix(key.x, next.x) * .001f + particle.position(0, phase);
-		float dy = sample.mix(key.y, next.y) * .001f + particle.position(1, phase);
-		float dz = sample.mix(key.z, next.z) * .001f + particle.position(2, phase);
+		float dx = sample.mix(key.x, next.x) * .001f;
+		float dy = sample.mix(key.y, next.y) * .001f;
+		float dz = sample.mix(key.z, next.z) * .001f;
+		if constexpr (std::is_same_v<Particle, ParticleLaunch>) {
+			const ParticleMotion &motion = fx.motions()[i];
+			const ParticleWeights w = steps.at(age, motion.drag);
+			dx += particle.position(0, w, motion);
+			dy += particle.position(1, w, motion);
+			dz += particle.position(2, w, motion);
+		} else {
+			dx += particle.position(0, phase);
+			dy += particle.position(1, phase);
+			dz += particle.position(2, phase);
+		}
 		p = pt(p.x + cs * dx + sn * dz, p.y + dy, p.z - sn * dx + cs * dz);
 		float depth = view_depth(p.x, p.y, p.z);
 		if (depth < .28f) {
@@ -253,7 +267,11 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 				begin = cursor3d;
 				mode = cue.material();
 			}
-			draw_emitter(fx, i, now, base, source, target, sn, cs);
+			if (fx.moving()) {
+				draw_emitter(fx.launches(), fx, i, now, base, source, target, sn, cs);
+			} else {
+				draw_emitter(fx.births(), fx, i, now, base, source, target, sn, cs);
+			}
 			continue;
 		}
 		const AttackTrail history = AttackTrail::for_cue(cue);
