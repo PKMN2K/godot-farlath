@@ -31,6 +31,16 @@ class ParticleTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fx.read_uv(raw, 0, 5)
 
+    def test_single_uv_scale_and_staggered_repeat(self):
+        raw = bytearray(88)
+        struct.pack_into("<13I", raw, 12, 12, 0, 0, 0, 44, 1, 2, 2, 2, 12, 2, 8, 0x101)
+        struct.pack_into("<2fIfII", raw, 64, -0.5, 1.0, 0x40000000, 0, 126, 1)
+        self.assertEqual(fx.read_uv(raw, 0, 6), (1, fx.SIZE_AGE + 126, raw[64:72]))
+        # Staggering a period of 127 would collide with the palette clock.
+        struct.pack_into("<I", raw, 80, 127)
+        with self.assertRaises(ValueError):
+            fx.read_uv(raw, 0, 6)
+
     def test_uv_angle_and_empty_tracks(self):
         raw = bytearray(84)
         struct.pack_into("<I", raw, 12, 8)

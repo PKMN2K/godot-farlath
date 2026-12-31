@@ -695,19 +695,28 @@ static void test_particle_pages() {
 
 static void check_uv_clipping() {
 	for (bool scroll : { false, true }) {
-		for (bool mirror : { false, true }) {
+		for (unsigned flips = 0; flips < 4; ++flips) {
+			const bool flip_x = flips & 1;
+			const bool flip_y = flips & 2;
 			float area = 0;
 			unsigned pieces = 0;
 			ParticleUVFrame frame = { .25f, -.25f, 1, 1, 0 };
 			if (!scroll) {
 				frame = { 0, 0, 1, 1, .785398163f };
 			}
-			frame.polygons(mirror, false, scroll, [&](const ParticleUVFrame::Vertex *v, unsigned n) {
+			frame.polygons(flip_x, flip_y, scroll, [&](const ParticleUVFrame::Vertex *v, unsigned n) {
 				assert(n >= 3 && n <= 8);
 				for (unsigned j = 0; j < n; ++j) {
 					const auto &a = v[j], &b = v[(j + 1) % n];
 					assert(a.u >= 0 && a.u <= 1 && a.v >= 0 && a.v <= 1);
 					assert(a.x >= 0 && a.x <= 1 && a.y >= 0 && a.y <= 1);
+					if (scroll) {
+						// Wrapping can shift each coordinate by exactly one tile.
+						float du = (flip_x ? 1 - a.x : a.x) - .25f - a.u;
+						float dv = (flip_y ? 1 - a.y : a.y) - .25f - a.v;
+						assert(du == 0 || du == -1);
+						assert(dv == 0 || dv == -1);
+					}
 					area += (a.x * b.y - b.x * a.y) * .5f;
 				}
 				++pieces;
