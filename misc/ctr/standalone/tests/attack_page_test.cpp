@@ -174,7 +174,7 @@ static void test_particle_motion() {
 			}
 		}
 	}
-	alignas(4) static uint8_t data[133000];
+	alignas(4) static uint8_t data[134000];
 	auto &fx = *reinterpret_cast<MovePresentation *>(data);
 	fx.magic = 0x3158464d;
 	fx.reserved = MovePresentation::MOTION;
@@ -467,6 +467,45 @@ static void test_particle_motion() {
 	angles3d[2].start = 3;
 	angles3d[2].goal.z = __builtin_nanf("");
 	assert(!fx.valid(cycled));
+	angles3d[2].goal.z = 0;
+	auto *uv_slot = cycle_slot + 4;
+	const unsigned before_uv = before_cycle + cycle->bytes();
+	std::memmove(uv_slot + 4, uv_slot, before_uv);
+	fx.reserved = MovePresentation::TEXTURE;
+	auto &uv_offset = *reinterpret_cast<uint32_t *>(uv_slot);
+	uv_offset = before_uv;
+	auto *uv = reinterpret_cast<ParticleUV *>(uv_slot + 4 + before_uv);
+	*uv = { 0, { 2, ParticleClock::AGE }, { 0, 0 }, { 2, ParticleClock::LIFE }, { 0, 0, .25f, -1, 0 } };
+	float samples[] = { 1.5f, 0, -1.5f, 0, 0, 8 };
+	std::memcpy(uv + 1, samples, sizeof(samples));
+	const unsigned textured = cycled + 4 + uv->bytes();
+	assert(fx.valid(textured) && fx.uv(0) == uv && fx.cycle(0)->count == 4);
+	assert(!fx.valid(textured - 1) && !fx.valid(textured + 1));
+	auto sampled_uv = uv->sample(.5f, 4, 0);
+	assert(sampled_uv.x == 0 && sampled_uv.angle == 1 && sampled_uv.sx == .25f && sampled_uv.sy == -1);
+	auto strip = uv->sample(0, 4, 0);
+	unsigned pieces = 0;
+	strip.polygons(false, false, true, [&](const ParticleUVFrame::Vertex *v, unsigned n) {
+		assert(n == 4 && v[0].u == 0 && v[1].u == .25f && v[0].v == 1 && v[2].v == 0);
+		++pieces;
+	});
+	assert(pieces == 1);
+	uv->offset.clock = ParticleClock::PALETTE;
+	for (unsigned i = 0; i < 16; ++i) {
+		assert(uv->sample(0, 4, i).x == uv->sample(3.5f, 4, i).x);
+	}
+	uv->scale.clock = 1;
+	assert(!fx.valid(textured));
+	uv->scale.clock = 0;
+	++uv_offset;
+	assert(!fx.valid(textured));
+	--uv_offset;
+	uv->initial[0] = __builtin_nanf("");
+	assert(!fx.valid(textured));
+	uv->initial[0] = 0;
+	const_cast<float *>(uv->rows())[5] = 17;
+	assert(!fx.valid(textured));
+	std::memmove(uv_slot, uv_slot + 4, before_uv);
 	std::memmove(cycle_slot, cycle_slot + 4, before_cycle);
 	fx.reserved = MovePresentation::POSES;
 	scales[21].z = __builtin_nanf("");
@@ -654,7 +693,33 @@ static void test_particle_pages() {
 	assert(!fx.valid(size) && fx.valid(size - 2 * sizeof(ParticleBirth) - sizeof(ParticleRun)));
 }
 
+static void check_uv_clipping() {
+	for (bool scroll : { false, true }) {
+		for (bool mirror : { false, true }) {
+			float area = 0;
+			unsigned pieces = 0;
+			ParticleUVFrame frame = { .25f, -.25f, 1, 1, 0 };
+			if (!scroll) {
+				frame = { 0, 0, 1, 1, .785398163f };
+			}
+			frame.polygons(mirror, false, scroll, [&](const ParticleUVFrame::Vertex *v, unsigned n) {
+				assert(n >= 3 && n <= 8);
+				for (unsigned j = 0; j < n; ++j) {
+					const auto &a = v[j], &b = v[(j + 1) % n];
+					assert(a.u >= 0 && a.u <= 1 && a.v >= 0 && a.v <= 1);
+					assert(a.x >= 0 && a.x <= 1 && a.y >= 0 && a.y <= 1);
+					area += (a.x * b.y - b.x * a.y) * .5f;
+				}
+				++pieces;
+			});
+			assert(pieces == (scroll ? 4u : 1u));
+			assert(fabsf(area - (scroll ? 1.f : .828427125f)) < .00001f);
+		}
+	}
+}
+
 int main() {
+	check_uv_clipping();
 	test_particle_motion();
 	test_native_curves();
 	test_particle_pages();

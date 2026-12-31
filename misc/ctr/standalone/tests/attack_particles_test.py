@@ -14,6 +14,53 @@ import attack_particles as fx
 
 
 class ParticleTest(unittest.TestCase):
+    def test_uv_pairs(self):
+        raw = bytearray(96)
+        struct.pack_into("<13I", raw, 12, 12, 0, 0, 0, 52, 2, 2, 2, 2, 12, 4, 8, 0x101)
+        struct.pack_into("<4fIfII", raw, 64, 1.5, 0, -1.5, -0.25, 0x40000000, 1, 8, 0)
+        self.assertEqual(fx.read_uv(raw, 0, 5), (2, 8, raw[64:80]))
+        struct.pack_into("<I", raw, 80, 0x20000000)
+        self.assertEqual(fx.read_uv(raw, 0, 6), (2, fx.PALETTE, raw[64:80]))
+        for pos in (12, 24, 32, 36, 48, 56, 60):
+            bad = raw.copy()
+            bad[pos] ^= 1
+            with self.assertRaises(ValueError):
+                fx.read_uv(bad, 0, 5)
+        for value in (math.nan, -math.inf, 17):
+            struct.pack_into("<f", raw, 72, value)
+            with self.assertRaises(ValueError):
+                fx.read_uv(raw, 0, 5)
+
+    def test_uv_angle_and_empty_tracks(self):
+        raw = bytearray(84)
+        struct.pack_into("<I", raw, 12, 8)
+        self.assertIsNone(fx.read_uv(raw, 0, 7))
+        struct.pack_into("<I", raw, 24, 32)
+        struct.pack_into("<If", raw, 56, 0x20000000, 1)
+        self.assertIsNone(fx.read_uv(raw, 0, 7))
+        with self.assertRaises(ValueError):
+            fx.read_uv(raw[:63], 0, 7)
+        struct.pack_into("<9I", raw, 24, 48, 3, 1, 1, 1, 12, 3, 8, 1)
+        struct.pack_into("<3fIf", raw, 60, 0, math.pi, math.tau, 0x80000000, 2)
+        self.assertEqual(fx.read_uv(raw, 0, 7), (3, fx.SIZE_LIFE, raw[60:72]))
+        with self.assertRaises(ValueError):
+            fx.read_uv(raw[:79], 0, 7)
+
+    def test_uv_layout(self):
+        base = {5: (0, 0), 6: (0.25, -1), 7: (0,)}
+        counters = Counter()
+        self.assertFalse(fx.encode_uv(1, base, {}, 5, counters))
+        offsets = struct.pack("<4f", 1.5, 0, -1.5, 0)
+        angles = struct.pack("<2f", 0, 8)
+        tracks = {7: (2, fx.SIZE_LIFE, angles), 5: (2, fx.PALETTE, offsets)}
+        data = fx.encode_uv(1, base, tracks, 5, counters)
+        self.assertEqual(data[:8], bytes([1, 0, 2, 255, 0, 0, 2, 0]))
+        self.assertEqual(data[8:], struct.pack("<5f", 0, 0, 0.25, -1, 0) + offsets + angles)
+        self.assertEqual(counters["uv_launches"], 5)
+        base[6] = (math.nan, 0)
+        with self.assertRaises(ValueError):
+            fx.encode_uv(1, base, tracks, 5, counters)
+
     def test_sheet_clock(self):
         raw = bytearray(96)
         struct.pack_into("<14I", raw, 12, 16, 4, 1, 0, 0, 48, 3, 1, 1, 1, 12, 3, 8, 1)

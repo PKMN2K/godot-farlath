@@ -176,9 +176,9 @@ SIZE_AGE = 0x80
 PALETTE = 255
 
 
-def sample_table(data, q, slot):
-    lanes = 1 if slot in (4, 5) else 3
-    header = q + (28 if slot == 5 else 16 + lanes * 4)
+def sample_table(data, q, slot, uv=False):
+    lanes = 2 if uv and slot in (5, 6) else 1 if slot in (4, 5, 7) else 3
+    header = q + (28 if slot == 5 and not uv else 16 + lanes * 4)
     if q < 0 or header + 36 > len(data) or word(data, q + 12) != header - q - 12 or word(data, header):
         raise ValueError("Invalid particle sample descriptor")
     count, x, y, z, stride, values, offset = struct.unpack_from("<7I", data, header + 8)
@@ -188,14 +188,14 @@ def sample_table(data, q, slot):
     first = header + 32 + offset
     end = first + values * 4
     limit = 64 if slot in (1, 8) else 128
-    minimum = 1 if slot == 2 else 2
+    minimum = 1 if slot == 2 or uv else 2
     if (
         not minimum <= count <= limit
         or (x, y, z, stride) != (lanes, lanes, lanes, 12)
         or values != lanes * count
         or offset != 8
         or end > len(data)
-        or word(data, header + 36) != (1 if lanes == 1 else 0x10101)
+        or word(data, header + 36) != (1, 0x101, 0x10101)[lanes - 1]
     ):
         raise ValueError("Invalid particle sample table")
     clock = SIZE_AGE
@@ -208,14 +208,14 @@ def sample_table(data, q, slot):
             raise ValueError("Invalid particle timing endpoint")
         if tag == 0x80000000:
             clock = SIZE_LIFE
-        elif tag == 0x20000000 and slot in (2, 3, 5):
+        elif tag == 0x20000000 and (uv or slot in (2, 3, 5)):
             clock = PALETTE
         elif tag == 0x40000000 and at + 16 <= len(data):
             period, stagger = struct.unpack_from("<II", data, at + 8)
             if (
                 not 0 < period < SIZE_AGE
                 or stagger not in (0, 1)
-                or (stagger and (slot not in (3, 5) or period == 127))
+                or (stagger and ((not uv and slot not in (3, 5)) or period == 127))
             ):
                 raise ValueError("Unsupported particle repeat interval or offset")
             clock = period + SIZE_AGE * stagger
@@ -394,6 +394,53 @@ def read_sheet(data, q):
     return cells, clock, bytes(int(v) % cells for v in values)
 
 
+# Slots 5 and 6 contain interleaved UV pairs. Slot 7 contains absolute
+# texture angles, in radians. Keep these separate from particle roll.
+UV_HEADER = struct.Struct("<H6B5f")
+
+
+def read_uv(data, q, slot):
+    width = 1 if slot == 7 else 2
+    header = q + 16 + 4 * width
+    if slot not in (5, 6, 7) or q < 0 or header + 36 > len(data) or word(data, q + 12) != header - q - 12:
+        raise ValueError("Invalid UV descriptor")
+    if not word(data, header + 8):
+        # Empty channels leave the initial property alone. Some empty
+        # rotation channels still contain a two-choice timing footer.
+        if data[header : header + 36] == bytes(36):
+            return None
+        if (
+            slot == 7
+            and data[header : header + 36] == struct.pack("<II", 0, 32) + bytes(28)
+            and data[header + 36 : header + 44] == struct.pack("<If", 0x20000000, 1.0)
+        ):
+            return None
+        raise ValueError("Invalid empty UV track")
+    raw, count, clock = sample_table(data, q, slot, uv=True)
+    if not all(abs(value) <= 16 for (value,) in struct.iter_unpack("<f", raw)):
+        raise ValueError("Invalid UV sample")
+    return count, clock, raw
+
+
+def encode_uv(index, initial, tracks, number, counters):
+    if not tracks:
+        return b""
+    base = [value for slot in (5, 6, 7) for value in initial[slot]]
+    if not all(abs(value) <= 16 for value in base):
+        raise ValueError("Invalid initial UV transform")
+    header, rows = [], bytearray()
+    for slot, label in ((5, "offset"), (6, "scale"), (7, "angle")):
+        count, clock, raw = tracks.get(slot, (0, 0, b""))
+        header.extend((count, clock))
+        if count:
+            counters["uv_" + label] += 1
+            counters["uv_" + label + "_births"] += number
+            rows.extend(raw)
+    counters["uv_cues"] += 1
+    counters["uv_launches"] += number
+    return UV_HEADER.pack(index, *header, *base) + rows
+
+
 class Node:
     def __init__(self, data, n):
         self.life = word(data, pointer(data, n + 44))
@@ -411,6 +458,8 @@ class Node:
         self.tilt = self.tilt_spread = (0.0, 0.0)
         self.pitch = self.yaw = (FIXED_RATE, [0.0])
         self.turn = self.sheet = None
+        self.uv_initial = {5: (0.0, 0.0), 6: (1.0, 1.0), 7: (0.0,)}
+        self.uv_tracks = {}
         self.drag = 1
         self.force = ZERO
         self.velocities = []
@@ -420,6 +469,8 @@ class Node:
         self.sizes = [1.0] * 16
         self.alpha = [1.0] * 8
         for slot, pos in properties(data, n):
+            if slot in (5, 6, 7):
+                self.uv_initial[slot] = struct.unpack_from("<f" if slot == 7 else "<2f", data, pos)
             if slot == 1:
                 self.dimensions = vector(data, pos)[:2]
             if slot == 2:
@@ -428,7 +479,9 @@ class Node:
             if slot == 4:
                 self.alpha = [scalar(data, pos)] * 8
         for tag, slot, q in commands(data, n):
-            if slot == 12:
+            if (slot, tag) in ((5, 0x400000), (6, 0x400000), (7, 0x800000)):
+                self.uv_initial[slot] = struct.unpack_from("<f" if slot == 7 else "<2f", data, q + 12)
+            elif slot == 12:
                 self.velocities.append((tag, q + 12))
             elif tag == 0x200000 and slot == 1:
                 self.dimensions = vector(data, q + 12)[:2]
@@ -468,6 +521,12 @@ class Node:
                 self.tracks[slot] = read_curve(data, q, slot)
                 if slot == 8:
                     self.sizes = sampled(self.tracks[8], 0) + sampled(self.tracks[8], 1)
+            elif (slot, tag) in ((5, 0x1000000), (6, 0x1000000), (7, 0x400001)):
+                uv = read_uv(data, q, slot)
+                if uv and (uv[0] > 1 or uv[2] != struct.pack("<f" if slot == 7 else "<2f", *self.uv_initial[slot])):
+                    if slot in self.uv_tracks:
+                        raise ValueError("Duplicate texture transform")
+                    self.uv_tracks[slot] = uv
             elif slot == 5 and tag == 0x40000:
                 if self.sheet is not None:
                     raise ValueError("Duplicate texture sheet track")
@@ -858,6 +917,7 @@ def bake_page(
     paths=None,
     poses=None,
     cycles=None,
+    uv=None,
 ):
     count = word(page, 8)
     cues = [struct.unpack_from("<8HI", page, 131104 + 20 * i) for i in range(count)]
@@ -1024,6 +1084,10 @@ def bake_page(
                     if cycle and sizes[index] == b"\0\0":
                         raise ValueError("Missing dimensions for particle cycle")
                     cycles.extend(cycle)
+                if uv is not None and number and node.uv_tracks:
+                    if sizes[index] == b"\0\0":
+                        raise ValueError("Missing dimensions for texture transform")
+                    uv.extend(encode_uv(index, node.uv_initial, node.uv_tracks, number, counters))
                 if turns is not None and number:
                     turn = node.turn or (FIXED_RATE, [0.0])
                     if node.initial_roll or node.spin or any(turn[1]):
@@ -1076,6 +1140,10 @@ def bake_page(
             added = len(cycles) + count * (4 if poses else 8 if records else 24)
             counters["cycle_bytes"] += added
             upgraded += added
+        if uv:
+            added = len(uv) + count * (4 if cycles else 8 if poses else 12 if records else 28)
+            counters["uv_bytes"] += added
+            upgraded += added
         if upgraded + sample_bytes > 393216:
             raise ValueError("Motion page exceeds the standalone attack buffer")
         counters["motion_delta"] += upgraded - size
@@ -1101,6 +1169,7 @@ def build(
     path_table=None,
     pose_table=None,
     cycle_table=None,
+    uv_table=None,
 ):
     moves = json.loads((root / "MTE/moves.json").read_text("utf-8"))
     commands = json.loads((root / "Source/OmegaRuby/Attack-cues.json").read_text("utf-8"))
@@ -1128,9 +1197,12 @@ def build(
             paths = bytearray() if path_table is not None else None
             poses = bytearray() if pose_table is not None else None
             cycles = bytearray() if cycle_table is not None else None
+            uv = bytearray() if uv_table is not None else None
             payload = bake_page(
-                raw, banks, timeline, counters, curves, motion, sizes, paint, turns, paths, poses, cycles
+                raw, banks, timeline, counters, curves, motion, sizes, paint, turns, paths, poses, cycles, uv
             )
+            if uv:
+                uv_table[digest] = base64.b64encode(uv).decode("ascii")
             if cycles:
                 cycle_table[digest] = base64.b64encode(cycles).decode("ascii")
             if poses:
@@ -1164,7 +1236,9 @@ if __name__ == "__main__":
     parser.add_argument("--paths-out", type=Path, help="Also emit particle facing, orbit axes and child positions")
     parser.add_argument("--poses-out", type=Path, help="Also emit tilted planes and signed orbit scale tracks")
     parser.add_argument("--cycles-out", type=Path, help="Also emit sheet clocks and animated emitter rotations")
+    parser.add_argument("--uv-out", type=Path, help="Also emit particle texture offsets, scales and angles")
     args = parser.parse_args()
+    uv: Dict[str, str] = {}
     cycles: Dict[str, str] = {}
     poses: Dict[str, str] = {}
     trajectories: Dict[str, str] = {}
@@ -1185,6 +1259,7 @@ if __name__ == "__main__":
             args.paths_out,
             args.poses_out,
             args.cycles_out,
+            args.uv_out,
         )
         if p
     ]
@@ -1204,6 +1279,8 @@ if __name__ == "__main__":
         parser.error("--poses-out also requires --paths-out")
     if args.cycles_out and not args.poses_out:
         parser.error("--cycles-out also requires --poses-out")
+    if args.uv_out and not args.cycles_out:
+        parser.error("--uv-out also requires --cycles-out")
     content = build(
         args.pack,
         tracks if args.curves_out else None,
@@ -1214,7 +1291,12 @@ if __name__ == "__main__":
         trajectories if args.paths_out else None,
         poses if args.poses_out else None,
         cycles if args.cycles_out else None,
+        uv if args.uv_out else None,
     )
+    if args.uv_out:
+        packet = serialize(uv)
+        args.uv_out.write_bytes(packet)
+        print(len(uv), "UV pages", hashlib.sha256(packet).hexdigest())
     if args.cycles_out:
         packet = serialize(cycles)
         args.cycles_out.write_bytes(packet)

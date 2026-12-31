@@ -178,7 +178,7 @@ Install `mte-attack-curves.json` alongside the particle table and use
 the matching editor and two ARM programs. Rebuild each standalone game.
 The compiler requires the particle table and the `MTE-OR-CURVES/1`
 runtime marker for curved pages. To compare with the earlier renderer,
-move the cycle, pose, path, rotation, color, size, motion and curve tables out of the tools directory
+move the UV, cycle, pose, path, rotation, color, size, motion and curve tables out of the tools directory
 and rebuild.
 
 On a matching page with animation curves, ORF3 inserts a 148-byte
@@ -222,7 +222,7 @@ other camera track. The original trigger for those two cameras is unverified.
 For both Standard and Large, install `mte-attack-motion.json` beside the
 particle, tint and curve tables. Update both ARM programs and the editor,
 then rebuild. The compiler checks the table digest, the original birth
-schedule and the `MTE-OR-MOTION/1` marker. Move the cycle, pose, path, rotation, color, size and motion
+schedule and the `MTE-OR-MOTION/1` marker. Move the UV, cycle, pose, path, rotation, color, size and motion
 files aside and rebuild to compare against the previous curved pages.
 
 ORF4 stores a 16-byte drag and acceleration record per cue after the
@@ -268,7 +268,7 @@ the actual posed model.
 Install `mte-attack-sizes.json` with the particle, curve, motion and tint
 tables, both ARM programs and the matching editor scripts. Rebuild both
 Standard and Large. Projects that already contain the version 3 animations
-keep their move data. Move the cycle, pose, path, rotation, color and size files aside and rebuild to compare
+keep their move data. Move the UV, cycle, pose, path, rotation, color and size files aside and rebuild to compare
 with ORF4. A mismatch between the table and the editor, a missing motion
 table or a runtime without `MTE-OR-SIZES/3` stops the build.
 
@@ -284,7 +284,8 @@ python3 misc/ctr/standalone/tools/attack_particles.py "$PACK" \
     --rotation-out "$MTE_CTR_HOME/mte-attack-rotation.json" \
     --paths-out "$MTE_CTR_HOME/mte-attack-paths.json" \
     --poses-out "$MTE_CTR_HOME/mte-attack-poses.json" \
-    --cycles-out "$MTE_CTR_HOME/mte-attack-cycles.json"
+    --cycles-out "$MTE_CTR_HOME/mte-attack-cycles.json" \
+    --uv-out "$MTE_CTR_HOME/mte-attack-uv.json"
 ```
 
 Static node dimensions come from property 1 or the base vector in the
@@ -346,7 +347,7 @@ launches. Of those tracks, 256 use elapsed frames, 99 repeat and four
 scale to the particle lifetime. All 346 launches without a base size now
 have dimensions. Mesh and beam drawing stay on their existing paths.
 
-Run the private pack test above with all tables, then remove cycles, poses, paths,
+Run the private pack test above with all tables, then remove UV, cycles, poses, paths,
 rotation, colors and sizes one at a time, testing after each change.
 In Azahar, press Select after the diagnostic totals and check the spray
 layers in Waterfall, the changing flame sizes in Overheat, and the
@@ -372,7 +373,7 @@ lifetime tracks. The preview plays the regular Dragon Ascent sequence.
 Install `mte-attack-colors.json` with the five earlier attack tables,
 matching editor scripts and both ARM programs. Standard and Large require
 `MTE-OR-COLORS/1` when the table is present. Rebuild each game. To
-compare with the size timing update, move the cycle, pose, path, rotation and color files aside
+compare with the size timing update, move the UV, cycle, pose, path, rotation and color files aside
 and rebuild. The converter requires `--sizes-out` with `--colors-out`.
 
 The converter reads RGB samples from slot 3 and opacity from slot 4.
@@ -397,7 +398,7 @@ overlaps, gaps, conflicting curve flags and invalid samples.
 
 The pack has 126 RGB and 68 opacity tracks on 190 cues across 62 moves.
 They cover 6,386 launches and add 118,216 bytes. The largest page remains
-373,256 bytes. Without cycles, poses, paths or rotation there are 68 ORF7, 147 ORF6, 428 ORF5 and
+373,256 bytes. Without UV, cycles, poses, paths or rotation there are 68 ORF7, 147 ORF6, 428 ORF5 and
 17 ORF1 pages.
 
 In Azahar, hold L and R and press Select on the diagnostic results
@@ -412,7 +413,7 @@ Install `mte-attack-rotation.json` beside the six earlier attack tables
 with the matching editor scripts and both ARM programs. The converter
 uses `--rotation-out` with `--colors-out`. Standard and Large check for
 `MTE-OR-ROTATION/1`. Rebuild both games. To compare with the color update,
-move the cycle, pose, path and rotation files out of the tools directory and rebuild.
+move the UV, cycle, pose, path and rotation files out of the tools directory and rebuild.
 
 Slot 2 supplies the starting roll, its variation and the angular rate
 around the sprite's local Z axis. A fixed angle stays fixed. A randomized
@@ -440,7 +441,7 @@ values and launch lifetimes before drawing.
 
 The Rev 2 pack has 3,147 corrected cues for 77,549 launches across 518
 moves. Of those, 1,168 cues have spin rates for 27,936 launches. Rotation
-adds 76,956 bytes. Without cycles, poses or paths the largest page uses 373,448 bytes. There
+adds 76,956 bytes. Without UV, cycles, poses or paths the largest page uses 373,448 bytes. There
 are 548 ORF8, 2 ORF7, 22 ORF6, 71 ORF5 and 17 ORF1 pages.
 
 In Azahar, hold Start and press Select at the diagnostic results screen.
@@ -454,7 +455,7 @@ in a trainer battle in each production build.
 
 Install `mte-attack-paths.json` alongside the seven earlier tables.
 Both ARM programs need `MTE-OR-PATHS/1`. Rebuild Standard and Large.
-Removing the cycle, pose and path files and rebuilding restores the rotation
+Removing the UV, cycle, pose and path files and rebuilding restores the rotation
 update. To regenerate the tables, use the command under particle dimensions.
 
 Slot 0 command `0x10000000` rotates the position about a normalized axis
@@ -487,7 +488,7 @@ launch index followed by three floats replacing the launch origin.
 In the Rev 2 pack, 2,366 cues across 473 moves schedule 75,368 launches.
 There are 884 velocity cues, 1,190 displacement cues and 498 orbits.
 An orbit can also have a direction rule. The largest page uses 373,992
-of 393,216 bytes. Without cycles or poses there are 500 ORF9, 112 ORF8, 1 ORF7,
+of 393,216 bytes. Without UV, cycles or poses there are 500 ORF9, 112 ORF8, 1 ORF7,
 9 ORF6, 21 ORF5 and 17 ORF1 pages.
 
 In Azahar, hold X and press Select on the diagnostic results screen.
@@ -500,7 +501,7 @@ battle and follow the moving lights and their trails.
 
 Install `mte-attack-poses.json` with the eight earlier tables. Both ARM
 programs need `MTE-OR-POSES/1`. Rebuild Standard and Large. To compare
-against the path release, remove the cycle and pose tables and rebuild. The
+against the path release, remove the UV, cycle and pose tables and rebuild. The
 converter command under particle dimensions generates both tables.
 
 For sprites without a direction rule, slot 2 supplies starting pitch and
@@ -533,7 +534,7 @@ Across 241 Rev 2 moves, 1,040 cues tilt 16,522 launches, including
 198 cues with 5,226 tumbling launches. Another 119 cues scale 2,698
 orbiting launches, with 112 animated scales. The new data adds 151,876
 bytes across 261 pages. The largest page uses 374,184 of 393,216 bytes.
-Without cycles there are 261 ORFA, 266 ORF9, 93 ORF8, 1 ORF7, 7 ORF6, 15 ORF5
+Without UV or cycles there are 261 ORFA, 266 ORF9, 93 ORF8, 1 ORF7, 7 ORF6, 15 ORF5
 and 17 ORF1 pages.
 
 In Azahar, hold Y and press Select at the diagnostic results screen.
@@ -546,8 +547,8 @@ release games.
 
 Install `mte-attack-cycles.json` alongside the nine earlier tables. Both
 ARM programs need `MTE-OR-CYCLES/1`. Rebuild Standard and Large. To compare
-against the tumbling release, move only the cycle table out of the tools
-directory and rebuild. Restore it and rebuild to enable both effects.
+against the tumbling release, move the UV and cycle tables out of the tools
+directory and rebuild. Restore both and rebuild to enable both effects.
 
 Each particle chooses an atlas cell from the slot 5 sheet track. The
 converter checks the cue's atlas run against the sheet dimensions.
@@ -579,7 +580,7 @@ Across 214 Rev 2 moves, 1,431 sheet cues cover 43,653 launches and
 294 animated rotations cover 10,086 launches. Some cues use both.
 The combined update covers 1,650 cues and 50,439 launches on 233
 pages, adding 65,700 bytes. The largest page uses 374,432 of 393,216
-bytes. With all ten tables there are 233 ORFB, 103 ORFA, 203 ORF9,
+bytes. Without the UV table there are 233 ORFB, 103 ORFA, 203 ORF9,
 82 ORF8, 1 ORF7, 7 ORF6, 14 ORF5 and 17 ORF1 pages.
 
 In Azahar, hold X and Y and press Select at the diagnostic results
@@ -587,8 +588,50 @@ screen. Check Flame Wheel, Sing, Volt Switch, Gyro Ball and Fire Blast
 in singles, Surf, Hurricane and Discharge in doubles and Petal Blizzard
 in triples. Try Flame Wheel against a trainer in both release games.
 The deterministic choices and linear ramps are approximations. Exact
-retail random draws, continuous UV transforms and mesh effects remain
-outside this check.
+retail random draws and mesh effects remain outside this check.
+
+### Particle texture scrolling, scaling and rotation
+
+Install `mte-attack-uv.json` with the ten earlier tables. Both ARM
+programs need `MTE-OR-UV/1`. Rebuild Standard and Large. To compare
+with the previous release, move just the UV table out of the tools
+directory and rebuild. Restore the table and rebuild to enable it.
+
+The converter reads offset pairs from slot 5, signed scale pairs from
+slot 6 and angles in radians from slot 7. The slot 5 offset command is
+distinct from the sheet selector. An empty channel leaves its starting
+property intact. Each channel uses its own particle clock. A choice is
+fixed at launch. Timed values interpolate between adjacent samples,
+preserving negative scales and angles beyond a full turn.
+
+The renderer maps the four corners to coordinates relative to the tile
+center. It applies inverse rotation, offset and signed scale in texture
+space. Scrolling at a tile boundary splits the sprite into polygons
+and wraps each piece within the same tile. Rotated cutouts clip to the
+source tile. Interpolate positions on the original plane and keep the
+half-texel inset on every edge to avoid sampling neighboring images.
+
+ORFC adds a 32-bit offset per cue after the ORFB cycle directory. Zero
+skips the cue. Other offsets are relative to the first launch. Records
+follow the earlier tracks in cue order. Each 28-byte header contains
+a 16-bit cue index, three byte pairs for row counts and clocks, and
+five binary32 starting values in offset, scale and angle order. Up to
+128 rows per channel follow in the same order. Offsets and scales have
+two binary32 values per row. Angles have one.
+
+The Rev 2 pack uses 32 offset tracks, 27 scale tracks and 116 angle
+tracks across 164 cues and 4,627 launches. The extra 29,992 bytes are
+spread over 70 moves. The largest page still uses 374,432 of 393,216
+bytes. The eleven tables yield 70 ORFC, 207 ORFB, 93 ORFA, 177 ORF9,
+76 ORF8, 1 ORF7, 7 ORF6, 12 ORF5 and 17 ORF1 pages.
+
+In Azahar, hold L and X and press Select at the diagnostic results
+screen. Check Thunder Punch, Water Gun, Conversion, Psywave and
+X-Scissor in singles, Sludge Wave, Blizzard and Magnitude in doubles,
+and Discharge in triples. In a trainer battle, check the individual
+lightning bolts in Thunder Punch. These checks cover sprite tracks.
+Retail random sequences, material wrap modes and mesh texture
+animation need separate verification.
 
 ### Animated attack attachments
 

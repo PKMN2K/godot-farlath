@@ -195,6 +195,9 @@ const POSE_HEADER := 48
 const ATTACK_CYCLES := "mte-attack-cycles.json"
 const CYCLES_DIGEST := "b33b115434370ebba511806ef45a85e824ee372159ec42c5ba38c8bfd78a39ab"
 const CYCLES := 0x4246524f
+const ATTACK_UV := "mte-attack-uv.json"
+const UV_DIGEST := "359140e9e15e69c4ac9bc28a2568b9ac7db824f157ae2bc9a052ad6c0f179b80"
+const TEXTURE := 0x4346524f
 const MOTION_BYTES := 16
 const LAUNCH_BYTES := 32
 const RUN_BYTES := 32
@@ -644,12 +647,55 @@ static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
 		at+=frames*20
 	return at==bytes.size()
 
-# ORFB keeps all earlier launch-relative offsets intact. Fill missing
-# path and pose directories with zeroes before adding the cycle directory.
-static func apply_cycles(bytes: PackedByteArray, base: int, packet: PackedByteArray) -> bool:
+static func _cycle_end(packet: PackedByteArray, pos: int, tiles: int) -> int:
+	var rows:=packet[pos+2]
+	var clock:=packet[pos+3]
+	var cells:=packet[pos+4]
+	var keys:=packet[pos+5]
+	var first:=packet.decode_u16(pos+6)
+	if rows>128 or keys>32 or not (rows or keys): return -1
+	var padded:=(rows+3)&~3
+	var at:=pos+8+padded
+	var end:=at+(12+16*keys if keys else 0)
+	if end>packet.size(): return -1
+	if rows:
+		if cells not in [2,4,8] or first+cells>tiles or (rows==1 and clock!=SIZE_AGE): return -1
+		for j in padded:
+			if packet[pos+8+j]>=(cells if j<rows else 1): return -1
+	elif clock or cells or first: return -1
+	if keys:
+		var prior:=-360
+		for j in keys+1:
+			if j:
+				var start:=packet.decode_s16(at)
+				var stop:=packet.decode_s16(at+2)
+				if start<prior or stop<start or stop>360: return -1
+				prior=start
+				at+=4
+			for axis in 3:
+				if not (absf(packet.decode_float(at+axis*4))<=64): return -1
+			at+=12
+	return end
+
+static func _uv_end(packet: PackedByteArray, pos: int) -> int:
+	var samples:=0
+	for j in 3:
+		var count:=packet[pos+2+j*2]
+		if count>128 or (not count and packet[pos+3+j*2]): return -1
+		samples+=count*(1 if j==2 else 2)
+	var end:=pos+28+4*samples
+	if not samples or end>packet.size(): return -1
+	for at in range(pos+8,end,4):
+		if not (absf(packet.decode_float(at))<=16): return -1
+	return end
+
+# ORFB and ORFC use the same sparse cue directory. Fill missing
+# directories with zeroes so offsets stay relative to the first launch.
+static func apply_cycles(bytes: PackedByteArray, base: int, packet: PackedByteArray, uv:=false) -> bool:
 	if base<131104 or base>bytes.size() or packet.is_empty(): return false
 	var format:=bytes.decode_u32(28)
-	if format not in [DIMENSIONS,SAMPLED_SIZES,SAMPLED_COLORS,ROTATION,PATHS,POSES]: return false
+	if format!=CYCLES and format not in [DIMENSIONS,SAMPLED_SIZES,SAMPLED_COLORS,ROTATION,PATHS,POSES]: return false
+	if format==CYCLES and not uv: return false
 	var count:=bytes.decode_u32(8)
 	if count<1 or count>512: return false
 	var seq:=131104+count*20+bytes.decode_u32(12)*8
@@ -657,8 +703,12 @@ static func apply_cycles(bytes: PackedByteArray, base: int, packet: PackedByteAr
 	if seq+16>base: return false
 	var grid:=bytes.decode_u32(seq+4)
 	if grid not in [4,8,16]: return false
-	var padding:=count*(0 if format==POSES else (4 if format==PATHS else ORBIT_BYTES+4))
-	var launches:=base+count*(RUN_BYTES+CURVE_BYTES+MOTION_BYTES+ORBIT_BYTES+4)-padding
+	var prior:=0
+	if format==PATHS: prior=ORBIT_BYTES
+	if format==POSES: prior=ORBIT_BYTES+4
+	if format==CYCLES: prior=ORBIT_BYTES+8
+	var padding:=count*(ORBIT_BYTES+(8 if uv else 4)-prior)
+	var launches:=base+count*(RUN_BYTES+CURVE_BYTES+MOTION_BYTES+prior)
 	if launches>bytes.size() or (bytes.size()-launches)%4: return false
 	if bytes.size()+padding+count*4+packet.size()>393216: return false
 	var directory:=PackedByteArray()
@@ -668,35 +718,11 @@ static func apply_cycles(bytes: PackedByteArray, base: int, packet: PackedByteAr
 	while pos<packet.size():
 		if pos+8>packet.size(): return false
 		var index:=packet.decode_u16(pos)
-		var rows:=packet[pos+2]
-		var clock:=packet[pos+3]
-		var cells:=packet[pos+4]
-		var keys:=packet[pos+5]
-		var first:=packet.decode_u16(pos+6)
-		if index<=previous or index>=count or rows>128 or keys>32 or not (rows or keys): return false
+		if index<=previous or index>=count: return false
 		var run:=base+index*RUN_BYTES
 		if not (bytes.decode_u16(run+30)&4) or not bytes.decode_u16(run+2): return false
-		var padded:=(rows+3)&~3
-		var at:=pos+8+padded
-		var end:=at+(12+16*keys if keys else 0)
-		if end>packet.size(): return false
-		if rows:
-			if cells not in [2,4,8] or first+cells>grid*grid or (rows==1 and clock!=SIZE_AGE): return false
-			for j in padded:
-				if packet[pos+8+j]>=(cells if j<rows else 1): return false
-		elif clock or cells or first: return false
-		if keys:
-			var prior:=-360
-			for j in keys+1:
-				if j:
-					var start:=packet.decode_s16(at)
-					var stop:=packet.decode_s16(at+2)
-					if start<prior or stop<start or stop>360: return false
-					prior=start
-					at+=4
-				for axis in 3:
-					if not (absf(packet.decode_float(at+axis*4))<=64): return false
-				at+=12
+		var end:=_uv_end(packet,pos) if uv else _cycle_end(packet,pos,grid*grid)
+		if end<0: return false
 		directory.encode_u32(padding+index*4,bytes.size()-launches+pos)
 		previous=index
 		pos=end
@@ -705,11 +731,11 @@ static func apply_cycles(bytes: PackedByteArray, base: int, packet: PackedByteAr
 	bytes.append_array(directory)
 	bytes.append_array(payload)
 	bytes.append_array(packet)
-	bytes.encode_u32(28,CYCLES)
+	bytes.encode_u32(28,TEXTURE if uv else CYCLES)
 	return true
 
 # The first 64 characters bind these modes to one exact compressed page.
-static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}, paths: Dictionary={}, poses: Dictionary={}, cycles: Dictionary={}) -> bool:
+static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}, paths: Dictionary={}, poses: Dictionary={}, cycles: Dictionary={}, uv_tracks: Dictionary={}) -> bool:
 	var modes=row.get("surface_modes",{})
 	if not modes is Dictionary: return false
 	if not modes.has(part): return true
@@ -748,7 +774,8 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 		if rotations.has(digest) and not apply_rotation(bytes,base,Marshalls.base64_to_raw(rotations[digest])): return false
 		if paths.has(digest) and not apply_paths(bytes,base,Marshalls.base64_to_raw(paths[digest])): return false
 		if poses.has(digest) and not apply_poses(bytes,base,Marshalls.base64_to_raw(poses[digest])): return false
-		if cycles.has(digest): return apply_cycles(bytes,base,Marshalls.base64_to_raw(cycles[digest]))
+		if cycles.has(digest) and not apply_cycles(bytes,base,Marshalls.base64_to_raw(cycles[digest])): return false
+		if uv_tracks.has(digest): return apply_cycles(bytes,base,Marshalls.base64_to_raw(uv_tracks[digest]),true)
 		return true
 	return true
 

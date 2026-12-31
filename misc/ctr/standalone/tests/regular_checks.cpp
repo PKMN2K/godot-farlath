@@ -1814,6 +1814,7 @@ static int sampled_pages, sampled_cues, sampled_births;
 static int paint_pages, paint_cues, paint_births, sampled_rgb, sampled_alpha;
 static int rotation_pages, rotation_cues, rotation_births, rotation_modes[5];
 static int path_pages, path_cues, path_births, velocity_cues, delta_cues, orbit_cues;
+static int uv_pages, uv_cues, uv_births, uv_offsets, uv_scales, uv_angles;
 static int cycle_pages, sheet_cues, sheet_births, angle_cues, angle_births;
 static int pose_pages, pose_cues, pose_births, plane_cues, scaled_orbits, animated_orbits;
 static int repeat_cues, repeat_births, lifetime_cues, lifetime_births;
@@ -1830,12 +1831,29 @@ static void exercise_particle_clock(const MovePresentation *fx) {
 	int prior_turns = rotation_cues;
 	int prior_paths = path_cues;
 	int prior_poses = pose_cues;
-	cycle_pages += fx->cycled();
+	int prior_cycles = sheet_cues + angle_cues;
+	uv_pages += fx->textured();
 	for (unsigned i = 0; i < fx->count; ++i) {
 		const ParticleRun &run = fx->runs()[i];
 		if (!run.enabled) {
 			REQUIRE(fx->cues()[i].count || fx->cues()[i].scale == 256);
 			continue;
+		}
+		if (const ParticleUV *uv = fx->uv(i)) {
+			++uv_cues;
+			uv_births += run.count;
+			uv_offsets += uv->offset.count != 0;
+			uv_scales += uv->scale.count != 0;
+			uv_angles += uv->angle.count != 0;
+			const auto &b = fx->launches()[run.first];
+			const ParticleUVFrame frame = uv->sample(b.life * .5f, b.life, run.first);
+			bool bounded = true;
+			frame.polygons(false, false, uv->offset.count != 0, [&](const ParticleUVFrame::Vertex *poly, unsigned n) {
+				for (unsigned j = 0; j < n; ++j) {
+					bounded &= poly[j].u >= 0 && poly[j].u <= 1 && poly[j].v >= 0 && poly[j].v <= 1;
+				}
+			});
+			REQUIRE(bounded);
 		}
 		if (const ParticleCycle *cycle = fx->cycle(i)) {
 			if (cycle->count) {
@@ -1958,6 +1976,7 @@ static void exercise_particle_clock(const MovePresentation *fx) {
 		REQUIRE(!b.live(b.born - .5f) && b.live(b.born) && b.live(b.born + b.life - .5f) && !b.live(b.born + b.life));
 		REQUIRE(b.position(0, .5f) * 512 == b.path[1][0] && b.position(2, 1.f) * 512 == b.path[2][2]);
 	}
+	cycle_pages += sheet_cues + angle_cues != prior_cycles;
 	pose_pages += pose_cues != prior_poses;
 	path_pages += path_cues != prior_paths;
 	rotation_pages += rotation_cues != prior_turns;
@@ -1982,6 +2001,7 @@ static void exercise_ruby_attacks() {
 	paint_pages = paint_cues = paint_births = sampled_rgb = sampled_alpha = 0;
 	rotation_pages = rotation_cues = rotation_births = 0;
 	path_pages = path_cues = path_births = velocity_cues = delta_cues = orbit_cues = 0;
+	uv_pages = uv_cues = uv_births = uv_offsets = uv_scales = uv_angles = 0;
 	cycle_pages = sheet_cues = sheet_births = angle_cues = angle_births = 0;
 	pose_pages = pose_cues = pose_births = plane_cues = scaled_orbits = animated_orbits = 0;
 	for (int &mode : rotation_modes) {
@@ -2036,6 +2056,10 @@ static void exercise_ruby_attacks() {
 		} else {
 			REQUIRE(sized_cues == 8484 && sized_births == 178362);
 		}
+	}
+	if (uv_pages) {
+		REQUIRE(uv_pages == 70 && uv_cues == 164 && uv_births == 4627);
+		REQUIRE(uv_offsets == 32 && uv_scales == 27 && uv_angles == 116);
 	}
 	if (cycle_pages) {
 		REQUIRE(cycle_pages == 233 && sheet_cues == 1431 && sheet_births == 43653);
@@ -2266,7 +2290,8 @@ enum class MovePreview { MOTION,
 	ROTATION,
 	PATHS,
 	TUMBLE,
-	CYCLES };
+	CYCLES,
+	TEXTURE };
 static void preview_motion(MovePreview preview) {
 	static const struct Trial {
 		int serial, lanes;
@@ -2285,8 +2310,10 @@ static void preview_motion(MovePreview preview) {
 	static const Trial tumble[] = { { 360, 1 }, { 514, 1 }, { 520, 1 }, { 349, 1 }, { 557, 1 }, { 307, 2 }, { 542, 2 }, { 616, 2 }, { 572, 3 } };
 	// X + Y + Select covers sheet clocks and animated emitter angles.
 	static const Trial cycles[] = { { 172, 1 }, { 47, 1 }, { 521, 1 }, { 360, 1 }, { 126, 1 }, { 57, 2 }, { 542, 2 }, { 435, 2 }, { 572, 3 } };
+	// L + X + Select covers scrolling, rotating and mirrored texture coordinates.
+	static const Trial texture[] = { { 9, 1 }, { 55, 1 }, { 160, 1 }, { 149, 1 }, { 404, 1 }, { 482, 2 }, { 59, 2 }, { 222, 2 }, { 435, 3 } };
 	static_assert(sizeof(trials) == sizeof(sampled) && sizeof(trials) == sizeof(timed) &&
-			sizeof(trials) == sizeof(color) && sizeof(trials) == sizeof(rotation) && sizeof(trials) == sizeof(paths) && sizeof(trials) == sizeof(tumble) && sizeof(trials) == sizeof(cycles));
+			sizeof(trials) == sizeof(color) && sizeof(trials) == sizeof(rotation) && sizeof(trials) == sizeof(paths) && sizeof(trials) == sizeof(tumble) && sizeof(trials) == sizeof(cycles) && sizeof(trials) == sizeof(texture));
 	static unsigned index;
 	static enum { BEGIN,
 		INTRO,
@@ -2297,7 +2324,7 @@ static void preview_motion(MovePreview preview) {
 	if (state == FINISHED) {
 		return;
 	}
-	const Trial *sets[] = { trials, sampled, timed, color, rotation, paths, tumble, cycles };
+	const Trial *sets[] = { trials, sampled, timed, color, rotation, paths, tumble, cycles, texture };
 	const auto &test = sets[unsigned(preview)][index];
 	if (state == BEGIN) {
 		rng = 304831 + test.serial;
@@ -2340,7 +2367,9 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	static MovePreview selection;
 	int r = application_play(upper, lower, interactive ? held : 0, tx, ty);
 	if (frame > 30 && !problem && ruby_pages && !interactive && !preview && (held & KEY_SELECT)) {
-		if ((held & (KEY_X | KEY_Y)) == (KEY_X | KEY_Y)) {
+		if ((held & (KEY_L | KEY_X)) == (KEY_L | KEY_X)) {
+			selection = MovePreview::TEXTURE;
+		} else if ((held & (KEY_X | KEY_Y)) == (KEY_X | KEY_Y)) {
 			selection = MovePreview::CYCLES;
 		} else if (held & KEY_Y) {
 			selection = MovePreview::TUMBLE;

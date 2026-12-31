@@ -660,6 +660,152 @@ struct ParticleCycle {
 };
 static_assert(sizeof(EmitterAngle) == 16 && sizeof(ParticleCycle) == 8, "ORFB sheet and orientation layout");
 
+// ORFC samples texture coordinates on particle time. Offsets are in
+// units of the unscaled sprite. The texture pivot is the cell center.
+struct ParticleUVFrame {
+	float x, y, sx, sy, angle;
+	struct Vertex {
+		float x, y, u, v;
+	};
+	// Clip in texture space and interpolate the matching point on the
+	// original quad. A clipped convex quad has at most eight vertices.
+	static unsigned clip(const Vertex *in, unsigned count, Vertex *out, bool vertical, float edge, float sign) {
+		if (!count) {
+			return 0;
+		}
+		unsigned n = 0;
+		Vertex a = in[count - 1];
+		float da = sign * ((vertical ? a.v : a.u) - edge);
+		for (unsigned j = 0; j < count; ++j) {
+			Vertex b = in[j];
+			float db = sign * ((vertical ? b.v : b.u) - edge);
+			if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
+				float t = da / (da - db);
+				out[n++] = { a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), vertical ? a.u + t * (b.u - a.u) : edge, vertical ? edge : a.v + t * (b.v - a.v) };
+			}
+			if (db >= 0) {
+				out[n++] = b;
+			}
+			a = b;
+			da = db;
+		}
+		return n;
+	}
+	template <class Draw>
+	void polygons(bool flip_x, bool flip_y, bool scroll, Draw draw) const {
+		const float c = cosf(angle), s = sinf(angle);
+		float u0 = .5f - sx * x, v0 = .5f + sy * y;
+		// A scrolling sprite can cross a repeat boundary. Wrap locally,
+		// since wrapping the entire atlas would expose unrelated tiles.
+		if (scroll) {
+			u0 -= floorf(u0);
+			v0 -= floorf(v0);
+		}
+		Vertex quad[4];
+		float left = u0, right = u0, low = v0, high = v0;
+		for (int n = 0; n < 4; ++n) {
+			float px = n == 1 || n == 2 ? 1.f : 0.f, py = n >= 2 ? 1.f : 0.f;
+			float a = (px - .5f) * (flip_x ? -1.f : 1.f);
+			float b = (py - .5f) * (flip_y ? -1.f : 1.f);
+			float u = u0 + sx * (c * a + s * b);
+			float v = v0 + sy * (c * b - s * a);
+			quad[n] = { px, py, u, v };
+			left = fminf(left, u);
+			right = fmaxf(right, u);
+			low = fminf(low, v);
+			high = fmaxf(high, v);
+		}
+		if (left >= 0 && right <= 1 && low >= 0 && high <= 1) {
+			draw(quad, 4);
+			return;
+		}
+		// The scrolling tracks span at most two cells on either axis.
+		// Rotated cutouts stay within the original sprite's footprint.
+		const int first_x = scroll && left < 0 ? -1 : 0;
+		const int first_y = scroll && low < 0 ? -1 : 0;
+		const int last_x = scroll && right > 1 ? 1 : 0;
+		const int last_y = scroll && high > 1 ? 1 : 0;
+		for (int j = first_y; j <= last_y; ++j) {
+			for (int i = first_x; i <= last_x; ++i) {
+				Vertex a[8], b[8];
+				unsigned n = clip(quad, 4, a, false, i, 1);
+				n = clip(a, n, b, false, i + 1, -1);
+				n = clip(b, n, a, true, j, 1);
+				n = clip(a, n, b, true, j + 1, -1);
+				if (n < 3) {
+					continue;
+				}
+				for (unsigned k = 0; k < n; ++k) {
+					b[k].u = fminf(1, fmaxf(0, b[k].u - i));
+					b[k].v = fminf(1, fmaxf(0, b[k].v - j));
+				}
+				draw(b, n);
+			}
+		}
+	}
+};
+
+struct ParticleUV {
+	struct Track {
+		uint8_t count, clock;
+	};
+	uint16_t cue;
+	Track offset, scale, angle;
+	float initial[5];
+	const float *rows() const { return reinterpret_cast<const float *>(this + 1); }
+	unsigned samples() const { return 2u * (offset.count + scale.count) + angle.count; }
+	unsigned bytes() const { return sizeof(*this) + sizeof(float) * samples(); }
+	bool valid(unsigned index, unsigned available) const {
+		if (cue != index || !samples() || bytes() > available) {
+			return false;
+		}
+		for (Track track : { offset, scale, angle }) {
+			if (track.count > 128 || (!track.count && track.clock)) {
+				return false;
+			}
+		}
+		for (float value : initial) {
+			if (!(fabsf(value) <= 16)) {
+				return false;
+			}
+		}
+		for (unsigned i = 0; i < samples(); ++i) {
+			if (!(fabsf(rows()[i]) <= 16)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	ParticleUVFrame sample(float age, unsigned life, unsigned launch) const {
+		const float *p = rows();
+		auto read = [&](Track track, float &a, float *b) {
+			if (!track.count) {
+				return;
+			}
+			const unsigned width = b ? 2 : 1;
+			const float t = ParticleClock::row(track.clock, track.count, age, age / life, launch);
+			const float row = fmaxf(0, fminf(track.count - 1, t));
+			const unsigned i = unsigned(row);
+			const unsigned k = i + 1 < track.count ? i + 1 : i;
+			auto value = [&](unsigned axis) {
+				float first = p[i * width + axis];
+				return first + (row - i) * (p[k * width + axis] - first);
+			};
+			a = value(0);
+			if (b) {
+				*b = value(1);
+			}
+			p += track.count * width;
+		};
+		ParticleUVFrame frame = { initial[0], initial[1], initial[2], initial[3], initial[4] };
+		read(offset, frame.x, &frame.y);
+		read(scale, frame.sx, &frame.sy);
+		read(angle, frame.angle, nullptr);
+		return frame;
+	}
+};
+static_assert(sizeof(ParticleUV) == 28, "ORFC texture transform layout");
+
 struct ParticleSizeTrack {
 	enum : uint32_t { LIFE = ParticleClock::LIFE,
 		AGE = ParticleClock::AGE };
@@ -923,7 +1069,9 @@ struct MovePresentation {
 	static constexpr uint32_t PATHS = 0x3946524f;
 	static constexpr uint32_t POSES = 0x4146524f;
 	static constexpr uint32_t CYCLES = 0x4246524f;
-	bool cycled() const { return reserved == CYCLES; }
+	static constexpr uint32_t TEXTURE = 0x4346524f;
+	bool textured() const { return reserved == TEXTURE; }
+	bool cycled() const { return reserved == CYCLES || textured(); }
 	bool posed() const { return reserved == POSES || cycled(); }
 	bool paths() const { return reserved == PATHS || posed(); }
 	bool rotated() const { return reserved == ROTATION || paths(); }
@@ -964,7 +1112,17 @@ struct MovePresentation {
 		}
 		return reinterpret_cast<const ParticleCycle *>(reinterpret_cast<const uint8_t *>(launches()) + cycle_offsets()[i]);
 	}
+	const uint32_t *uv_offsets() const { return cycle_offsets() + count; }
+	const ParticleUV *uv(unsigned i) const {
+		if (!textured() || !uv_offsets()[i]) {
+			return nullptr;
+		}
+		return reinterpret_cast<const ParticleUV *>(reinterpret_cast<const uint8_t *>(launches()) + uv_offsets()[i]);
+	}
 	const ParticleLaunch *launches() const {
+		if (textured()) {
+			return reinterpret_cast<const ParticleLaunch *>(uv_offsets() + count);
+		}
 		if (cycled()) {
 			return reinterpret_cast<const ParticleLaunch *>(cycle_offsets() + count);
 		}
@@ -975,7 +1133,7 @@ struct MovePresentation {
 	}
 
 	bool valid_particles(unsigned bytes) const {
-		const unsigned header = count * (sizeof(ParticleRun) + (curved() ? sizeof(ParticleCurves) : 0) + (moving() ? sizeof(ParticleMotion) : 0) + (paths() ? sizeof(ParticleOrbit) : 0) + (posed() ? sizeof(uint32_t) : 0) + (cycled() ? sizeof(uint32_t) : 0));
+		const unsigned header = count * (sizeof(ParticleRun) + (curved() ? sizeof(ParticleCurves) : 0) + (moving() ? sizeof(ParticleMotion) : 0) + (paths() ? sizeof(ParticleOrbit) : 0) + (posed() ? sizeof(uint32_t) : 0) + (cycled() ? sizeof(uint32_t) : 0) + (textured() ? sizeof(uint32_t) : 0));
 		bool has_path = false;
 		if (!count || bytes < header) {
 			return false;
@@ -1143,6 +1301,26 @@ struct MovePresentation {
 					return false;
 				}
 				at += c->bytes();
+			}
+			if (reserved == CYCLES && at == begin) {
+				return false;
+			}
+		}
+		if (textured()) {
+			const unsigned begin = at;
+			for (unsigned i = 0; i < count; ++i) {
+				if (!uv_offsets()[i]) {
+					continue;
+				}
+				const ParticleRun &run = runs()[i];
+				if (!run.sized() || !run.count || uv_offsets()[i] != at || bytes - at < sizeof(ParticleUV)) {
+					return false;
+				}
+				const ParticleUV *transform = uv(i);
+				if (!transform->valid(i, bytes - at)) {
+					return false;
+				}
+				at += transform->bytes();
 			}
 			if (at == begin) {
 				return false;

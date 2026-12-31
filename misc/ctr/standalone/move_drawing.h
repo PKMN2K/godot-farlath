@@ -165,6 +165,7 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	ParticleSteps steps;
 	// The emitter draw is serial. Keep the 6 KiB scratch buffer off the ARM stack.
 	static ParticleOrbitSteps orbit_steps;
+	const ParticleUV *texture = fx.uv(i);
 	const ParticleCycle *cycle = fx.cycle(i);
 	const bool animated = cycle && cycle->keys;
 	const ParticlePose *pose = fx.pose(i);
@@ -377,6 +378,26 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 			}
 		}
 		uint32_t color = (ink(rgba) & 0xffffff) | (alpha << 24);
+		if (texture) {
+			ParticleUVFrame frame = texture->sample(age, particle.life, run.first + j);
+			frame.polygons(width < 0, height < 0, texture->offset.count != 0, [&](const ParticleUVFrame::Vertex *poly, unsigned n) {
+				if (cursor3d + int(3 * (n - 2)) > vertexLimit) {
+					return;
+				}
+				auto emit = [&](ParticleUVFrame::Vertex q) {
+					const Point a = corners[0], b = corners[1], d = corners[3];
+					auto interpolate = [&](float origin, float right, float top) { return origin + (right - origin) * q.x + (top - origin) * q.y; };
+					Point pos = pt(interpolate(a.x, b.x, d.x), interpolate(a.y, b.y, d.y), interpolate(a.z, b.z, d.z));
+					vertex(pos, u + q.u * w, v + q.v * w, color);
+				};
+				for (unsigned k = 2; k < n; ++k) {
+					emit(poly[0]);
+					emit(poly[k - 1]);
+					emit(poly[k]);
+				}
+			});
+			continue;
+		}
 		static const int order[] = { 0, 1, 2, 0, 2, 3 };
 		for (int n : order) {
 			bool right = (n == 1 || n == 2) != (width < 0);

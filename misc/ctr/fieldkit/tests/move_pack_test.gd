@@ -249,6 +249,27 @@ func _check_omega() -> void:
 		broken[k]=255
 		var original:=painted.duplicate()
 		assert(not Profiles.apply_cycles(original,plain.size(),broken) and original==painted)
+	var uv:=PackedByteArray()
+	uv.resize(44)
+	uv[2]=2
+	uv[3]=255
+	uv.encode_float(16,0.25)
+	uv.encode_float(20,1.0)
+	uv.encode_float(28,-1.5)
+	uv.encode_float(36,1.5)
+	for page in [painted,cycled]:
+		var result: PackedByteArray=page.duplicate()
+		assert(Profiles.apply_cycles(result,plain.size(),uv,true))
+		assert(result.decode_u32(28)==Profiles.TEXTURE and result.slice(result.size()-44)==uv)
+		assert(not Profiles.apply_cycles(result,plain.size(),uv,true))
+		for k in [0,2,5,8,28]:
+			var broken:=uv.duplicate()
+			if k<8: broken[k]=255
+			else: broken.encode_float(k,NAN)
+			var original: PackedByteArray=page.duplicate()
+			assert(not Profiles.apply_cycles(original,plain.size(),broken,true) and original==page)
+		for bad in [uv+uv,uv.slice(0,43),PackedByteArray()]:
+			assert(not Profiles.apply_cycles(page.duplicate(),plain.size(),bad,true))
 	var angles:=PackedByteArray()
 	angles.resize(36)
 	angles[5]=1
@@ -454,6 +475,14 @@ func _check_particle_pack(path: String) -> void:
 		assert(not poses.is_empty() and FileAccess.get_sha256(cycle_file)==Profiles.CYCLES_DIGEST)
 		cycles=JSON.parse_string(FileAccess.get_file_as_string(cycle_file))
 		assert(cycles.size()==233)
+	var uv_tracks: Dictionary={}
+	var uv_file:=OS.get_environment("MTE_CTR_HOME").path_join(Profiles.ATTACK_UV)
+	if FileAccess.file_exists(uv_file):
+		assert(not cycles.is_empty() and FileAccess.get_sha256(uv_file)==Profiles.UV_DIGEST)
+		uv_tracks=JSON.parse_string(FileAccess.get_file_as_string(uv_file))
+		assert(uv_tracks.size()==70)
+	var uv_cues:=0
+	var uv_launches:=0
 	var sheet_cues:=0
 	var angle_cues:=0
 	var cycle_births:=0
@@ -492,11 +521,13 @@ func _check_particle_pack(path: String) -> void:
 			var seq:=int(part) if part.is_valid_int() else 0
 			assert(Profiles.valid_presentation(bytes,int(row.serial),part=="alternate",seq))
 			var start:=bytes.size()
-			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors,rotations,paths,poses,cycles))
+			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors,rotations,paths,poses,cycles,uv_tracks))
 			var keyed:=curves.has(text.sha256_text())
 			var format:=Profiles.MOTION if not motions.is_empty() else (Profiles.CURVES if keyed else Profiles.PARTICLES)
-			var cycled:=bytes.decode_u32(28)==Profiles.CYCLES
-			assert(cycled==cycles.has(text.sha256_text()))
+			var textured:=bytes.decode_u32(28)==Profiles.TEXTURE
+			assert(textured==uv_tracks.has(text.sha256_text()))
+			var cycled:=textured or bytes.decode_u32(28)==Profiles.CYCLES
+			if not textured: assert(cycled==cycles.has(text.sha256_text()))
 			var posed:=cycled or bytes.decode_u32(28)==Profiles.POSES
 			if not cycled: assert(posed==poses.has(text.sha256_text()))
 			var directed:=posed or bytes.decode_u32(28)==Profiles.PATHS
@@ -517,8 +548,14 @@ func _check_particle_pack(path: String) -> void:
 			var orbit_base:=start+count*(Profiles.RUN_BYTES+Profiles.CURVE_BYTES+Profiles.MOTION_BYTES)
 			var pose_base:=orbit_base+(count*Profiles.ORBIT_BYTES if directed else 0)
 			var cycle_base:=pose_base+(count*4 if posed else 0)
-			var launch_base:=cycle_base+(count*4 if cycled else 0)
+			var uv_base:=cycle_base+(count*4 if cycled else 0)
+			var launch_base:=uv_base+(count*4 if textured else 0)
 			for i in count:
+				if textured and bytes.decode_u32(uv_base+4*i):
+					var entry:=launch_base+bytes.decode_u32(uv_base+4*i)
+					assert(bytes.decode_u16(entry)==i)
+					uv_cues+=1
+					uv_launches+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
 				if cycled and bytes.decode_u32(cycle_base+4*i):
 					var entry:=launch_base+bytes.decode_u32(cycle_base+4*i)
 					assert(bytes.decode_u16(entry)==i)
@@ -597,6 +634,9 @@ func _check_particle_pack(path: String) -> void:
 			assert(facing_modes[1]==884 and facing_modes[2]==1190)
 			if not poses.is_empty():
 				assert(plane_cues==1040 and pose_births==19220)
+				if not uv_tracks.is_empty():
+					assert(uv_cues==164 and uv_launches==4627)
+					print("Verified UV tracks on 164 cues with 4627 launches.")
 				if not cycles.is_empty():
 					assert(sheet_cues==1431 and angle_cues==294 and cycle_births==50439 and largest==374432)
 					print("Verified 1431 texture sheets and 294 animated emitter rotations.")
