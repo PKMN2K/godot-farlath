@@ -89,6 +89,35 @@ class ParticleTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fx.read_size_samples(bad, 0, 8)
 
+    def test_paint_tables(self):
+        def packet(channels, samples, timing=b""):
+            desc = 16 + channels * 4
+            data = bytearray(desc + 40)
+            struct.pack_into("<I", data, 12, desc - 12)
+            offset = 36 + len(samples) * 4 if timing else 0
+            struct.pack_into("<9I", data, desc + 4, offset, len(samples) // channels, channels, channels,
+                             channels, 12, len(samples), 8, 1 if channels == 1 else 0x10101)
+            return data + struct.pack("<%df" % len(samples), *samples) + timing
+
+        fade = packet(1, [0, 0.25, 2])
+        rgb = packet(3, [1, 0, 0, 0, 0.5, 1], struct.pack("<If", 0x20000000, 1))
+        paint = {3: fx.read_paint_samples(rgb, 0, 3), 4: fx.read_paint_samples(fade, 0, 4)}
+        expected = struct.pack("<HBB3fHBB6f", 8, 3, 128, 0, .25, 2, 9, 2, 255, 1, 0, 0, 0, .5, 1)
+        self.assertEqual(fx.encode_paint(4, {}, paint), expected)
+        with self.assertRaises(ValueError):
+            fx.encode_paint(4, {4: []}, paint)
+        blank = bytearray(64)
+        struct.pack_into("<I", blank, 12, 16)
+        self.assertIsNone(fx.read_paint_samples(blank, 0, 3))
+        for raw, slot in [(fade[:-1], 4), (rgb[:-1], 3), (packet(1, [1, -1]), 4),
+                          (packet(1, [0, float("nan")]), 4), (packet(3, [0] * 387), 3),
+                          (packet(1, [0, 1], struct.pack("<If", 0x20000000, 1)), 4)]:
+            with self.assertRaises(ValueError):
+                fx.read_paint_samples(raw, 0, slot)
+        for phase in (0, 1):
+            track = packet(3, [1] * 9, struct.pack("<IfII", 0x40000000, 2, 7, phase))
+            self.assertEqual(fx.read_paint_samples(track, 0, 3)[:2], (3, 7 + 128 * phase))
+
     def test_motion_vectors(self):
         self.assertEqual((fx.MOTION.size, fx.LAUNCH.size), (16, 32))
         # Rotate the scaled vector before suppressing travel along the

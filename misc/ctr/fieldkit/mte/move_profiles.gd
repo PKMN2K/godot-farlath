@@ -178,6 +178,9 @@ const DIMENSIONS := 0x3546524f
 const SAMPLED_SIZES := 0x3646524f
 # The clock byte gives lifetime (0), a repeat period (1–127) or elapsed frames (128).
 const SIZE_AGE := 128
+const ATTACK_COLORS := "mte-attack-colors.json"
+const COLORS_DIGEST := "56c23817ec6fb2ae41d24782b15b725365e3db0f59c175f17c4ae9c0b754d401"
+const SAMPLED_COLORS := 0x3746524f
 const MOTION_BYTES := 16
 const LAUNCH_BYTES := 32
 const RUN_BYTES := 32
@@ -368,6 +371,57 @@ static func apply_sizes(bytes: PackedByteArray, base: int, sizes: PackedByteArra
 	bytes.encode_u32(28,DIMENSIONS if samples.is_empty() else SAMPLED_SIZES)
 	return true
 
+# ORF7 appends opacity and RGB rows after any ORF6 size rows. Check the
+# complete packet, including its ordering, before changing the page.
+static func apply_colors(bytes: PackedByteArray, base: int, packet: PackedByteArray) -> bool:
+	if base<131104 or base>bytes.size() or packet.is_empty(): return false
+	if bytes.decode_u32(28) not in [DIMENSIONS,SAMPLED_SIZES]: return false
+	var count:=bytes.decode_u32(8)
+	var curves:=base+count*RUN_BYTES
+	var launches:=curves+count*(CURVE_BYTES+MOTION_BYTES)
+	if count<1 or count>512 or launches>bytes.size(): return false
+	var pos:=0
+	var previous:=-1
+	var patches:=PackedInt32Array()
+	var samples:=PackedByteArray()
+	while pos<packet.size():
+		if pos+4>packet.size(): return false
+		var key:=packet.decode_u16(pos)
+		var index:=key>>1
+		var rgb:=key&1
+		var rows:=packet[pos+2]
+		var clock:=packet[pos+3]
+		pos+=4
+		if key<=previous or index>=count or rows<2 or rows>128: return false
+		if not rgb and clock>SIZE_AGE: return false
+		previous=key
+		var length:=rows*(12 if rgb else 4)
+		if pos+length>packet.size() or bytes.size()+samples.size()+length>393216: return false
+		var curve:=curves+index*CURVE_BYTES
+		if bytes.decode_u16(base+index*RUN_BYTES+30) not in [5,6]: return false
+		if bytes.decode_u32(curve)&(36 if rgb else 17): return false
+		for at in range(pos,pos+length,4):
+			var value:=packet.decode_float(at)
+			if not (0<=value and value<=2): return false
+		patches.append(curve)
+		patches.append(rgb)
+		patches.append(bytes.size()+samples.size()-launches)
+		patches.append(rows)
+		patches.append(clock)
+		samples.append_array(packet.slice(pos,pos+length))
+		pos+=length
+	for j in range(0,patches.size(),5):
+		var curve:=patches[j]
+		var rgb:=patches[j+1]
+		var at:=curve+(80 if rgb else 4)
+		bytes[curve]|=(32 if rgb else 16)
+		bytes.encode_u32(at,patches[j+2])
+		bytes.encode_u32(at+4,patches[j+3])
+		bytes.encode_u32(at+8,patches[j+4])
+	bytes.append_array(samples)
+	bytes.encode_u32(28,SAMPLED_COLORS)
+	return true
+
 static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
 	if bytes.size()<131104 or bytes.decode_u32(28)!=RUBY: return false
 	var count:=bytes.decode_u32(8)
@@ -392,7 +446,7 @@ static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
 	return at==bytes.size()
 
 # The first 64 characters bind these modes to one exact compressed page.
-static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}) -> bool:
+static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}) -> bool:
 	var modes=row.get("surface_modes",{})
 	if not modes is Dictionary: return false
 	if not modes.has(part): return true
@@ -426,7 +480,8 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 			if motion.is_empty(): return false
 		var base:=bytes.size()
 		if not append_particles(bytes,Marshalls.base64_to_raw(particles[digest]),tracks,motion): return false
-		if sizes.has(digest): return apply_sizes(bytes,base,Marshalls.base64_to_raw(sizes[digest]))
+		if sizes.has(digest) and not apply_sizes(bytes,base,Marshalls.base64_to_raw(sizes[digest])): return false
+		if colors.has(digest): return apply_colors(bytes,base,Marshalls.base64_to_raw(colors[digest]))
 		return true
 	return true
 

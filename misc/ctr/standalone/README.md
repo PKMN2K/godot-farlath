@@ -177,8 +177,9 @@ renderer still uses up to seven trail samples per travelling sprite.
 Install `mte-attack-curves.json` alongside the particle table and use
 the matching editor and two ARM programs. Rebuild each standalone game.
 The compiler requires the particle table and the `MTE-OR-CURVES/1`
-runtime marker for curved pages. Remove both the curve and motion tables
-to restore the previous particle renderer on the next build.
+runtime marker for curved pages. To compare with the earlier renderer,
+move the color, size, motion and curve tables out of the tools directory
+and rebuild.
 
 On a matching page with animation curves, ORF3 inserts a 148-byte
 record per cue after the run table and before the unchanged births.
@@ -221,8 +222,8 @@ other camera track. The original trigger for those two cameras is unverified.
 For both Standard and Large, install `mte-attack-motion.json` beside the
 particle, tint and curve tables. Update both ARM programs and the editor,
 then rebuild. The compiler checks the table digest, the original birth
-schedule and the `MTE-OR-MOTION/1` marker. Remove just the motion file
-and rebuild to compare against the previous curved pages.
+schedule and the `MTE-OR-MOTION/1` marker. Move the color, size and motion
+files aside and rebuild to compare against the previous curved pages.
 
 ORF4 stores a 16-byte drag and acceleration record per cue after the
 curves. Each 32-byte launch replaces the three sampled positions with an
@@ -267,7 +268,7 @@ the actual posed model.
 Install `mte-attack-sizes.json` with the particle, curve, motion and tint
 tables, both ARM programs and the matching editor scripts. Rebuild both
 Standard and Large. Projects that already contain the version 3 animations
-keep their move data. Remove only the sizes file and rebuild to compare
+keep their move data. Move the color and size files aside and rebuild to compare
 with ORF4. A mismatch between the table and the editor, a missing motion
 table or a runtime without `MTE-OR-SIZES/3` stops the build.
 
@@ -278,7 +279,8 @@ python3 misc/ctr/standalone/tools/attack_particles.py "$PACK" \
     --out "$MTE_CTR_HOME/mte-attack-particles.json" \
     --curves-out "$MTE_CTR_HOME/mte-attack-curves.json" \
     --motion-out "$MTE_CTR_HOME/mte-attack-motion.json" \
-    --sizes-out "$MTE_CTR_HOME/mte-attack-sizes.json"
+    --sizes-out "$MTE_CTR_HOME/mte-attack-sizes.json" \
+    --colors-out "$MTE_CTR_HOME/mte-attack-colors.json"
 ```
 
 Static node dimensions come from property 1 or the base vector in the
@@ -321,7 +323,8 @@ Bit 14 of the private run count prefixes a row count byte, a clock byte
 and 2–64 pairs of 32-bit floats. Bits 14 and 15 cannot both be set.
 The clock is 0 for lifetime, 1–127 for a repeat period and 128 for
 elapsed frames. Existing ORF6 pages have a zero in the clock word.
-On 175 pages, ORF6 appends the pairs in cue order after all launches.
+With the sizes table alone, ORF6 appends the pairs in cue order after
+all launches on 175 pages.
 Curve mask bit 3 repurposes three words of the size curve for the byte
 offset from the first launch, row count and clock. The ARM reader checks
 the complete tail before drawing. The other 468 particle pages remain
@@ -339,7 +342,8 @@ launches. Of those tracks, 256 use elapsed frames, 99 repeat and four
 scale to the particle lifetime. All 346 launches without a base size now
 have dimensions. Mesh and beam drawing stay on their existing paths.
 
-Run the private pack test above with and without the sizes file.
+Run the private pack test above with both tables, with sizes alone
+and with neither table.
 In Azahar, press Select after the diagnostic totals and check the spray
 layers in Waterfall, the changing flame sizes in Overheat, and the
 spread of Eruption on both double and triple fields.
@@ -358,6 +362,45 @@ Psychic's two groups of rings repeat every 13 frames. In doubles, check
 Air Cutter, Wide Guard and Parabolic Charge. In triples, check Dragon
 Ascent. Hidden Power, Wide Guard and both Dragon Ascent sequences have
 lifetime tracks. The preview plays the regular Dragon Ascent sequence.
+
+### Sampled particle color and opacity
+
+Install `mte-attack-colors.json` with the five earlier attack tables,
+matching editor scripts and both ARM programs. Standard and Large require
+`MTE-OR-COLORS/1` when the table is present. Rebuild each game. To
+compare with the size timing update, move just the colors file aside
+and rebuild. The converter requires `--sizes-out` with `--colors-out`.
+
+The converter reads RGB samples from slot 3 and opacity from slot 4.
+The six empty color descriptors in Ice Beam keep their existing tint.
+Each populated track uses elapsed frames, a repeat period or lifetime
+as in the size table. RGB also supports a staggered cycle (clock 129–254,
+period equal to the clock minus 128) and a fixed palette choice (255).
+The launch index selects the starting offset or palette row for the
+particle's entire life, including its trail. This keeps battle randomness
+independent of drawing. The sequence of random choices can differ from
+the original game. Interpolate before clamping, then combine the sampled
+opacity with the cue's overall fade.
+
+Each private record begins with a little-endian 16-bit key, then one byte
+each for row count and clock. The key is twice the zero-based cue index
+plus one for RGB. Records are strictly ordered. Each holds 2–128 rows of
+one or three 32-bit floats. ORF7 appends these samples after the launches
+and any ORF6 size pairs. Curve mask bits 4 and 5 select sampled opacity
+and RGB respectively. The matching curve's first three words store byte
+offset from the first launch, row count and clock. The reader rejects
+overlaps, gaps, conflicting curve flags and invalid samples.
+
+The pack has 126 RGB and 68 opacity tracks on 190 cues across 62 moves.
+They cover 6,386 launches and add 118,216 bytes. The largest page remains
+373,256 bytes. The complete set has 68 ORF7, 147 ORF6, 428 ORF5 and
+17 ORF1 pages.
+
+In Azahar, hold L and R and press Select on the diagnostic results
+screen. Check Psybeam, Ice Beam, Aurora Beam, Spore and Cosmic Power
+in singles, Razor Leaf, Heat Wave and Disarming Voice in doubles, and
+Diamond Storm in triples. In the release builds, select Aurora Beam in
+a trainer battle and check the color changes along the beam.
 
 ### Animated attack attachments
 

@@ -165,6 +165,36 @@ func _check_omega() -> void:
 	assert(series.decode_u32(plain.size()+64)==Profiles.LAUNCH_BYTES and series.decode_u32(plain.size()+68)==2)
 	assert(series.slice(constant.size())==sampled.slice(4,20))
 	assert(not Profiles.apply_sizes(moving.duplicate(),plain.size(),sampled))
+	var paint:=PackedByteArray()
+	paint.resize(40)
+	paint[2]=2
+	paint[3]=128
+	paint.encode_float(8,0.75)
+	paint[12]=1
+	paint[14]=2
+	paint[15]=255
+	paint.encode_float(16,1.0)
+	paint.encode_float(36,1.0)
+	var painted:=series.duplicate()
+	assert(Profiles.apply_colors(painted,plain.size(),paint))
+	assert(painted.decode_u32(28)==Profiles.SAMPLED_COLORS and painted.size()==series.size()+32)
+	var directory:=plain.size()+Profiles.RUN_BYTES
+	assert(painted.decode_u32(directory)==56)
+	assert(painted.decode_u32(directory+4)==Profiles.LAUNCH_BYTES+16)
+	assert(painted.decode_u32(directory+80)==Profiles.LAUNCH_BYTES+24)
+	assert(painted.decode_u32(directory+88)==255)
+	assert(painted.slice(series.size())==paint.slice(4,12)+paint.slice(16))
+	assert(not Profiles.apply_colors(sized.duplicate(),plain.size(),paint))
+	assert(not Profiles.apply_colors(painted,plain.size(),paint))
+	for invalid in [paint.slice(0,39),paint.slice(0,12)+paint,paint.slice(12)+paint.slice(0,12),PackedByteArray()]:
+		var before:=series.duplicate()
+		assert(not Profiles.apply_colors(before,plain.size(),invalid) and before==series)
+	for change in [[2,1],[3,129],[12,3],[14,129],[8,NAN],[36,-0.1],[16,2.1]]:
+		var bad:=paint.duplicate()
+		if change[0] in [2,3,12,14]: bad[change[0]]=change[1]
+		else: bad.encode_float(change[0],change[1])
+		var before:=series.duplicate()
+		assert(not Profiles.apply_colors(before,plain.size(),bad) and before==series)
 	for clock in [0,7,Profiles.SIZE_AGE]:
 		var timed:=sampled.duplicate()
 		timed[3]=clock
@@ -292,6 +322,17 @@ func _check_particle_pack(path: String) -> void:
 		assert(FileAccess.get_sha256(path_sizes)==Profiles.SIZE_DIGEST)
 		sizes=JSON.parse_string(FileAccess.get_file_as_string(path_sizes))
 		assert(sizes.size()==643)
+	var colors: Dictionary={}
+	var path_colors:=OS.get_environment("MTE_CTR_HOME").path_join(Profiles.ATTACK_COLORS)
+	if FileAccess.file_exists(path_colors):
+		assert(not sizes.is_empty() and FileAccess.get_sha256(path_colors)==Profiles.COLORS_DIGEST)
+		colors=JSON.parse_string(FileAccess.get_file_as_string(path_colors))
+		assert(colors.size()==68)
+	var paint_pages:=0
+	var paint_cues:=0
+	var paint_births:=0
+	var rgb_tracks:=0
+	var fade_tracks:=0
 	var sampled_pages:=0
 	var sampled_cues:=0
 	var sampled_births:=0
@@ -311,14 +352,16 @@ func _check_particle_pack(path: String) -> void:
 			var seq:=int(part) if part.is_valid_int() else 0
 			assert(Profiles.valid_presentation(bytes,int(row.serial),part=="alternate",seq))
 			var start:=bytes.size()
-			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes))
+			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors))
 			var keyed:=curves.has(text.sha256_text())
 			var format:=Profiles.MOTION if not motions.is_empty() else (Profiles.CURVES if keyed else Profiles.PARTICLES)
+			var painted:=bytes.decode_u32(28)==Profiles.SAMPLED_COLORS
 			var sampled:=bytes.decode_u32(28)==Profiles.SAMPLED_SIZES
-			if sampled:
-				assert(not sizes.is_empty())
-				sampled_pages+=1
-			else:
+			var prior_sizes:=sampled_cues
+			if painted:
+				assert(colors.has(text.sha256_text()))
+				paint_pages+=1
+			elif not sampled:
 				assert(bytes.decode_u32(28)==(Profiles.DIMENSIONS if not sizes.is_empty() else format))
 			if keyed: curved+=1
 			var count:=bytes.decode_u32(8)
@@ -327,11 +370,17 @@ func _check_particle_pack(path: String) -> void:
 					sized_cues+=1
 					sized_births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
 				births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
-				if keyed or sampled:
+				if keyed or sampled or painted:
 					var mask:=bytes.decode_u32(start+count*Profiles.RUN_BYTES+i*Profiles.CURVE_BYTES)
 					if mask: animated+=1
+					if mask&48:
+						assert(painted)
+						paint_cues+=1
+						paint_births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
+						if mask&16: fade_tracks+=1
+						if mask&32: rgb_tracks+=1
 					if mask&8:
-						assert(sampled and not mask&2)
+						assert((sampled or painted) and not mask&2)
 						sampled_cues+=1
 						var launches:=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
 						var clock:=bytes.decode_u32(start+count*Profiles.RUN_BYTES+i*Profiles.CURVE_BYTES+40)
@@ -340,6 +389,7 @@ func _check_particle_pack(path: String) -> void:
 						clock_counts[mode]+=1
 						clock_births[mode]+=launches
 						sampled_births+=launches
+			if sampled_cues>prior_sizes: sampled_pages+=1
 			checked+=1
 			largest=maxi(largest,bytes.size())
 	assert(checked==643 and births==178708)
@@ -350,7 +400,11 @@ func _check_particle_pack(path: String) -> void:
 			assert(sampled_pages==175 and sampled_cues==359 and sampled_births==4837)
 			assert(clock_counts==[256,99,4] and clock_births==[3128,1643,66])
 			print("Verified dimensions for %d cues and %d launches." % [sized_cues,sized_births])
-		assert(curved==640 and animated==(7857 if sizes.is_empty() else 7917))
+		if not colors.is_empty():
+			assert(paint_pages==68 and paint_cues==190 and paint_births==6386)
+			assert(rgb_tracks==126 and fade_tracks==68)
+			print("Verified 126 RGB and 68 opacity tracks for 6386 launches.")
+		assert(curved==640 and animated==(7857 if sizes.is_empty() else (7917 if colors.is_empty() else 7947)))
 		assert(largest==(366384 if motions.is_empty() else 373256))
 		if not motions.is_empty(): print("Verified motion on 643 pages. Largest page uses %d bytes." % largest)
 		print("Verified %d curve pages and %d animated cues." % [curved,animated])

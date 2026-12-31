@@ -167,39 +167,83 @@ SIZE_LIFE = 0
 SIZE_AGE = 0x80
 
 
-def read_size_samples(data, q, slot):
-    # 0x800001 is a vector table. The three floats at +16 are not the
-    # animation. The inline descriptor points at XYZ rows, including
-    # both endpoints. A second descriptor can request a timed loop.
-    if q < 0 or q + 68 > len(data) or slot not in (1, 8) or word(data, q + 12) != 16 or word(data, q + 28):
-        raise ValueError("Invalid sampled size command")
-    count, x, y, z, stride, values, offset, flags = struct.unpack_from("<8I", data, q + 36)
-    if (not 2 <= count <= 64 or (x, y, z, stride) != (3, 3, 3, 12)
-            or values != 3 * count or offset != 8 or flags != 0x10101
-            or q + 60 + offset + count * stride > len(data)):
-        raise ValueError("Invalid sampled size table")
-    # Without a descriptor the table is indexed by elapsed frames.
+# ORF7 reuses clocks 0..128. RGB can also select a fixed palette row
+# per launch, or repeat with an independently chosen initial phase.
+PALETTE = 255
+
+
+def sample_table(data, q, slot):
+    lanes = 1 if slot == 4 else 3
+    header = q + 16 + lanes * 4
+    if q < 0 or header + 36 > len(data) or word(data, q + 12) != header - q - 12 or word(data, header):
+        raise ValueError("Invalid particle sample descriptor")
+    count, x, y, z, stride, values, offset = struct.unpack_from("<7I", data, header + 8)
+    # Six Ice Beam color commands have no rows. Keep their static tint.
+    if slot == 3 and data[header:header + 36] == bytes(36):
+        return b"", 0, SIZE_AGE
+    first = header + 32 + offset
+    end = first + values * 4
+    limit = 64 if slot in (1, 8) else 128
+    if (not 2 <= count <= limit or (x, y, z, stride) != (lanes, lanes, lanes, 12)
+            or values != lanes * count or offset != 8 or end > len(data)
+            or word(data, header + 36) != (1 if lanes == 1 else 0x10101)):
+        raise ValueError("Invalid particle sample table")
     clock = SIZE_AGE
-    if word(data, q + 32):
-        at = pointer(data, q + 32)
-        if slot != 8 or at != q + 60 + offset + count * stride or at + 8 > len(data):
-            raise ValueError("Invalid size timing reference")
-        tag, end = struct.unpack_from("<If", data, at)
-        if end != count - 1:
-            raise ValueError("Invalid size timing endpoint")
+    if word(data, header + 4):
+        at = pointer(data, header + 4)
+        if slot == 1 or at != end or at + 8 > len(data):
+            raise ValueError("Invalid particle timing reference")
+        tag, last = struct.unpack_from("<If", data, at)
+        if last != count - 1:
+            raise ValueError("Invalid particle timing endpoint")
         if tag == 0x80000000:
             clock = SIZE_LIFE
+        elif tag == 0x20000000 and slot == 3:
+            clock = PALETTE
         elif tag == 0x40000000 and at + 16 <= len(data):
-            clock, random_start = struct.unpack_from("<II", data, at + 8)
-            if not 0 < clock < SIZE_AGE or random_start:
-                raise ValueError("Unsupported size repeat interval or offset")
+            period, stagger = struct.unpack_from("<II", data, at + 8)
+            if not 0 < period < SIZE_AGE or stagger not in (0, 1) or (stagger and (slot != 3 or period == 127)):
+                raise ValueError("Unsupported particle repeat interval or offset")
+            clock = period + SIZE_AGE * stagger
         else:
-            raise ValueError("Unsupported size timing descriptor")
+            raise ValueError("Unsupported particle timing descriptor")
+    return data[first:end], count, clock
+
+
+def read_size_samples(data, q, slot):
+    if slot not in (1, 8):
+        raise ValueError("Invalid sampled size slot")
+    rows, count, clock = sample_table(data, q, slot)
     scale = 0.01 if slot == 1 else 1.0
-    pairs = [tuple(v * scale for v in vector(data, q + 60 + offset + i * stride)[:2]) for i in range(count)]
+    pairs = [tuple(v * scale for v in vector(rows, i * 12)[:2]) for i in range(count)]
     if not all(0 <= v <= 64 for pair in pairs for v in pair):
         raise ValueError("Invalid sampled size")
     return pairs, clock
+
+
+def read_paint_samples(data, q, slot):
+    if slot not in (3, 4):
+        raise ValueError("Invalid sampled color or opacity slot")
+    rows, count, clock = sample_table(data, q, slot)
+    if not rows:
+        return None
+    if not all(0 <= value <= 2 for value, in struct.iter_unpack("<f", rows)):
+        raise ValueError("Invalid sampled color or opacity")
+    return count, clock, rows
+
+
+def encode_paint(index, tracks, paint):
+    packet = bytearray()
+    for slot in (4, 3):
+        if slot not in paint:
+            continue
+        if slot in tracks:
+            raise ValueError("Conflicting particle channels")
+        count, clock, rows = paint[slot]
+        # Sort by cue, then opacity before RGB. Keep the original floats.
+        packet.extend(struct.pack("<HBB", 2 * index + int(slot == 3), count, clock))
+        packet.extend(rows)
+    return packet
 
 
 def sampled(curve, channel):
@@ -241,6 +285,7 @@ class Node:
         self.velocities = []
         self.children = []
         self.tracks = {}
+        self.paint = {}
         self.sizes = [1.0] * 16
         self.alpha = [1.0] * 8
         for slot, pos in properties(data, n):
@@ -273,6 +318,12 @@ class Node:
                 # supplying a constant base for slot 8's multipliers.
                 curve = read_curve(data, q, 8)
                 self.dimension_curve = curve[:2] + [v * 0.01 for v in curve[2:]]
+            elif (slot, tag) in ((3, 0x800001), (4, 0x400001)):
+                table = read_paint_samples(data, q, slot)
+                if table is not None:
+                    if slot in self.paint:
+                        raise ValueError("Duplicate sampled particle channel")
+                    self.paint[slot] = table
             elif slot == 4 and tag == 0x200000:
                 self.tracks[4] = read_curve(data, q, 4)
                 self.alpha = sampled(self.tracks[4], 0)
@@ -509,7 +560,7 @@ def motion_vector(value, scale, angles, role):
     return result
 
 
-def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensions=None):
+def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensions=None, paint=None):
     count = word(page, 8)
     cues = [struct.unpack_from("<8HI", page, 131104 + 20 * i) for i in range(count)]
     runs, births = bytearray(), bytearray()
@@ -520,7 +571,7 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
     sequence = timeline_transforms(commands)
     instances = dimension_tracks(commands) if dimensions is not None else []
     sizes = [b"\0\0"] * count
-    sample_bytes = 0
+    sample_bytes = paint_bytes = 0
     for rid, records in itertools.groupby(enumerate(cues), lambda pair: pair[1][8]):
         group = list(records)
         if group[0][1][5]:
@@ -574,6 +625,18 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
                             counters["sampled_absolute" if node.absolute_samples else "sampled_scale"] += 1
                             counters["sampled_births"] += live_count
                             counters["new_tracks"] += int(not node.tracks)
+                if paint is not None and node.paint:
+                    if sizes[index] == b"\0\0":
+                        raise ValueError("Missing dimensions for sampled color or opacity")
+                    paint.extend(encode_paint(index, node.tracks, node.paint))
+                    counters["paint_cues"] += 1
+                    counters["new_animated"] += int(not node.tracks and not node.dimension_curve and not node.size_samples)
+                    counters["paint_births"] += live_count
+                    for slot, (rows, clock, channel) in node.paint.items():
+                        paint_bytes += len(channel)
+                        label = "sampled_rgb" if slot == 3 else "sampled_alpha"
+                        counters[label] += 1
+                        counters[label + "_births"] += live_count
                 if curves is not None and node.tracks:
                     curves[index * CURVES.size : (index + 1) * CURVES.size] = encode_curves(node.tracks)
                     counters["animated"] += 1
@@ -626,6 +689,11 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
         if sample_bytes:
             counters["sampled_pages"] += 1
             counters["sample_bytes"] += sample_bytes
+        if paint_bytes:
+            counters["paint_pages"] += 1
+            counters["paint_bytes"] += paint_bytes
+            counters["combined_pages"] += int(sample_bytes > 0)
+            upgraded += paint_bytes
         if upgraded + sample_bytes > 393216:
             raise ValueError("Motion page exceeds the standalone attack buffer")
         counters["motion_delta"] += upgraded - size
@@ -641,7 +709,7 @@ def serialize(table):
     return (json.dumps(table, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
 
 
-def build(root, curve_table=None, motion_table=None, dimension_table=None):
+def build(root, curve_table=None, motion_table=None, dimension_table=None, paint_table=None):
     moves = json.loads((root / "MTE/moves.json").read_text("utf-8"))
     commands = json.loads((root / "Source/OmegaRuby/Attack-cues.json").read_text("utf-8"))
     folder = root / "Source/OmegaRuby/Banks/Emitters"
@@ -663,7 +731,10 @@ def build(root, curve_table=None, motion_table=None, dimension_table=None):
             curves = bytearray() if curve_table is not None else None
             motion = bytearray() if motion_table is not None else None
             sizes = bytearray() if dimension_table is not None else None
-            payload = bake_page(raw, banks, timeline, counters, curves, motion, sizes)
+            paint = bytearray() if paint_table is not None else None
+            payload = bake_page(raw, banks, timeline, counters, curves, motion, sizes, paint)
+            if paint:
+                paint_table[digest] = base64.b64encode(paint).decode("ascii")
             if sizes is not None:
                 dimension_table[digest] = base64.b64encode(sizes).decode("ascii")
             if motion is not None:
@@ -682,19 +753,27 @@ if __name__ == "__main__":
     parser.add_argument("--curves-out", type=Path, help="Also emit per-particle size, opacity and color tracks")
     parser.add_argument("--motion-out", type=Path, help="Also emit launch positions, velocities, drag and forces")
     parser.add_argument("--sizes-out", type=Path, help="Also emit per-instance source dimensions for particle cues")
+    parser.add_argument("--colors-out", type=Path, help="Also emit sampled RGB and opacity tracks")
     args = parser.parse_args()
+    paint: Dict[str, str] = {}
     sizes: Dict[str, str] = {}
     tracks: Dict[str, str] = {}
     motions: Dict[str, str] = {}
-    paths = [p.resolve() for p in (args.out, args.curves_out, args.motion_out, args.sizes_out) if p]
+    paths = [p.resolve() for p in (args.out, args.curves_out, args.motion_out, args.sizes_out, args.colors_out) if p]
     if len(set(paths)) != len(paths):
         parser.error("Choose different files for each output")
     if args.motion_out and not args.curves_out:
         parser.error("--motion-out also requires --curves-out")
     if args.sizes_out and not args.motion_out:
         parser.error("--sizes-out also requires --motion-out")
+    if args.colors_out and not args.sizes_out:
+        parser.error("--colors-out also requires --sizes-out")
     content = build(args.pack, tracks if args.curves_out else None, motions if args.motion_out else None,
-                    sizes if args.sizes_out else None)
+                    sizes if args.sizes_out else None, paint if args.colors_out else None)
+    if args.colors_out:
+        channels = serialize(paint)
+        args.colors_out.write_bytes(channels)
+        print(len(paint), "sampled color and opacity pages", hashlib.sha256(channels).hexdigest())
     if args.sizes_out:
         packed = serialize(sizes)
         args.sizes_out.write_bytes(packed)

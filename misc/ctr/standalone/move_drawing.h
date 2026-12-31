@@ -133,6 +133,8 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	const MoveCue &cue = fx.cues()[i];
 	const ParticleRun &run = fx.runs()[i];
 	const ParticleCurves *curves = fx.curved() ? fx.curves() + i : nullptr;
+	const bool sampled_alpha = curves && (curves->mask & ParticleCurves::SAMPLED_ALPHA);
+	const bool sampled_rgb = curves && (curves->mask & ParticleCurves::SAMPLED_RGB);
 	const bool keyed_alpha = curves && (curves->mask & ParticleCurves::ALPHA);
 	const bool keyed_size = curves && (curves->mask & ParticleCurves::SIZE);
 	const bool sampled_size = curves && (curves->mask & ParticleCurves::SAMPLED_SIZE);
@@ -168,7 +170,8 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		float phase = age / particle.life;
 		// Keep the midpoint for legacy one-frame envelopes. Sample tables have their own clocks.
 		float t = particle.life == 1 ? .5f : phase;
-		float opacity = keyed_alpha ? 255.f * ParticleCurves::clamp_channel(curves->opacity.sample(t)) : ParticleRun::sample(run.alpha, t);
+		float opacity = sampled_alpha ? 255.f * curves->sampled_opacity(fx.launches(), age, phase)
+									  : keyed_alpha ? 255.f * ParticleCurves::clamp_channel(curves->opacity.sample(t)) : ParticleRun::sample(run.alpha, t);
 		float width, height;
 		if (sampled_size) {
 			const ParticleSize size = curves->series.sample(fx.launches(), age, phase);
@@ -188,7 +191,9 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		const AttackKey &key = keys[sample.frame];
 		const AttackKey &next = sample.frame + 1 < length ? keys[sample.frame + 1] : key;
 		uint32_t rgba = sample.tint(key.rgba, next.rgba);
-		if (curves) {
+		if (sampled_rgb) {
+			rgba = curves->sampled_tint(rgba, fx.launches(), age, phase, run.first + j);
+		} else if (curves) {
 			rgba = curves->tint(rgba, t);
 		}
 		unsigned alpha = unsigned(((rgba >> 24) * opacity) / 255.f + .5f);

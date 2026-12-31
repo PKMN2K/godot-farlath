@@ -212,6 +212,62 @@ static void test_particle_motion() {
 	keys[2].x = __builtin_nanf("");
 	assert(!fx.valid(extended));
 	keys[2].x = .5f;
+	// ORF7 can overlay both channels on a cue that already has ORF6 rows.
+	const unsigned start = extended - (bytes - 2 * sizeof(ParticleLaunch));
+	const unsigned full = extended + 8 * sizeof(float);
+	auto *values = reinterpret_cast<float *>(data + extended);
+	values[0] = 0;
+	values[1] = 2;
+	values[2] = values[7] = 1;
+	curve.mask |= ParticleCurves::PAINT;
+	curve.fade = { start, 2, ParticleClock::AGE };
+	curve.rgb = { start + 8, 2, ParticleClock::LIFE };
+	assert(!fx.valid(full));
+	fx.reserved = MovePresentation::SAMPLED_COLORS;
+	assert(fx.valid(full) && !fx.valid(full - 1) && !fx.valid(full + 4));
+	assert(curve.sampled_opacity(b, .25f, 0) == .5f && curve.sampled_opacity(b, 3, 0) == 1);
+	assert(curve.sampled_tint(0x70ffffff, b, 4, .5f, 0) == 0x70800080);
+	assert(curve.sampled_tint(0x70ffffff, b, 4, 1, 0) == 0x700000ff);
+	curve.rgb.clock = ParticleClock::PALETTE;
+	unsigned seen = 0;
+	for (unsigned j = 0; j < 24; ++j) {
+		uint32_t tint = curve.sampled_tint(0x70000000, b, 0, 0, j);
+		assert(tint == curve.sampled_tint(0x70ffffff, b, 9, .95f, j));
+		assert(tint == 0x70ff0000 || tint == 0x700000ff);
+		seen |= tint;
+	}
+	assert(seen == 0x70ff00ff);
+	curve.rgb.clock = 128 + 7;
+	assert(fx.valid(full));
+	for (unsigned j = 0; j < 12; ++j) {
+		assert(curve.rgb.position(.5f, .1f, j) == curve.rgb.position(7.5f, .4f, j));
+	}
+	curve.rgb.clock = 256;
+	assert(!fx.valid(full));
+	curve.rgb.clock = 4;
+	assert(curve.rgb.position(4, .25f, 0) == 0 && curve.rgb.position(2, .1f, 0) == .5f);
+	for (unsigned bit : { 1u, 4u, 64u }) {
+		curve.mask |= bit;
+		assert(!fx.valid(full));
+		curve.mask &= ~bit;
+	}
+	curve.fade.clock = 129;
+	assert(!fx.valid(full));
+	curve.fade.clock = 0;
+	curve.rgb.offset = start;
+	assert(!fx.valid(full));
+	curve.rgb.offset = start + 8;
+	for (float bad : { -1.f, 3.f, __builtin_nanf("") }) {
+		values[7] = bad;
+		assert(!fx.valid(full));
+	}
+	values[7] = 1;
+	curve.mask = ParticleCurves::SAMPLED_SIZE;
+	curve.opacity = {};
+	curve.color = {};
+	assert(!fx.valid(extended)); // An ORF7 page needs at least one color or fade track.
+	fx.reserved = MovePresentation::SAMPLED_SIZES;
+	assert(fx.valid(extended));
 	run.enabled = ParticleRun::ATTACHED;
 	assert(!fx.valid(extended));
 	curve = {};

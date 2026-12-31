@@ -285,10 +285,33 @@ struct ParticleSize {
 	bool valid() const { return x >= 0 && x <= 64 && y >= 0 && y <= 64; }
 };
 
+// Shared by ORF6 size tracks and ORF7 opacity and RGB tracks.
+// A per-launch palette selection must stay stable between draw calls.
+// Derive it from the launch index without advancing the battle RNG.
+struct ParticleClock {
+	enum : uint32_t { LIFE = 0, AGE = 128, PALETTE = 255 };
+	static float row(unsigned clock, unsigned count, float age, float phase, unsigned launch) {
+		if (clock == AGE) {
+			return age;
+		}
+		if (clock == LIFE) {
+			return phase * (count - 1);
+		}
+		if (clock > AGE) {
+			uint32_t pick = (launch + 1) * 2654435769u;
+			pick ^= pick >> 16;
+			if (clock == PALETTE) {
+				return float(pick % count);
+			}
+			clock -= AGE;
+			age += float(pick % clock);
+		}
+		return (fmodf(age, float(clock)) / float(clock)) * (count - 1);
+	}
+};
+
 struct ParticleSizeTrack {
-	// Zero preserves normalized playback on existing ORF6 pages.
-	// Values between LIFE and AGE give the period in source frames.
-	enum : uint32_t { LIFE = 0, AGE = 128 };
+	enum : uint32_t { LIFE = ParticleClock::LIFE, AGE = ParticleClock::AGE };
 	uint32_t offset, count, clock;
 	bool valid() const { return count >= 2 && count <= 64 && clock <= AGE; }
 	const ParticleSize *data(const ParticleLaunch *base) const {
@@ -296,13 +319,7 @@ struct ParticleSizeTrack {
 	}
 	ParticleSize sample(const ParticleLaunch *base, float age, float phase) const {
 		const ParticleSize *keys = data(base);
-		float t = age;
-		if (clock == LIFE) {
-			t = phase * (count - 1);
-		} else if (clock != AGE) {
-			// Wrap the individual particle, including fractional draw times.
-			t = (fmodf(age, float(clock)) / float(clock)) * (count - 1);
-		}
+		const float t = ParticleClock::row(clock, count, age, phase, 0);
 		if (t <= 0) {
 			return keys[0];
 		}
@@ -316,21 +333,73 @@ struct ParticleSizeTrack {
 };
 static_assert(sizeof(ParticleSize) == 8, "ORF6 size sample layout");
 
+// ORF7 stores original float samples after the optional ORF6 size rows.
+// Descriptors reuse the space of the corresponding piecewise curve.
+template <unsigned Channels>
+struct ParticlePaintTrack {
+	uint32_t offset, count, clock;
+	bool valid() const {
+		return count >= 2 && count <= 128 && clock <= (Channels == 3 ? ParticleClock::PALETTE : ParticleClock::AGE);
+	}
+	const float *data(const ParticleLaunch *base) const {
+		return reinterpret_cast<const float *>(reinterpret_cast<const uint8_t *>(base) + offset);
+	}
+	bool consume(const ParticleLaunch *base, unsigned &at, unsigned bytes) const {
+		const unsigned values = count * Channels;
+		if (offset != at || at > bytes || values > (bytes - at) / sizeof(float)) {
+			return false;
+		}
+		const float *v = data(base);
+		for (unsigned j = 0; j < values; ++j) {
+			if (!(v[j] >= 0 && v[j] <= 2)) {
+				return false;
+			}
+		}
+		at += values * sizeof(float);
+		return true;
+	}
+	float position(float age, float phase, unsigned launch) const {
+		return ParticleClock::row(clock, count, age, phase, launch);
+	}
+	float sample(const ParticleLaunch *base, float t, unsigned channel = 0) const {
+		const float *v = data(base) + channel;
+		if (t <= 0) {
+			return v[0];
+		}
+		if (t >= count - 1) {
+			return v[(count - 1) * Channels];
+		}
+		unsigned i = unsigned(t);
+		v += i * Channels;
+		return v[0] + (v[Channels] - v[0]) * (t - i);
+	}
+};
+
 struct ParticleCurves {
 	enum { ALPHA = 1,
 		SIZE = 2,
 		COLOR = 4,
-		SAMPLED_SIZE = 8 };
+		SAMPLED_SIZE = 8,
+		SAMPLED_ALPHA = 16,
+		SAMPLED_RGB = 32,
+		PAINT = SAMPLED_ALPHA | SAMPLED_RGB };
 	uint32_t mask;
-	ParticleCurve<1> opacity;
+	union {
+		ParticleCurve<1> opacity;
+		ParticlePaintTrack<1> fade;
+	};
 	union {
 		ParticleCurve<2> size;
 		ParticleSizeTrack series;
 	};
-	ParticleCurve<3> color;
+	union {
+		ParticleCurve<3> color;
+		ParticlePaintTrack<3> rgb;
+	};
 
 	bool valid() const {
-		if (mask > 15 || !opacity.valid() || !color.valid()) {
+		if (mask > 63 || (mask & SAMPLED_ALPHA ? (mask & ALPHA) || !fade.valid() : !opacity.valid()) ||
+				(mask & SAMPLED_RGB ? (mask & COLOR) || !rgb.valid() : !color.valid())) {
 			return false;
 		}
 		return mask & SAMPLED_SIZE ? !(mask & SIZE) && series.valid() : size.valid();
@@ -338,6 +407,17 @@ struct ParticleCurves {
 	static float clamp_channel(float value) {
 		return value <= 0 ? 0 : value >= 1 ? 1
 										   : value;
+	}
+	float sampled_opacity(const ParticleLaunch *base, float age, float phase) const {
+		return clamp_channel(fade.sample(base, fade.position(age, phase, 0)));
+	}
+	uint32_t sampled_tint(uint32_t rgba, const ParticleLaunch *base, float age, float phase, unsigned launch) const {
+		const float t = rgb.position(age, phase, launch);
+		uint32_t result = 0;
+		for (unsigned ch = 0; ch < 3; ++ch) {
+			result = (result << 8) | unsigned(255.f * clamp_channel(rgb.sample(base, t, ch)) + .5f);
+		}
+		return (rgba & 0xff000000u) | result;
 	}
 	// A keyed color replaces the clustered RGB approximation. The original
 	// cue still controls its overall fade. Static tints survive unchanged.
@@ -487,7 +567,9 @@ struct MovePresentation {
 	static constexpr uint32_t MOTION = 0x3446524f;
 	static constexpr uint32_t DIMENSIONS = 0x3546524f;
 	static constexpr uint32_t SAMPLED_SIZES = 0x3646524f;
-	bool dimensions() const { return reserved == DIMENSIONS || reserved == SAMPLED_SIZES; }
+	static constexpr uint32_t SAMPLED_COLORS = 0x3746524f;
+	bool sampled() const { return reserved == SAMPLED_SIZES || reserved == SAMPLED_COLORS; }
+	bool dimensions() const { return reserved == DIMENSIONS || sampled(); }
 	bool moving() const { return reserved == MOTION || dimensions(); }
 	bool curved() const { return reserved == CURVES || moving(); }
 	bool particles() const { return reserved == PARTICLES || curved(); }
@@ -518,7 +600,7 @@ struct MovePresentation {
 		bytes -= header;
 		unsigned stride = moving() ? sizeof(ParticleLaunch) : sizeof(ParticleBirth);
 		unsigned total = bytes / stride, next = 0;
-		if (reserved != SAMPLED_SIZES && bytes % stride) {
+		if (!sampled() && bytes % stride) {
 			return false;
 		}
 		for (unsigned i = 0; i < count; ++i) {
@@ -530,7 +612,10 @@ struct MovePresentation {
 			if (curved() && (!curves()[i].valid() || (!run.enabled && curves()[i].mask))) {
 				return false;
 			}
-			if (curved() && (curves()[i].mask & ParticleCurves::SAMPLED_SIZE) && (reserved != SAMPLED_SIZES || !run.sized())) {
+			if (curved() && (curves()[i].mask & ParticleCurves::SAMPLED_SIZE) && (!sampled() || !run.sized())) {
+				return false;
+			}
+			if (curved() && (curves()[i].mask & ParticleCurves::PAINT) && (reserved != SAMPLED_COLORS || !run.sized())) {
 				return false;
 			}
 			if (cue.count || (cue.role == 3 && cue.scale == 256)) {
@@ -557,7 +642,7 @@ struct MovePresentation {
 				++next;
 			}
 		}
-		if (reserved != SAMPLED_SIZES) {
+		if (!sampled()) {
 			return next == total;
 		}
 		// All launch ranges are now known. Require an exact, non-overlapping
@@ -581,6 +666,22 @@ struct MovePresentation {
 				}
 			}
 			at += track.count * sizeof(ParticleSize);
+		}
+		if (reserved == SAMPLED_COLORS) {
+			// Each cue contributes opacity before RGB. No aliasing or gaps.
+			const unsigned begin = at;
+			for (unsigned i = 0; i < count; ++i) {
+				const ParticleCurves &c = curves()[i];
+				if ((c.mask & ParticleCurves::SAMPLED_ALPHA) && !c.fade.consume(launches(), at, bytes)) {
+					return false;
+				}
+				if ((c.mask & ParticleCurves::SAMPLED_RGB) && !c.rgb.consume(launches(), at, bytes)) {
+					return false;
+				}
+			}
+			if (at == begin) {
+				return false;
+			}
 		}
 		return at == bytes;
 	}

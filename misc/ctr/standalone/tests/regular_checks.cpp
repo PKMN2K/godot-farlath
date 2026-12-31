@@ -1811,6 +1811,7 @@ static int particle_pages, particle_births, curve_pages, curve_cues, color_cues,
 static int motion_pages, drag_births, force_births;
 static int dimension_pages, sized_cues, sized_births;
 static int sampled_pages, sampled_cues, sampled_births;
+static int paint_pages, paint_cues, paint_births, sampled_rgb, sampled_alpha;
 static int repeat_cues, repeat_births, lifetime_cues, lifetime_births;
 static void exercise_particle_clock(const MovePresentation *fx) {
 	if (!fx || !fx->particles()) {
@@ -1820,7 +1821,8 @@ static void exercise_particle_clock(const MovePresentation *fx) {
 	int prior_curves = curve_cues;
 	motion_pages += fx->moving();
 	dimension_pages += fx->dimensions();
-	sampled_pages += fx->reserved == MovePresentation::SAMPLED_SIZES;
+	int prior_sizes = sampled_cues;
+	paint_pages += fx->reserved == MovePresentation::SAMPLED_COLORS;
 	for (unsigned i = 0; i < fx->count; ++i) {
 		const ParticleRun &run = fx->runs()[i];
 		if (!run.enabled) {
@@ -1855,6 +1857,24 @@ static void exercise_particle_clock(const MovePresentation *fx) {
 					REQUIRE(check(series.clock, .5f, 0) && check(2 * series.clock, .75f, 0));
 				}
 			}
+			if (curves.mask & ParticleCurves::PAINT) {
+				++paint_cues;
+				paint_births += run.count;
+				const ParticleLaunch *base = fx->launches();
+				if (curves.mask & ParticleCurves::SAMPLED_ALPHA) {
+					++sampled_alpha;
+					const float a = curves.sampled_opacity(base, 1.5f, .25f);
+					REQUIRE(a >= 0 && a <= 1);
+				}
+				if (curves.mask & ParticleCurves::SAMPLED_RGB) {
+					++sampled_rgb;
+					const uint32_t tint = curves.sampled_tint(0x47000000, base, 0.f, 0.f, run.first);
+					REQUIRE((tint >> 24) == 0x47);
+					if (curves.rgb.clock == ParticleClock::PALETTE) {
+						REQUIRE(tint == curves.sampled_tint(0x47000000, base, 2.5f, .75f, run.first));
+					}
+				}
+			}
 			color_cues += (curves.mask & ParticleCurves::COLOR) != 0;
 			REQUIRE(curves.valid() && (curves.tint(0x47ffffff, .5f) >> 24) == 0x47);
 		}
@@ -1881,6 +1901,7 @@ static void exercise_particle_clock(const MovePresentation *fx) {
 		REQUIRE(!b.live(b.born - .5f) && b.live(b.born) && b.live(b.born + b.life - .5f) && !b.live(b.born + b.life));
 		REQUIRE(b.position(0, .5f) * 512 == b.path[1][0] && b.position(2, 1.f) * 512 == b.path[2][2]);
 	}
+	sampled_pages += sampled_cues != prior_sizes;
 	curve_pages += curve_cues != prior_curves;
 }
 
@@ -1897,6 +1918,7 @@ static void exercise_ruby_attacks() {
 	motion_pages = drag_births = force_births = 0;
 	dimension_pages = sized_cues = sized_births = 0;
 	sampled_pages = sampled_cues = sampled_births = 0;
+	paint_pages = paint_cues = paint_births = sampled_rgb = sampled_alpha = 0;
 	repeat_cues = repeat_births = lifetime_cues = lifetime_births = 0;
 	curve_pages = curve_cues = color_cues = size_cues = alpha_cues = 0;
 	for (int serial = 1; serial <= 621; serial++) {
@@ -1947,8 +1969,12 @@ static void exercise_ruby_attacks() {
 			REQUIRE(sized_cues == 8484 && sized_births == 178362);
 		}
 	}
+	if (paint_pages) {
+		REQUIRE(paint_pages == 68 && paint_cues == 190 && paint_births == 6386);
+		REQUIRE(sampled_rgb == 126 && sampled_alpha == 68);
+	}
 	if (curve_pages) {
-		REQUIRE(curve_pages == 640 && curve_cues == (sampled_pages ? 7917 : dimension_pages ? 7868 : 7857));
+		REQUIRE(curve_pages == 640 && curve_cues == (paint_pages ? 7947 : sampled_pages ? 7917 : dimension_pages ? 7868 : 7857));
 		REQUIRE(alpha_cues == 6541 && size_cues == (sampled_pages ? 7069 : dimension_pages ? 6710 : 6603) && color_cues == 2926);
 	}
 	exercise_entrance_camera();
@@ -2144,7 +2170,7 @@ static void verify_multi(void) {
 }
 // Select at the results screen runs the same seeded trials with or
 // without the motion table. Use the ordinary arena queue and draw path.
-enum class MovePreview { MOTION, SIZE, TIMING };
+enum class MovePreview { MOTION, SIZE, TIMING, COLOR };
 static void preview_motion(MovePreview preview) {
 	static const struct Trial {
 		int serial, lanes;
@@ -2153,14 +2179,17 @@ static void preview_motion(MovePreview preview) {
 	static const Trial sampled[] = { { 1, 1 }, { 6, 1 }, { 73, 1 }, { 424, 1 }, { 419, 1 }, { 59, 2 }, { 157, 2 }, { 257, 2 }, { 153, 3 } };
 	// R + Select exercises repeating and lifetime-based changes in size.
 	static const Trial timed[] = { { 268, 1 }, { 237, 1 }, { 147, 1 }, { 69, 1 }, { 94, 1 }, { 314, 2 }, { 469, 2 }, { 570, 2 }, { 620, 3 } };
-	static_assert(sizeof(trials) == sizeof(sampled) && sizeof(trials) == sizeof(timed));
+	// Both shoulders + Select cover sampled RGB and opacity, including simultaneous tracks.
+	static const Trial color[] = { { 60, 1 }, { 58, 1 }, { 62, 1 }, { 147, 1 }, { 322, 1 }, { 75, 2 }, { 257, 2 }, { 574, 2 }, { 591, 3 } };
+	static_assert(sizeof(trials) == sizeof(sampled) && sizeof(trials) == sizeof(timed) && sizeof(trials) == sizeof(color));
 	static unsigned index;
 	static enum { BEGIN, INTRO, PLAYING, BETWEEN, FINISHED } state;
 	static uint32_t since;
 	if (state == FINISHED) {
 		return;
 	}
-	const auto &test = preview == MovePreview::TIMING ? timed[index] : preview == MovePreview::SIZE ? sampled[index] : trials[index];
+	const Trial *sets[] = { trials, sampled, timed, color };
+	const auto &test = sets[unsigned(preview)][index];
 	if (state == BEGIN) {
 		rng = 304831 + test.serial;
 		if (test.lanes == 3) {
@@ -2202,7 +2231,11 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	static MovePreview selection;
 	int r = application_play(upper, lower, interactive ? held : 0, tx, ty);
 	if (frame > 30 && !problem && ruby_pages && !interactive && !preview && (held & KEY_SELECT)) {
-		selection = held & KEY_R ? MovePreview::TIMING : held & KEY_L ? MovePreview::SIZE : MovePreview::MOTION;
+		if ((held & (KEY_L | KEY_R)) == (KEY_L | KEY_R)) {
+			selection = MovePreview::COLOR;
+		} else {
+			selection = held & KEY_R ? MovePreview::TIMING : held & KEY_L ? MovePreview::SIZE : MovePreview::MOTION;
+		}
 		preview = true;
 	}
 	if (preview) {
