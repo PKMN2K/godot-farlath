@@ -28,6 +28,10 @@ SPAWN = struct.Struct("<hBB10h")
 MOTION = struct.Struct("<4f")
 LAUNCH = struct.Struct("<hBBhH6f")
 MOTION_LIMIT = 4096.0
+# Sparse ORF9 cue records, followed by corrected starts for descendants
+# of orbiting emitters. Older tables stay byte-identical.
+PATH_CUE = struct.Struct("<HBB4f")
+CHILD_START = struct.Struct("<I3f")
 # One record per cue. The channel groups have 1, 2 and 3 components,
 # each with its own pair of transition times and five terms per component.
 CURVES = struct.Struct("<I36f")
@@ -332,6 +336,29 @@ def properties(data, n):
             yield word(data, q + 4), q + 20
 
 
+def orbit_point(origin, velocity, force, drag, axis, rate, age):
+    """Step an orbit only at child births. Rotation precedes translation."""
+    c, s = math.cos(rate), math.sin(rate)
+    x, y, z = axis
+    point = origin
+    for _ in range(age):
+        a, b, d = point
+        cross = (y * d - z * b, z * a - x * d, x * b - y * a)
+        along = (1 - c) * (x * a + y * b + z * d)
+        point = add(add(add(velocity, point, c), cross, s), axis, along)
+        velocity = add(force, velocity, drag)
+    return point
+
+
+def encode_path(index, facing, axis, rate, angles):
+    if facing not in (0, 1, 2) or not -8 <= rate <= 8 or not (facing or rate):
+        raise ValueError("Invalid particle path mode")
+    direction = unit(rotate(axis, angles)) if rate else ZERO
+    if rate and not 0.9999 <= math.hypot(*direction) <= 1.0001:
+        raise ValueError("Invalid particle orbit axis")
+    return PATH_CUE.pack(index, facing, 0, *direction, rate)
+
+
 class Node:
     def __init__(self, data, n):
         self.life = word(data, pointer(data, n + 44))
@@ -343,6 +370,8 @@ class Node:
         self.dimensions = self.dimension_curve = self.size_samples = None
         self.absolute_samples = False
         self.size_var = self.roll = self.spin = 0
+        self.axis = ZERO
+        self.facing = 0
         self.initial_roll = self.roll_spread = 0.0
         self.turn = None
         self.drag = 1
@@ -404,8 +433,16 @@ class Node:
                     raise ValueError("Duplicate particle rotation")
                 self.turn = read_rotation(data, q, self.life)
             elif slot == 0 and tag == 0x10000000:
+                if word(data, q + 12) != 20 or word(data, q + 32) or self.axis != ZERO:
+                    raise ValueError("Invalid orbit descriptor")
+                self.axis = vector(data, q + 20)
                 # Retain the old slot 0 approximation only in legacy runs.
                 self.spin = scalar(data, q + 16)
+            elif slot == 2 and tag == 0x80000:
+                mode = word(data, q + 16)
+                if word(data, q + 12) != 8 or mode > 1 or word(data, q + 20) or self.facing:
+                    raise ValueError("Invalid facing descriptor")
+                self.facing = mode + 1  # 1 = velocity, 2 = position delta.
         self.path = [(0, 0)]
         # Coefficients for velocity and acceleration after drag.
         for _ in range(self.life):
@@ -479,12 +516,12 @@ class Bank:
         if not self.nodes or not self.emitters:
             raise ValueError("Empty emitter bank")
 
-    def simulate(self, duration, seed):
+    def simulate(self, duration, seed, starts=None):
         data = self.data
         events = {k: [] for k in self.nodes}
         rng = random.Random(seed)
 
-        def emit(key, tick, amount, shape, angles, pos, depth):
+        def emit(key, tick, amount, shape, angles, pos, depth, corrected=None):
             if tick >= duration:
                 return
             if depth > 8 or amount > 256 or len(events[key]) + amount > 16384:
@@ -506,9 +543,19 @@ class Bank:
                 if odd:
                     middle = mul(add(middle, point(half + 1)), (0.5,) * 3)
                 path = (origin, middle, point(node.life))
+                start = origin if corrected is None else add(corrected, rotate(local, angles))
+                if starts is not None and start != origin:
+                    starts[key, len(events[key])] = start
                 events[key].append((tick, node.life, size, path, roll, speed))
                 for q in node.children:
                     for age in child_times(data, q, node.life):
+                        child = None
+                        if starts is not None:
+                            if node.spin:
+                                child = orbit_point(start, speed, node.force, node.drag, unit(node.axis), node.spin, age)
+                            elif corrected is not None:
+                                v, a = node.path[age]
+                                child = add(add(start, speed, v), node.force, a)
                         emit(
                             name(data, q + 16),
                             tick + age,
@@ -517,6 +564,7 @@ class Bank:
                             angles,
                             point(age),
                             depth + 1,
+                            child,
                         )
 
         for key, p in self.emitters.items():
@@ -633,7 +681,7 @@ def motion_vector(value, scale, angles, role):
     return result
 
 
-def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensions=None, paint=None, turns=None):
+def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensions=None, paint=None, turns=None, paths=None):
     count = word(page, 8)
     cues = [struct.unpack_from("<8HI", page, 131104 + 20 * i) for i in range(count)]
     runs, births = bytearray(), bytearray()
@@ -645,8 +693,9 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
     instances = dimension_tracks(commands) if dimensions is not None else []
     sizes = [b"\0\0"] * count
     sample_bytes = paint_bytes = 0
-    for rid, records in itertools.groupby(enumerate(cues), lambda pair: pair[1][8]):
-        group = list(records)
+    records, corrections = bytearray(), bytearray()
+    for rid, group_records in itertools.groupby(enumerate(cues), lambda pair: pair[1][8]):
+        group = list(group_records)
         if group[0][1][5]:
             runs.extend(bytes(len(group) * RUN.size))
             continue
@@ -670,7 +719,8 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
             if dimensions is not None:
                 matches = [(abs(start - a) + abs(end - b), j) for j, (k, a, b, _) in enumerate(instances) if k == rid]
                 keys = instances.pop(min(matches)[1])[3] if matches else None
-            events = bank.simulate(end - origin, (rid << 16) + cluster[0][0])
+            starts = {} if paths is not None else None
+            events = bank.simulate(end - origin, (rid << 16) + cluster[0][0], starts)
             for (index, cue), (key, node) in zip(cluster, bank.nodes.items()):
                 begin, stop, _, role, _, geometry, _, socket, _ = cue
                 if geometry:
@@ -727,7 +777,7 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
                         raise ValueError("Invalid particle drag")
                     force = motion_vector(node.force, scale, angles, role)
                     MOTION.pack_into(motion, index * MOTION.size, node.drag, *force)
-                for t, life, size, path, roll, speed in sorted(events[key], key=lambda ev: ev[0]):
+                for event, (t, life, size, path, roll, speed) in sorted(enumerate(events[key]), key=lambda ev: ev[1][0]):
                     born = t + origin - begin
                     if born + life <= 0 or born >= stop - begin:
                         continue
@@ -740,6 +790,10 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
                     ]
                     births.extend(SPAWN.pack(born, life, size, *coords, roll))
                     if motion is not None:
+                        if starts and (key, event) in starts:
+                            revised = motion_vector(starts[key, event], scale, angles, role)
+                            corrections.extend(CHILD_START.pack(len(births) // SPAWN.size - 1, *revised))
+                            counters["orbit_children"] += 1
                         start_pos = motion_vector(path[0], scale, angles, role)
                         velocity = motion_vector(speed, scale, angles, role)
                         motion.extend(LAUNCH.pack(born, life, size, roll, 0, *start_pos, *velocity))
@@ -747,6 +801,19 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
                         counters["force_births"] += int(force != ZERO)
                 number = len(births) // SPAWN.size - first
                 runs.extend(node.run(first, number, field))
+                if paths is not None and number and (node.facing or node.spin):
+                    if sizes[index] == b"\0\0":
+                        raise ValueError("Missing dimensions for particle paths")
+                    records.extend(encode_path(index, node.facing, node.axis, node.spin, angles))
+                    counters["path_cues"] += 1
+                    counters["path_launches"] += number
+                    if node.spin:
+                        counters["orbit_cues"] += 1
+                        counters["orbit_launches"] += number
+                    if node.facing:
+                        label = "velocity" if node.facing == 1 else "displacement"
+                        counters[label + "_cues"] += 1
+                        counters[label + "_launches"] += number
                 if turns is not None and number:
                     turn = node.turn or (FIXED_RATE, [0.0])
                     if node.initial_roll or node.spin or any(turn[1]):
@@ -783,6 +850,13 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
         if turns:
             upgraded += len(turns)
             counters["rotation_bytes"] += len(turns)
+        if records or corrections:
+            if not records:
+                raise ValueError("Orphaned child positions")
+            paths.extend(struct.pack("<HH", len(records) // PATH_CUE.size, len(corrections) // CHILD_START.size))
+            paths.extend(records)
+            paths.extend(corrections)
+            upgraded += count * 16
         if upgraded + sample_bytes > 393216:
             raise ValueError("Motion page exceeds the standalone attack buffer")
         counters["motion_delta"] += upgraded - size
@@ -798,7 +872,7 @@ def serialize(table):
     return (json.dumps(table, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
 
 
-def build(root, curve_table=None, motion_table=None, dimension_table=None, paint_table=None, rotation_table=None):
+def build(root, curve_table=None, motion_table=None, dimension_table=None, paint_table=None, rotation_table=None, path_table=None):
     moves = json.loads((root / "MTE/moves.json").read_text("utf-8"))
     commands = json.loads((root / "Source/OmegaRuby/Attack-cues.json").read_text("utf-8"))
     folder = root / "Source/OmegaRuby/Banks/Emitters"
@@ -822,7 +896,10 @@ def build(root, curve_table=None, motion_table=None, dimension_table=None, paint
             sizes = bytearray() if dimension_table is not None else None
             paint = bytearray() if paint_table is not None else None
             turns = bytearray() if rotation_table is not None else None
-            payload = bake_page(raw, banks, timeline, counters, curves, motion, sizes, paint, turns)
+            paths = bytearray() if path_table is not None else None
+            payload = bake_page(raw, banks, timeline, counters, curves, motion, sizes, paint, turns, paths)
+            if paths:
+                path_table[digest] = base64.b64encode(paths).decode("ascii")
             if turns:
                 rotation_table[digest] = base64.b64encode(turns).decode("ascii")
             if paint:
@@ -847,13 +924,15 @@ if __name__ == "__main__":
     parser.add_argument("--sizes-out", type=Path, help="Also emit per-instance source dimensions for particle cues")
     parser.add_argument("--colors-out", type=Path, help="Also emit sampled RGB and opacity tracks")
     parser.add_argument("--rotation-out", type=Path, help="Also emit initial sprite rolls and angular rates")
+    parser.add_argument("--paths-out", type=Path, help="Also emit particle facing, orbit axes and child positions")
     args = parser.parse_args()
+    trajectories: Dict[str, str] = {}
     rotation: Dict[str, str] = {}
     paint: Dict[str, str] = {}
     sizes: Dict[str, str] = {}
     tracks: Dict[str, str] = {}
     motions: Dict[str, str] = {}
-    paths = [p.resolve() for p in (args.out, args.curves_out, args.motion_out, args.sizes_out, args.colors_out, args.rotation_out) if p]
+    paths = [p.resolve() for p in (args.out, args.curves_out, args.motion_out, args.sizes_out, args.colors_out, args.rotation_out, args.paths_out) if p]
     if len(set(paths)) != len(paths):
         parser.error("Choose different files for each output")
     if args.motion_out and not args.curves_out:
@@ -864,9 +943,15 @@ if __name__ == "__main__":
         parser.error("--colors-out also requires --sizes-out")
     if args.rotation_out and not args.colors_out:
         parser.error("--rotation-out also requires --colors-out")
+    if args.paths_out and not args.rotation_out:
+        parser.error("--paths-out also requires --rotation-out")
     content = build(args.pack, tracks if args.curves_out else None, motions if args.motion_out else None,
                     sizes if args.sizes_out else None, paint if args.colors_out else None,
-                    rotation if args.rotation_out else None)
+                    rotation if args.rotation_out else None, trajectories if args.paths_out else None)
+    if args.paths_out:
+        packet = serialize(trajectories)
+        args.paths_out.write_bytes(packet)
+        print(len(trajectories), "path pages", hashlib.sha256(packet).hexdigest())
     if args.rotation_out:
         records = serialize(rotation)
         args.rotation_out.write_bytes(records)

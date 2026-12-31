@@ -197,6 +197,99 @@ struct ParticleLaunch {
 };
 static_assert(sizeof(ParticleMotion) == 16 && sizeof(ParticleLaunch) == 32, "ORF4 motion layout");
 
+// ORF9 rotates the position around a unit axis before each translation.
+// Roll around a sprite's own center is a separate operation.
+struct ParticleOrbit {
+	float x, y, z, rate;
+
+	bool valid() const {
+		const float length2 = x * x + y * y + z * z;
+		return rate ? rate >= -8 && rate <= 8 && fabsf(length2 - 1) <= .0001f : !x && !y && !z;
+	}
+};
+static_assert(sizeof(ParticleOrbit) == 16, "ORF9 orbit layout");
+
+struct ParticleVector {
+	float x, y, z;
+	// In camera space, a positive z component points toward the eye.
+	// Differentiate (x / depth, y / depth) without dividing near the camera.
+	bool alignment(ParticleVector center, float depth, bool vertical, float &ca, float &sa) const {
+		const float u = x * depth + center.x * z;
+		const float v = y * depth + center.y * z;
+		const float length2 = u * u + v * v;
+		if (length2 <= 1e-12f + 1e-8f * z * z * depth * depth) {
+			return false; // Stationary or head-on. Retain the authored sprite roll.
+		}
+		const float inv = 1.f / sqrtf(length2);
+		ca = (vertical ? v : u) * inv;
+		sa = (vertical ? -u : v) * inv;
+		return true;
+	}
+
+	static ParticleVector velocity(const ParticleLaunch &b, const ParticleMotion &m, ParticleWeights w) {
+		// 1 + (drag - 1) * sum(drag^k) gives the remaining launch speed.
+		float scale = 1 + (m.drag - 1) * w.speed;
+		auto component = [&](unsigned i) { return b.velocity[i] * scale + m.force[i] * w.speed; };
+		return { component(0), component(1), component(2) };
+	}
+};
+
+// A shared recurrence avoids replaying every tick for every sprite.
+// On the plane normal to the axis, each coefficient has a cosine and
+// sine part. Parallel motion uses the ordinary ParticleSteps weights.
+struct ParticleOrbitSteps {
+	struct Pair {
+		float c, s;
+		Pair advance(Pair turn, float drift) const {
+			return { c * turn.c - s * turn.s + drift, c * turn.s + s * turn.c };
+		}
+		Pair mix(Pair b, float fraction) const {
+			return { c + fraction * (b.c - c), s + fraction * (b.s - s) };
+		}
+	};
+	struct Step {
+		Pair start, speed, force;
+	};
+	Step ticks[256];
+	Pair turn;
+	float decay, sum;
+	unsigned last;
+
+	void reset(float rate) {
+		last = 0;
+		ticks[0] = { { 1, 0 }, {}, {} };
+		turn = { cosf(rate), sinf(rate) };
+		decay = 1;
+		sum = 0;
+	}
+	ParticleVector position(float age, const ParticleOrbit &axis, const ParticleLaunch &b,
+			const ParticleMotion &m, ParticleWeights w) {
+		unsigned tick = unsigned(age);
+		while (last <= tick) {
+			const Step &p = ticks[last];
+			ticks[++last] = { p.start.advance(turn, 0), p.speed.advance(turn, decay), p.force.advance(turn, sum) };
+			sum += decay;
+			decay *= m.drag;
+		}
+		const Step &a = ticks[tick], &next = ticks[tick + 1];
+		const float fraction = age - tick;
+		const Pair start = a.start.mix(next.start, fraction);
+		const Pair speed = a.speed.mix(next.speed, fraction);
+		const Pair force = a.force.mix(next.force, fraction);
+		// Rodrigues' formula applied to the three weighted inputs.
+		float c[3], s[3], along = 0;
+		const float normal[] = { axis.x, axis.y, axis.z };
+		for (unsigned i = 0; i < 3; ++i) {
+			c[i] = start.c * b.origin[i] + speed.c * b.velocity[i] + force.c * m.force[i];
+			s[i] = start.s * b.origin[i] + speed.s * b.velocity[i] + force.s * m.force[i];
+			along += normal[i] * (b.position(i, w, m) - c[i]);
+		}
+		return { c[0] + along * axis.x + axis.y * s[2] - axis.z * s[1],
+			c[1] + along * axis.y + axis.z * s[0] - axis.x * s[2],
+			c[2] + along * axis.z + axis.x * s[1] - axis.y * s[0] };
+	}
+};
+
 // ORF8 keeps one record for each sprite cue with authored roll or spin.
 // Rates are radians per source tick. Variable tracks store the unwrapped
 // angle after each tick, so a skipped frame never skips a rotation.
@@ -261,19 +354,23 @@ struct ParticleRun {
 	};
 	enum { ATTACHED = 1,
 		FIELD = 2,
-		DIMENSIONS = 4, ROTATING = 8 };
+		DIMENSIONS = 4, ROTATING = 8, VELOCITY = 16, DISPLACEMENT = 32 };
 	uint16_t enabled;
 
 	bool field() const { return enabled & FIELD; }
 	bool sized() const { return enabled & DIMENSIONS; }
 	bool rotating() const { return enabled & ROTATING; }
+	unsigned facing() const { return enabled & (VELOCITY | DISPLACEMENT); }
 	const ParticleRotation *turn(const ParticleLaunch *base) const {
 		return reinterpret_cast<const ParticleRotation *>(reinterpret_cast<const uint8_t *>(base) + 4u * turn_offset);
 	}
-	bool valid_mode(bool dimensions, bool rotation = false) const {
+	bool valid_mode(bool dimensions, bool rotation = false, bool paths = false) const {
 		unsigned mode = dimensions ? enabled & ~DIMENSIONS : enabled;
 		if (rotation && sized() && count) {
 			mode &= ~ROTATING;
+			if (paths && (facing() == VELOCITY || facing() == DISPLACEMENT)) {
+				mode &= ~facing();
+			}
 		}
 		return mode == ATTACHED || mode == FIELD;
 	}
@@ -634,7 +731,9 @@ struct MovePresentation {
 	static constexpr uint32_t SAMPLED_SIZES = 0x3646524f;
 	static constexpr uint32_t SAMPLED_COLORS = 0x3746524f;
 	static constexpr uint32_t ROTATION = 0x3846524f;
-	bool rotated() const { return reserved == ROTATION; }
+	static constexpr uint32_t PATHS = 0x3946524f;
+	bool paths() const { return reserved == PATHS; }
+	bool rotated() const { return reserved == ROTATION || paths(); }
 	bool sampled() const { return reserved == SAMPLED_SIZES || reserved == SAMPLED_COLORS || rotated(); }
 	bool dimensions() const { return reserved == DIMENSIONS || sampled(); }
 	bool moving() const { return reserved == MOTION || dimensions(); }
@@ -657,10 +756,15 @@ struct MovePresentation {
 	}
 
 	const ParticleMotion *motions() const { return reinterpret_cast<const ParticleMotion *>(curves() + count); }
-	const ParticleLaunch *launches() const { return reinterpret_cast<const ParticleLaunch *>(motions() + count); }
+	const ParticleOrbit *orbits() const { return reinterpret_cast<const ParticleOrbit *>(motions() + count); }
+	const ParticleLaunch *launches() const {
+		return paths() ? reinterpret_cast<const ParticleLaunch *>(orbits() + count) : reinterpret_cast<const ParticleLaunch *>(motions() + count);
+	}
 
 	bool valid_particles(unsigned bytes) const {
-		const unsigned header = count * (sizeof(ParticleRun) + (curved() ? sizeof(ParticleCurves) : 0) + (moving() ? sizeof(ParticleMotion) : 0));
+		const unsigned header = count * (sizeof(ParticleRun) + (curved() ? sizeof(ParticleCurves) : 0) + (moving() ? sizeof(ParticleMotion) : 0) +
+				(paths() ? sizeof(ParticleOrbit) : 0));
+		bool has_path = false;
 		if (!count || bytes < header) {
 			return false;
 		}
@@ -673,6 +777,13 @@ struct MovePresentation {
 		for (unsigned i = 0; i < count; ++i) {
 			const MoveCue &cue = cues()[i];
 			const ParticleRun &run = runs()[i];
+			if (paths()) {
+				const ParticleOrbit &orbit = orbits()[i];
+				if (!orbit.valid() || (orbit.rate && (!run.sized() || !run.rotating() || !run.count))) {
+					return false;
+				}
+				has_path |= orbit.rate != 0 || run.facing() != 0;
+			}
 			if (moving() && !motions()[i].valid(run.enabled != 0)) {
 				return false;
 			}
@@ -691,7 +802,7 @@ struct MovePresentation {
 				}
 				continue;
 			}
-			if (!run.valid_mode(dimensions(), rotated()) || !cue.material() || run.first != next || run.count > total - next) {
+			if (!run.valid_mode(dimensions(), rotated(), paths()) || !cue.material() || run.first != next || run.count > total - next) {
 				return false;
 			}
 			int previous = -256;
@@ -715,7 +826,7 @@ struct MovePresentation {
 		// All launch ranges are now known. Require an exact, non-overlapping
 		// tail in cue order before any series can reach the renderer.
 		unsigned at = next * stride;
-		if (at == bytes) {
+		if (paths() ? !has_path : at == bytes) {
 			return false;
 		}
 		for (unsigned i = 0; i < count; ++i) {
@@ -774,7 +885,7 @@ struct MovePresentation {
 				}
 				at += turn->count * sizeof(float);
 			}
-			if (at == begin) {
+			if (reserved == ROTATION && at == begin) {
 				return false;
 			}
 		}

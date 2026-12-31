@@ -31,7 +31,47 @@
 #include "../move_presentation.h"
 
 #include <cassert>
+#include <cstring>
 #include <initializer_list>
+
+static void test_particle_paths() {
+	float c = 1, s = 0;
+	const ParticleVector toward_eye = { 0, 0, 1 };
+	assert(!toward_eye.alignment({}, 4, true, c, s));
+	assert(!ParticleVector{}.alignment({ 3, 4, 0 }, 4, false, c, s));
+	assert(c == 1 && s == 0);
+	assert(toward_eye.alignment({ 3, 4, 0 }, 4, false, c, s));
+	assert(fabsf(c - .6f) < 1e-6f && fabsf(s - .8f) < 1e-6f);
+	assert(toward_eye.alignment({ 3, 4, 0 }, 4, true, c, s));
+	assert(fabsf(c - .8f) < 1e-6f && fabsf(s + .6f) < 1e-6f);
+
+	const ParticleLaunch b = { 0, 255, 128, 0, 0, { 1, 0, 2 }, { 0, 1, 0 } };
+	ParticleOrbitSteps orbit;
+	for (float drag : { 0.f, .75f, 1.f }) {
+		ParticleSteps steps;
+		const ParticleMotion motion = { drag, { .25f, 0, .5f } };
+		const ParticleOrbit axis = { 0, 0, 1, 1.57079632679f };
+		orbit.reset(axis.rate);
+		ParticleVector p = { 1, 0, 2 }, v = { 0, 1, 0 };
+		// A 90 degree orbit gives a direct reference without trigonometry.
+		for (int tick = 0; tick < 255; ++tick) {
+			ParticleVector next = { -p.y + v.x, p.x + v.y, p.z + v.z };
+			ParticleVector speed = ParticleVector::velocity(b, motion, steps.at(tick, drag));
+			assert(fabsf(speed.x - v.x) < .0001f && fabsf(speed.y - v.y) < .0001f && fabsf(speed.z - v.z) < .0001f);
+			for (float part : { 0.f, .5f }) {
+				const float age = tick + part;
+				auto sample = orbit.position(age, axis, b, motion, steps.at(age, drag));
+				assert(fabsf(sample.x - (p.x + part * (next.x - p.x))) < .002f);
+				assert(fabsf(sample.y - (p.y + part * (next.y - p.y))) < .002f);
+				assert(fabsf(sample.z - (p.z + part * (next.z - p.z))) < .002f);
+			}
+			p = next;
+			v = { v.x * drag + .25f, v.y * drag, v.z * drag + .5f };
+		}
+		auto first = orbit.position(.5f, axis, b, motion, steps.at(.5f, drag));
+		assert(fabsf(first.x - .5f) < 1e-6f && first.y == 1 && first.z == 2);
+	}
+}
 
 static void test_attack_sockets() {
 	AttackSocket pair = { 36863, 0, 0, 0, 0 };
@@ -315,6 +355,33 @@ static void test_particle_motion() {
 	float start_roll = turn->rotation(0, 1);
 	assert(start_roll >= .625f && start_roll <= 1.875f);
 	assert(turn->rotation(3, 1) == start_roll + 1.5f);
+	// Inserting the orbit directory must preserve all three relative offsets.
+	const auto at = reinterpret_cast<uint8_t *>(b);
+	const unsigned tail = rotated - 4 - (at - data);
+	const unsigned length = rotated - 4 + sizeof(ParticleOrbit);
+	std::memmove(at + sizeof(ParticleOrbit), at, tail);
+	fx.reserved = MovePresentation::PATHS;
+	auto &orbit = *const_cast<ParticleOrbit *>(fx.orbits());
+	orbit = {};
+	assert(!fx.valid(length));
+	orbit = { 0, 1, 0, -.25f };
+	assert(fx.valid(length) && !fx.valid(length - 1) && !fx.valid(length + 1));
+	run.enabled |= ParticleRun::VELOCITY;
+	assert(fx.valid(length) && run.facing() == ParticleRun::VELOCITY);
+	run.enabled |= ParticleRun::DISPLACEMENT;
+	assert(!fx.valid(length));
+	run.enabled &= ~ParticleRun::VELOCITY;
+	assert(fx.valid(length));
+	orbit.y = .8f;
+	assert(!fx.valid(length));
+	orbit = { 1, 0, 0, __builtin_nanf("") };
+	assert(!fx.valid(length));
+	orbit = {};
+	assert(fx.valid(length));
+	run.enabled &= ~ParticleRun::DISPLACEMENT;
+	fx.reserved = MovePresentation::ROTATION;
+	std::memmove(at, at + sizeof(ParticleOrbit), tail);
+	assert(fx.valid(rotated - 4));
 	run.enabled &= ~ParticleRun::ROTATING;
 	assert(!fx.valid(full));
 	run.spin = 0;
@@ -485,6 +552,7 @@ int main() {
 	test_native_curves();
 	test_particle_pages();
 	test_attack_sockets();
+	test_particle_paths();
 	test_trails();
 	alignas(4) static uint8_t data[393216];
 	auto &fx = *reinterpret_cast<MovePresentation *>(data);

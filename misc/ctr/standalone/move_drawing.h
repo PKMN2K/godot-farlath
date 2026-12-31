@@ -125,6 +125,11 @@ static void draw_particle_batch(int begin, unsigned mode) {
 struct AttackAnchor {
 	Point center, surface, muzzle;
 };
+static ParticleVector particle_view(Point d) {
+	const float forward = camSin * d.x + camRight * d.z;
+	return { camRight * d.x - camSin * d.z, camCos * d.y - camElev * forward, camCos * forward + camElev * d.y };
+}
+
 // The stream is sorted by birth within a cue. The trajectory and the
 // sprite's envelope have separate clocks from the move camera and audio.
 template <typename Particle>
@@ -158,6 +163,24 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		cs = source.center.z < 0 ? -1.f : 1.f;
 	}
 	ParticleSteps steps;
+	// The emitter draw is serial. Keep the 6 KiB scratch buffer off the ARM stack.
+	static ParticleOrbitSteps orbit_steps;
+	const ParticleOrbit *orbit = fx.paths() && fx.orbits()[i].rate ? fx.orbits() + i : nullptr;
+	if (orbit) {
+		orbit_steps.reset(orbit->rate);
+	}
+	// Pick one axis for the cue so a changing aspect ratio never flips it by 90 degrees.
+	const AttackKey &middle = keys[length / 2];
+	const bool vertical = abs(int16_t(middle.sy)) >= abs(int16_t(middle.sx));
+	auto place = [&](AttackSample s, ParticleVector offset) {
+		const AttackKey &k = keys[s.frame];
+		const AttackKey &l = s.frame + 1 < length ? keys[s.frame + 1] : k;
+		Point anchor = between(from, to, unit(s.mix(k.link, l.link) / 4096.f));
+		float dx = s.mix(k.x, l.x) * .001f + offset.x;
+		float dy = s.mix(k.y, l.y) * .001f + offset.y;
+		float dz = s.mix(k.z, l.z) * .001f + offset.z;
+		return pt(anchor.x + cs * dx + sn * dz, anchor.y + dy, anchor.z - sn * dx + cs * dz);
+	};
 	particles += run.first;
 	for (unsigned j = 0; j < run.count && cursor3d + 6 <= vertexLimit; ++j) {
 		const Particle &particle = particles[j];
@@ -201,23 +224,30 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		if (!alpha || key.yaw >= grid * grid) {
 			continue;
 		}
-		float link = unit(sample.mix(key.link, next.link) / 4096.f);
-		Point p = between(from, to, link);
-		float dx = sample.mix(key.x, next.x) * .001f;
-		float dy = sample.mix(key.y, next.y) * .001f;
-		float dz = sample.mix(key.z, next.z) * .001f;
+		Point p, direction = {};
 		if constexpr (std::is_same_v<Particle, ParticleLaunch>) {
 			const ParticleMotion &motion = fx.motions()[i];
-			const ParticleWeights w = steps.at(age, motion.drag);
-			dx += particle.position(0, w, motion);
-			dy += particle.position(1, w, motion);
-			dz += particle.position(2, w, motion);
+			auto position = [&](float at, AttackSample stamp) {
+				const ParticleWeights weights = steps.at(at, motion.drag);
+				ParticleVector offset = orbit ? orbit_steps.position(at, *orbit, particle, motion, weights)
+											  : ParticleVector{ particle.position(0, weights, motion), particle.position(1, weights, motion), particle.position(2, weights, motion) };
+				return place(stamp, offset);
+			};
+			p = position(age, sample);
+			if (run.facing() == ParticleRun::VELOCITY) {
+				const ParticleVector v = ParticleVector::velocity(particle, motion, steps.at(age, motion.drag));
+				direction = pt(cs * v.x + sn * v.z, v.y, cs * v.z - sn * v.x);
+			} else if (run.facing() == ParticleRun::DISPLACEMENT) {
+				// Sample both endpoints in this camera and attachment frame. Birth
+				// uses the first segment, never a point before the particle existed.
+				auto prior = [&](float at) { return position(at, AttackSample::at(local + (at - age), length)); };
+				Point last = prior(age < 1 ? 0 : age - 1);
+				Point current = age < 1 ? prior(1) : p;
+				direction = pt(current.x - last.x, current.y - last.y, current.z - last.z);
+			}
 		} else {
-			dx += particle.position(0, phase);
-			dy += particle.position(1, phase);
-			dz += particle.position(2, phase);
+			p = place(sample, { particle.position(0, phase), particle.position(1, phase), particle.position(2, phase) });
 		}
-		p = pt(p.x + cs * dx + sn * dz, p.y + dy, p.z - sn * dx + cs * dz);
 		float depth = view_depth(p.x, p.y, p.z);
 		float rx, ry;
 		if (run.sized()) {
@@ -263,9 +293,13 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 			rx *= shrink;
 			ry *= shrink;
 		}
-		const float roll = turn ? turn->rotation(age, run.first + j) : (particle.roll + age * run.spin) * .001f;
-		float a = sample.rotation(key.roll, next.roll) + roll;
-		float ca = cosf(a), sa = sinf(a);
+		float ca, sa;
+		if (!run.facing() || !particle_view(direction).alignment(particle_view(pt(p.x - camX, p.y - camY, p.z - camZ)), depth, vertical, ca, sa)) {
+			const float roll = turn ? turn->rotation(age, run.first + j) : (particle.roll + age * run.spin) * .001f;
+			float a = sample.rotation(key.roll, next.roll) + roll;
+			ca = cosf(a);
+			sa = sinf(a);
+		}
 		float u = (key.yaw % grid) * side + .5f / 256, v = (key.yaw / grid) * side + .5f / 256;
 		uint32_t color = (ink(rgba) & 0xffffff) | (alpha << 24);
 		Point corners[4];

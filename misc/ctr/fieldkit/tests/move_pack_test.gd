@@ -193,6 +193,34 @@ func _check_omega() -> void:
 		var offset:=rotated.decode_u16(plain.size()+28)*4
 		assert(offset+plain.size()+Profiles.RUN_BYTES+Profiles.CURVE_BYTES+Profiles.MOTION_BYTES==input.size())
 		assert(rotated.slice(input.size())==rotation and not Profiles.apply_rotation(rotated,plain.size(),rotation))
+		var path_packet:=PackedByteArray()
+		path_packet.resize(40)
+		path_packet[0]=1
+		path_packet[2]=1
+		path_packet[6]=2
+		path_packet.encode_float(12,1.0)
+		path_packet.encode_float(20,-0.25)
+		path_packet.encode_float(28,2.5)
+		var orbital:=rotated.duplicate()
+		assert(Profiles.apply_paths(orbital,plain.size(),path_packet))
+		assert(orbital.decode_u32(28)==Profiles.PATHS and orbital.decode_u16(plain.size()+30)==45)
+		var axis:=plain.size()+Profiles.RUN_BYTES+Profiles.CURVE_BYTES+Profiles.MOTION_BYTES
+		assert(orbital.slice(axis,axis+16)==path_packet.slice(8,24))
+		assert(orbital.decode_float(axis+24)==2.5 and orbital.slice(axis+16+offset)==rotation)
+		assert(not Profiles.apply_paths(orbital,plain.size(),path_packet))
+		for pos in [0,2,4,6,7,8,20,24,28]:
+			var bad:=path_packet.duplicate()
+			if pos<8 or pos==24: bad[pos]=4
+			else: bad.encode_float(pos,NAN)
+			var original:=rotated.duplicate()
+			assert(not Profiles.apply_paths(original,plain.size(),bad) and original==rotated)
+	var velocity:=PackedByteArray()
+	velocity.resize(24)
+	velocity[0]=1
+	velocity[6]=1
+	var simple:=sized.duplicate()
+	assert(Profiles.apply_paths(simple,plain.size(),velocity) and simple[plain.size()+30]==21)
+	assert(not Profiles.apply_paths(moving.duplicate(),plain.size(),velocity))
 	assert(not Profiles.apply_rotation(moving.duplicate(),plain.size(),rotation))
 	for bad in [rotation+rotation,rotation.slice(0,43),rotation.slice(0,4),PackedByteArray()]:
 		var original:=painted.duplicate()
@@ -359,6 +387,16 @@ func _check_particle_pack(path: String) -> void:
 		assert(not colors.is_empty() and FileAccess.get_sha256(path_rotation)==Profiles.ROTATION_DIGEST)
 		rotations=JSON.parse_string(FileAccess.get_file_as_string(path_rotation))
 		assert(rotations.size()==548)
+	var paths: Dictionary={}
+	var path_file:=OS.get_environment("MTE_CTR_HOME").path_join(Profiles.ATTACK_PATHS)
+	if FileAccess.file_exists(path_file):
+		assert(not rotations.is_empty() and FileAccess.get_sha256(path_file)==Profiles.PATHS_DIGEST)
+		paths=JSON.parse_string(FileAccess.get_file_as_string(path_file))
+		assert(paths.size()==500)
+	var path_cues:=0
+	var path_births:=0
+	var orbit_cues:=0
+	var facing_modes:=[0,0,0]
 	var rotation_pages:=0
 	var rotation_cues:=0
 	var rotation_births:=0
@@ -387,23 +425,35 @@ func _check_particle_pack(path: String) -> void:
 			var seq:=int(part) if part.is_valid_int() else 0
 			assert(Profiles.valid_presentation(bytes,int(row.serial),part=="alternate",seq))
 			var start:=bytes.size()
-			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors,rotations))
+			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors,rotations,paths))
 			var keyed:=curves.has(text.sha256_text())
 			var format:=Profiles.MOTION if not motions.is_empty() else (Profiles.CURVES if keyed else Profiles.PARTICLES)
-			var rotated:=bytes.decode_u32(28)==Profiles.ROTATION
+			var directed:=bytes.decode_u32(28)==Profiles.PATHS
+			assert(directed==paths.has(text.sha256_text()))
+			var rotated:=rotations.has(text.sha256_text())
 			var painted:=colors.has(text.sha256_text())
-			assert(rotated==rotations.has(text.sha256_text()))
+			if not directed: assert(rotated==(bytes.decode_u32(28)==Profiles.ROTATION))
 			if rotated: rotation_pages+=1
 			var sampled:=bytes.decode_u32(28)==Profiles.SAMPLED_SIZES
 			var prior_sizes:=sampled_cues
 			if painted:
-				assert(rotated or bytes.decode_u32(28)==Profiles.SAMPLED_COLORS)
+				assert(directed or rotated or bytes.decode_u32(28)==Profiles.SAMPLED_COLORS)
 				paint_pages+=1
-			elif not sampled and not rotated:
+			elif not sampled and not rotated and not directed:
 				assert(bytes.decode_u32(28)==(Profiles.DIMENSIONS if not sizes.is_empty() else format))
 			if keyed: curved+=1
 			var count:=bytes.decode_u32(8)
+			var orbit_base:=start+count*(Profiles.RUN_BYTES+Profiles.CURVE_BYTES+Profiles.MOTION_BYTES)
+			var launch_base:=orbit_base+(count*Profiles.ORBIT_BYTES if directed else 0)
 			for i in count:
+				if directed:
+					var mode:=bytes.decode_u16(start+i*Profiles.RUN_BYTES+30)>>4
+					var orbit:=bytes.decode_float(orbit_base+i*Profiles.ORBIT_BYTES+12)!=0
+					facing_modes[mode]+=1
+					if orbit: orbit_cues+=1
+					if mode or orbit:
+						path_cues+=1
+						path_births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
 				if bytes.decode_u16(start+i*Profiles.RUN_BYTES+30)&4:
 					sized_cues+=1
 					sized_births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
@@ -413,10 +463,10 @@ func _check_particle_pack(path: String) -> void:
 					rotation_cues+=1
 					rotation_births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
 					var offset:=bytes.decode_u16(start+i*Profiles.RUN_BYTES+28)*4
-					var record:=start+count*(Profiles.RUN_BYTES+Profiles.CURVE_BYTES+Profiles.MOTION_BYTES)+offset
+					var record:=launch_base+offset
 					assert(bytes.decode_u16(record)==i)
 					rotation_modes[bytes[record+3]]+=1
-				if keyed or sampled or painted or rotated:
+				if keyed or sampled or painted or rotated or directed:
 					var mask:=bytes.decode_u32(start+count*Profiles.RUN_BYTES+i*Profiles.CURVE_BYTES)
 					if mask: animated+=1
 					if mask&48:
@@ -426,7 +476,7 @@ func _check_particle_pack(path: String) -> void:
 						if mask&16: fade_tracks+=1
 						if mask&32: rgb_tracks+=1
 					if mask&8:
-						assert((sampled or painted or rotated) and not mask&2)
+						assert((sampled or painted or rotated or directed) and not mask&2)
 						sampled_cues+=1
 						var launches:=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
 						var clock:=bytes.decode_u32(start+count*Profiles.RUN_BYTES+i*Profiles.CURVE_BYTES+40)
@@ -455,7 +505,12 @@ func _check_particle_pack(path: String) -> void:
 			assert(rotation_pages==548 and rotation_cues==3147 and rotation_births==77549)
 			assert(rotation_modes==[2502,524,88,16,17])
 			print("Verified 3147 rotation records across 77549 launches.")
-		assert(largest==(366384 if motions.is_empty() else (373256 if rotations.is_empty() else 373448)))
+		if not paths.is_empty():
+			assert(path_cues==2366 and path_births==75368 and orbit_cues==498)
+			assert(facing_modes[1]==884 and facing_modes[2]==1190 and largest==373992)
+			print("Verified 2366 particle paths across 75368 launches.")
+		else:
+			assert(largest==(366384 if motions.is_empty() else (373256 if rotations.is_empty() else 373448)))
 		if not motions.is_empty(): print("Verified motion on 643 pages. Largest page uses %d bytes." % largest)
 		print("Verified %d curve pages and %d animated cues." % [curved,animated])
 	print("Verified %d particle pages and %d births." % [checked,births])

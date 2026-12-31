@@ -184,6 +184,10 @@ const SAMPLED_COLORS := 0x3746524f
 const ATTACK_ROTATION := "mte-attack-rotation.json"
 const ROTATION_DIGEST := "b3667b4e94b479a8055df6f1e9f3f3e291790ef26f4b4cc733cf29c704e1655b"
 const ROTATION := 0x3846524f
+const ATTACK_PATHS := "mte-attack-paths.json"
+const PATHS_DIGEST := "2556c17b04049f00f2b533d6a73fe6d5fba15428ad07f848c34b010482ee9028"
+const PATHS := 0x3946524f
+const ORBIT_BYTES := 16
 const MOTION_BYTES := 16
 const LAUNCH_BYTES := 32
 const RUN_BYTES := 32
@@ -474,6 +478,71 @@ static func apply_rotation(bytes: PackedByteArray, base: int, packet: PackedByte
 	bytes.encode_u32(28,ROTATION)
 	return true
 
+# ORF9 inserts one orbit per cue immediately before the launches. All
+# sample and rotation offsets are relative to the first launch and survive
+# this insertion. Validate the whole sparse packet before editing the page.
+static func apply_paths(bytes: PackedByteArray, base: int, packet: PackedByteArray) -> bool:
+	if base<131104 or base>bytes.size() or packet.size()<4: return false
+	if bytes.decode_u32(28) not in [DIMENSIONS,SAMPLED_SIZES,SAMPLED_COLORS,ROTATION]: return false
+	var count:=bytes.decode_u32(8)
+	var launches:=base+count*(RUN_BYTES+CURVE_BYTES+MOTION_BYTES)
+	if count<1 or count>512 or launches>bytes.size() or bytes.size()+count*ORBIT_BYTES>393216: return false
+	var cues:=packet.decode_u16(0)
+	var children:=packet.decode_u16(2)
+	if not cues or cues>count or packet.size()!=4+cues*20+children*16: return false
+	var total:=0
+	for i in count:
+		var run:=base+i*RUN_BYTES
+		var births:=bytes.decode_u16(run+2)
+		if births and bytes.decode_u16(run)!=total: return false
+		total+=births
+	if launches+total*LAUNCH_BYTES>bytes.size(): return false
+	var previous:=-1
+	var orbits:=PackedByteArray()
+	orbits.resize(count*ORBIT_BYTES)
+	var has_orbit:=false
+	for j in cues:
+		var pos:=4+j*20
+		var index:=packet.decode_u16(pos)
+		var facing:=packet[pos+2]
+		if index<=previous or index>=count or facing>2 or packet[pos+3]: return false
+		var run:=base+index*RUN_BYTES
+		var flags:=bytes.decode_u16(run+30)
+		if flags not in [5,6,13,14] or not bytes.decode_u16(run+2): return false
+		var axis:=Vector3(packet.decode_float(pos+4),packet.decode_float(pos+8),packet.decode_float(pos+12))
+		var rate:=packet.decode_float(pos+16)
+		if not (-8<=rate and rate<=8) or not axis.is_finite(): return false
+		if rate:
+			if not flags&8 or absf(axis.length_squared()-1.0)>0.0001: return false
+			has_orbit=true
+		elif not facing or axis!=Vector3.ZERO: return false
+		for b in ORBIT_BYTES: orbits[index*ORBIT_BYTES+b]=packet[pos+4+b]
+		previous=index
+	if children and not has_orbit: return false
+	previous=-1
+	var starts:=4+20*cues
+	for j in children:
+		var pos:=starts+j*16
+		var index:=packet.decode_u32(pos)
+		if index<=previous or index>=total: return false
+		for k in 3:
+			var value:=packet.decode_float(pos+4+k*4)
+			if not (-4096<=value and value<=4096): return false
+		previous=index
+	for j in cues:
+		var pos:=4+j*20
+		bytes[base+packet.decode_u16(pos)*RUN_BYTES+30]|=packet[pos+2]<<4
+	for j in children:
+		var pos:=starts+j*16
+		var dest:=launches+packet.decode_u32(pos)*LAUNCH_BYTES+8
+		for b in 12: bytes[dest+b]=packet[pos+4+b]
+	var payload:=bytes.slice(launches)
+	bytes.resize(launches)
+	bytes.append_array(orbits)
+	bytes.append_array(payload)
+	bytes.encode_u32(28,PATHS)
+	return true
+
 static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
 	if bytes.size()<131104 or bytes.decode_u32(28)!=RUBY: return false
 	var count:=bytes.decode_u32(8)
@@ -498,7 +567,7 @@ static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
 	return at==bytes.size()
 
 # The first 64 characters bind these modes to one exact compressed page.
-static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}) -> bool:
+static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}, paths: Dictionary={}) -> bool:
 	var modes=row.get("surface_modes",{})
 	if not modes is Dictionary: return false
 	if not modes.has(part): return true
@@ -534,7 +603,8 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 		if not append_particles(bytes,Marshalls.base64_to_raw(particles[digest]),tracks,motion): return false
 		if sizes.has(digest) and not apply_sizes(bytes,base,Marshalls.base64_to_raw(sizes[digest])): return false
 		if colors.has(digest) and not apply_colors(bytes,base,Marshalls.base64_to_raw(colors[digest])): return false
-		if rotations.has(digest): return apply_rotation(bytes,base,Marshalls.base64_to_raw(rotations[digest]))
+		if rotations.has(digest) and not apply_rotation(bytes,base,Marshalls.base64_to_raw(rotations[digest])): return false
+		if paths.has(digest): return apply_paths(bytes,base,Marshalls.base64_to_raw(paths[digest]))
 		return true
 	return true
 

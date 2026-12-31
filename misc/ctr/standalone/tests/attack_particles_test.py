@@ -12,6 +12,26 @@ import attack_particles as fx
 
 
 class ParticleTest(unittest.TestCase):
+    def test_particle_paths(self):
+        record = fx.encode_path(7, 2, (0, 100, 0), -0.25, (math.pi / 2, 0, 0))
+        index, mode, reserved, x, y, z, rate = fx.PATH_CUE.unpack(record)
+        self.assertEqual((index, mode, reserved, rate), (7, 2, 0, -0.25))
+        self.assertAlmostEqual(x, 0)
+        self.assertAlmostEqual(y, 0)
+        self.assertAlmostEqual(z, 1)
+        self.assertEqual(fx.encode_path(0, 1, fx.ZERO, 0, fx.ZERO), bytes([0, 0, 1]) + bytes(17))
+        for mode, axis, rate in [(0, fx.ZERO, 0), (3, fx.ONE, 1), (2, fx.ZERO, 1),
+                                 (1, fx.ONE, math.nan), (2, (0, math.nan, 1), 0.5)]:
+            with self.assertRaises(ValueError):
+                fx.encode_path(0, mode, axis, rate, fx.ZERO)
+
+    def test_child_orbit(self):
+        # A child inherits its parent's position after the rotation and drift.
+        args = ((2, 0, 9), (1, 0, 1), (0, 1, 0), 0.5, (0, 0, 1), math.pi / 2)
+        for age, expected in enumerate([(2, 0, 9), (1, 2, 10), (-1.5, 2, 10.5)]):
+            for actual, value in zip(fx.orbit_point(*args, age), expected):
+                self.assertAlmostEqual(actual, value)
+
     def test_dimension_instances(self):
         def command(t, end, lane, action, value):
             args = [value] if action == 43 else struct.unpack("<3I", struct.pack("<3f", value, -value, 1))
@@ -186,7 +206,7 @@ class ParticleTest(unittest.TestCase):
             nodes = {"drop": Emitter()}
             emitters = {}
 
-            def simulate(self, duration, seed):
+            def simulate(self, duration, seed, starts=None):
                 return {"drop": [(t, 4, 120, ((100, 0, 0), fx.ZERO, fx.ZERO), -123, (0, 25, 0)) for t in (-4, -2, 8)]}
 
         page = bytearray(131124)
