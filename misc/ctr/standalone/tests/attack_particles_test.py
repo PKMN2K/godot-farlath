@@ -14,6 +14,65 @@ import attack_particles as fx
 
 
 class ParticleTest(unittest.TestCase):
+    def test_sheet_clock(self):
+        raw = bytearray(96)
+        struct.pack_into("<14I", raw, 12, 16, 4, 1, 0, 0, 48, 3, 1, 1, 1, 12, 3, 8, 1)
+        struct.pack_into("<3fIfII", raw, 68, 3, 2, 2, 0x40000000, 2, 8, 1)
+        self.assertEqual(fx.read_sheet(raw, 0), (4, 136, bytes([3, 2, 2])))
+        struct.pack_into("<I", raw, 80, 0x80000000)
+        self.assertEqual(fx.read_sheet(raw, 0)[1], fx.SIZE_LIFE)
+        struct.pack_into("<I", raw, 80, 0x20000000)
+        self.assertEqual(fx.read_sheet(raw, 0)[1], fx.PALETTE)
+        struct.pack_into("<I", raw, 32, 0)
+        struct.pack_into("<f", raw, 68, 5)
+        self.assertEqual(fx.read_sheet(raw, 0), (4, fx.SIZE_AGE, bytes([1, 2, 2])))
+        for bad in [-1, 1.5, math.inf, math.nan]:
+            struct.pack_into("<f", raw, 68, bad)
+            with self.assertRaises(ValueError):
+                fx.read_sheet(raw, 0)
+        with self.assertRaises(ValueError):
+            fx.read_sheet(raw[:70], 0)
+
+    def test_constant_sheet(self):
+        raw = bytearray(72)
+        struct.pack_into("<6I", raw, 12, 16, 1, 4, 0, 0, 32)
+        struct.pack_into("<I", raw, 64, 0x80000000)
+        self.assertEqual(fx.read_sheet(raw, 0), (4, fx.SIZE_AGE, bytes([0])))
+        struct.pack_into("<f", raw, 68, 1)
+        with self.assertRaises(ValueError):
+            fx.read_sheet(raw, 0)
+
+    def test_emitter_angles(self):
+        def degrees(y):
+            return struct.unpack("<3I", struct.pack("<3f", 0, y, 0))
+
+        timeline = [
+            (10, 50, 2, 0, 43, [8]),
+            (10, 50, 2, 1, 43, [8]),
+            (10, 10, 2, 0, 53, degrees(180)),
+            (10, 30, 2, 1, 53, degrees(-720)),
+            (15, 50, 2, 0, 53, degrees(900)),
+            (51, 53, 2, 0, 53, degrees(123)),
+        ]
+        first, second = fx.instance_tracks(timeline, 53, True)
+        self.assertEqual(fx.emitter_angles(first, 13, 47, True), [(-3, -3, 0, 0, 0), (2, 37, 0, math.tau * 2, 0)])
+        self.assertEqual(fx.emitter_angles(second, 10, 50, False), [(0, 20, 0, -math.tau * 2, 0)])
+        self.assertFalse(fx.emitter_angles(first, 10, 13, False))
+        with self.assertRaises(ValueError):
+            fx.instance_tracks(timeline + [(16, 15, 2, 0, 53, degrees(0))], 53, True)
+
+    def test_cycle_packet(self):
+        sheet = (4, fx.SIZE_LIFE, bytes([3, 0, 1]))
+        keys = [(0, 2, 0, 0.5, 1)]
+        counters = Counter()
+        record = fx.encode_cycle(1, sheet, [8, 9, 10, 11, 8], 4, fx.ZERO, keys, 5, counters)
+        self.assertEqual(record[:12], bytes([1, 0, 3, 0, 4, 1, 8, 0, 3, 0, 1, 0]))
+        self.assertEqual(struct.unpack_from("<hh3f", record, 24), keys[0])
+        self.assertEqual(counters["cycle_launches"], 5)
+        for tiles in [[13, 14], [1, 2, 4]]:
+            with self.assertRaises(ValueError):
+                fx.encode_cycle(1, sheet, tiles, 4, fx.ZERO, [], 1, counters)
+
     def test_orbit_scales(self):
         axis = (0, 1, 0)
         uniform = (2, 3, 2)

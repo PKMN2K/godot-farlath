@@ -177,8 +177,8 @@ PALETTE = 255
 
 
 def sample_table(data, q, slot):
-    lanes = 1 if slot == 4 else 3
-    header = q + 16 + lanes * 4
+    lanes = 1 if slot in (4, 5) else 3
+    header = q + (28 if slot == 5 else 16 + lanes * 4)
     if q < 0 or header + 36 > len(data) or word(data, q + 12) != header - q - 12 or word(data, header):
         raise ValueError("Invalid particle sample descriptor")
     count, x, y, z, stride, values, offset = struct.unpack_from("<7I", data, header + 8)
@@ -208,11 +208,15 @@ def sample_table(data, q, slot):
             raise ValueError("Invalid particle timing endpoint")
         if tag == 0x80000000:
             clock = SIZE_LIFE
-        elif tag == 0x20000000 and slot in (2, 3):
+        elif tag == 0x20000000 and slot in (2, 3, 5):
             clock = PALETTE
         elif tag == 0x40000000 and at + 16 <= len(data):
             period, stagger = struct.unpack_from("<II", data, at + 8)
-            if not 0 < period < SIZE_AGE or stagger not in (0, 1) or (stagger and (slot != 3 or period == 127)):
+            if (
+                not 0 < period < SIZE_AGE
+                or stagger not in (0, 1)
+                or (stagger and (slot not in (3, 5) or period == 127))
+            ):
                 raise ValueError("Unsupported particle repeat interval or offset")
             clock = period + SIZE_AGE * stagger
         else:
@@ -364,6 +368,32 @@ def encode_path(index, facing, axis, rate, angles):
     return PATH_CUE.pack(index, facing, 0, *direction, rate)
 
 
+def read_sheet(data, q):
+    # Slot 5 stores cell numbers, not floating point UV offsets. The last
+    # sample can repeat its predecessor, or the table can run in reverse.
+    if q < 0 or q + 64 > len(data) or word(data, q + 12) != 16 or word(data, q + 24):
+        raise ValueError("Invalid texture sheet descriptor")
+    columns, rows = struct.unpack_from("<II", data, q + 16)
+    cells = columns * rows
+    if cells not in (1, 2, 4, 8):
+        raise ValueError("Invalid texture sheet size")
+    if not word(data, q + 36):
+        # An empty lifetime descriptor with endpoint zero holds cell 0.
+        if word(data, q + 28) or any(data[q + 36 : q + 64]) or pointer(data, q + 32) != q + 64:
+            raise ValueError("Incomplete texture sheet table")
+        if cells == 1:
+            return None
+        if q + 72 > len(data) or struct.unpack_from("<II", data, q + 64) != (0x80000000, 0):
+            raise ValueError("Invalid constant texture clock")
+        return cells, SIZE_AGE, bytes(1)
+    table, count, clock = sample_table(data, q, 5)
+    values = struct.unpack("<%df" % count, table)
+    if not all(v.is_integer() and 0 <= v <= 255 for v in values):
+        raise ValueError("Invalid texture sheet cell")
+    # Some strips repeat their UVs across two passes through the sheet.
+    return cells, clock, bytes(int(v) % cells for v in values)
+
+
 class Node:
     def __init__(self, data, n):
         self.life = word(data, pointer(data, n + 44))
@@ -380,7 +410,7 @@ class Node:
         self.initial_roll = self.roll_spread = 0.0
         self.tilt = self.tilt_spread = (0.0, 0.0)
         self.pitch = self.yaw = (FIXED_RATE, [0.0])
-        self.turn = None
+        self.turn = self.sheet = None
         self.drag = 1
         self.force = ZERO
         self.velocities = []
@@ -438,6 +468,10 @@ class Node:
                 self.tracks[slot] = read_curve(data, q, slot)
                 if slot == 8:
                     self.sizes = sampled(self.tracks[8], 0) + sampled(self.tracks[8], 1)
+            elif slot == 5 and tag == 0x40000:
+                if self.sheet is not None:
+                    raise ValueError("Duplicate texture sheet track")
+                self.sheet = read_sheet(data, q)
             elif slot == 2 and tag == 0x800002:
                 if self.turn is not None:
                     raise ValueError("Duplicate particle rotation")
@@ -610,8 +644,8 @@ def timeline_transforms(commands):
     return result
 
 
-def dimension_tracks(commands, xyz=False):
-    # Command 52 addresses an instance by both indices. Different
+def instance_tracks(commands, command, xyz):
+    # Commands 52 and 53 address an instance by both indices. Different
     # instances of the same bank can be interleaved in one sequence.
     active, tracks = {}, []
     for start, end, group, lane, cmd, args in commands:
@@ -619,17 +653,21 @@ def dimension_tracks(commands, xyz=False):
             track = (args[0], start, end, [])
             tracks.append(track)
             active[group, lane] = track
-        elif cmd == 52:
+        elif cmd == command:
             track = active.get((group, lane))
             if not track or not track[1] <= start <= track[2]:
                 continue
-            scale = struct.unpack("<3f", struct.pack("<3I", *args[:3]))
+            values = struct.unpack("<3f", struct.pack("<3I", *args[:3]))
             if not xyz:
-                scale = scale[:2]
-            if end < start or not all(math.isfinite(v) for v in scale):
-                raise ValueError("Invalid emitter scale")
-            track[3].append((start, end, scale))
+                values = values[:2]
+            if end < start or not all(math.isfinite(v) for v in values):
+                raise ValueError("Invalid emitter transform")
+            track[3].append((start, end, values))
     return tracks
+
+
+def dimension_tracks(commands, xyz=False):
+    return instance_tracks(commands, 52, xyz)
 
 
 def instance_scale(keys, tick):
@@ -753,6 +791,60 @@ def encode_pose(index, node, angles, scale, keys, begin, stop, number, counters)
     return header + rates + b"".join(struct.pack("<3f", *row) for row in samples)
 
 
+# ORFB appends a sparse record per cue. Each record starts with a
+# word-aligned list of sheet indices, followed by optional rotation keys.
+CYCLE = struct.Struct("<H4BH")
+ANGLE_KEY = struct.Struct("<hh3f")
+
+
+def emitter_angles(track, begin, stop, target):
+    if not track:
+        return []
+    _, origin, _, keys = track
+    keys = sorted((key for key in keys if key[0] < stop), key=lambda k: k[0])
+    if not keys or all(a == b == origin for a, b, _ in keys):
+        return []
+    # Preserve full turns. Factor out the target half-turn once, at the
+    # starting setter, never at each crossing of 90 degrees.
+    offset = 0.0
+    if target and keys[0][:2] == (origin, origin) and abs(keys[0][2][1]) > 90:
+        offset = math.copysign(180, keys[0][2][1])
+    result = []
+    for a, b, (x, y, z) in keys:
+        angles = tuple(math.radians(v) for v in (x, y - offset, z))
+        if not -360 <= a - begin <= b - begin <= 360 or not all(abs(v) <= 64 for v in angles):
+            raise ValueError("Invalid emitter angle key")
+        result.append((a - begin, b - begin, *angles))
+    if len(result) > 32:
+        raise ValueError("Too many emitter angle keys")
+    return result
+
+
+def encode_cycle(index, sheet, tiles, grid, angles, keys, number, counters):
+    if not sheet and not keys:
+        return b""
+    cells = clock = first = 0
+    rows = b""
+    if sheet:
+        cells, clock, rows = sheet
+        first = tiles[0]
+        if first + cells > grid * grid or any(tile != first + j % cells for j, tile in enumerate(tiles)):
+            raise ValueError("Texture sheet does not match the cue atlas")
+        counters["sheet_cues"] += 1
+        counters["sheet_launches"] += number
+    header = CYCLE.pack(index, len(rows), clock, cells, len(keys), first)
+    record = header + rows + bytes(-len(rows) % 4)
+    if keys:
+        if not all(abs(v) <= 64 for v in angles):
+            raise ValueError("Invalid baked emitter rotation")
+        record += struct.pack("<3f", *angles) + b"".join(ANGLE_KEY.pack(*k) for k in keys)
+        counters["angle_cues"] += 1
+        counters["angle_launches"] += number
+    counters["cycle_cues"] += 1
+    counters["cycle_launches"] += number
+    return record
+
+
 def bake_page(
     page,
     banks,
@@ -765,6 +857,7 @@ def bake_page(
     turns=None,
     paths=None,
     poses=None,
+    cycles=None,
 ):
     count = word(page, 8)
     cues = [struct.unpack_from("<8HI", page, 131104 + 20 * i) for i in range(count)]
@@ -775,12 +868,19 @@ def bake_page(
         motion.extend(bytes(count * MOTION.size))
     sequence = timeline_transforms(commands)
     instances = dimension_tracks(commands, xyz=poses is not None) if dimensions is not None else []
+    rotations = instance_tracks(commands, 53, True) if cycles is not None else []
+    grid = key_base = 0
+    if cycles is not None:
+        key_base = len(page) - 20 * sum(c[1] - c[0] for c in cues)
+        grid = word(page, key_base - word(page, 4) * 8 - 12)
     sizes = [b"\0\0"] * count
     sample_bytes = paint_bytes = 0
     records, corrections = bytearray(), bytearray()
     for rid, group_records in itertools.groupby(enumerate(cues), lambda pair: pair[1][8]):
         group = list(group_records)
         if group[0][1][5]:
+            if cycles is not None:
+                key_base += 20 * sum(c[1] - c[0] for _, c in group)
             runs.extend(bytes(len(group) * RUN.size))
             continue
         bank = banks[rid]
@@ -803,10 +903,18 @@ def bake_page(
             if dimensions is not None:
                 matches = [(abs(start - a) + abs(end - b), j) for j, (k, a, b, _) in enumerate(instances) if k == rid]
                 keys = instances.pop(min(matches)[1])[3] if matches else None
+            rotation_track = None
+            if cycles is not None:
+                options = [(abs(start - a) + abs(end - b), j) for j, (k, a, b, _) in enumerate(rotations) if k == rid]
+                if options:
+                    rotation_track = rotations.pop(min(options)[1])
             starts = {} if paths is not None else None
             events = bank.simulate(end - origin, (rid << 16) + cluster[0][0], starts)
             for (index, cue), (key, node) in zip(cluster, bank.nodes.items()):
                 begin, stop, _, role, _, geometry, _, socket, _ = cue
+                if cycles is not None:
+                    key_start = key_base
+                    key_base += (stop - begin) * 20
                 if geometry:
                     raise ValueError("Unexpected geometry in particle bank")
                 if role == 3 and socket == 256:
@@ -909,6 +1017,13 @@ def bake_page(
                     if pose and sizes[index] == b"\0\0":
                         raise ValueError("Missing dimensions for particle pose")
                     poses.extend(pose)
+                if cycles is not None and number:
+                    angle_keys = emitter_angles(rotation_track, begin, stop, not field and role == 1)
+                    tiles = [word(page, pos + 12) >> 16 for pos in range(key_start, key_base, 20)] if node.sheet else []
+                    cycle = encode_cycle(index, node.sheet, tiles, grid, angles, angle_keys, number, counters)
+                    if cycle and sizes[index] == b"\0\0":
+                        raise ValueError("Missing dimensions for particle cycle")
+                    cycles.extend(cycle)
                 if turns is not None and number:
                     turn = node.turn or (FIXED_RATE, [0.0])
                     if node.initial_roll or node.spin or any(turn[1]):
@@ -957,6 +1072,10 @@ def bake_page(
             added = len(poses) + count * (4 if records else 20)
             counters["pose_bytes"] += added
             upgraded += added
+        if cycles:
+            added = len(cycles) + count * (4 if poses else 8 if records else 24)
+            counters["cycle_bytes"] += added
+            upgraded += added
         if upgraded + sample_bytes > 393216:
             raise ValueError("Motion page exceeds the standalone attack buffer")
         counters["motion_delta"] += upgraded - size
@@ -981,6 +1100,7 @@ def build(
     rotation_table=None,
     path_table=None,
     pose_table=None,
+    cycle_table=None,
 ):
     moves = json.loads((root / "MTE/moves.json").read_text("utf-8"))
     commands = json.loads((root / "Source/OmegaRuby/Attack-cues.json").read_text("utf-8"))
@@ -1007,7 +1127,12 @@ def build(
             turns = bytearray() if rotation_table is not None else None
             paths = bytearray() if path_table is not None else None
             poses = bytearray() if pose_table is not None else None
-            payload = bake_page(raw, banks, timeline, counters, curves, motion, sizes, paint, turns, paths, poses)
+            cycles = bytearray() if cycle_table is not None else None
+            payload = bake_page(
+                raw, banks, timeline, counters, curves, motion, sizes, paint, turns, paths, poses, cycles
+            )
+            if cycles:
+                cycle_table[digest] = base64.b64encode(cycles).decode("ascii")
             if poses:
                 pose_table[digest] = base64.b64encode(poses).decode("ascii")
             if paths:
@@ -1038,7 +1163,9 @@ if __name__ == "__main__":
     parser.add_argument("--rotation-out", type=Path, help="Also emit initial sprite rolls and angular rates")
     parser.add_argument("--paths-out", type=Path, help="Also emit particle facing, orbit axes and child positions")
     parser.add_argument("--poses-out", type=Path, help="Also emit tilted planes and signed orbit scale tracks")
+    parser.add_argument("--cycles-out", type=Path, help="Also emit sheet clocks and animated emitter rotations")
     args = parser.parse_args()
+    cycles: Dict[str, str] = {}
     poses: Dict[str, str] = {}
     trajectories: Dict[str, str] = {}
     rotation: Dict[str, str] = {}
@@ -1057,6 +1184,7 @@ if __name__ == "__main__":
             args.rotation_out,
             args.paths_out,
             args.poses_out,
+            args.cycles_out,
         )
         if p
     ]
@@ -1074,6 +1202,8 @@ if __name__ == "__main__":
         parser.error("--paths-out also requires --rotation-out")
     if args.poses_out and not args.paths_out:
         parser.error("--poses-out also requires --paths-out")
+    if args.cycles_out and not args.poses_out:
+        parser.error("--cycles-out also requires --poses-out")
     content = build(
         args.pack,
         tracks if args.curves_out else None,
@@ -1083,7 +1213,12 @@ if __name__ == "__main__":
         rotation if args.rotation_out else None,
         trajectories if args.paths_out else None,
         poses if args.poses_out else None,
+        cycles if args.cycles_out else None,
     )
+    if args.cycles_out:
+        packet = serialize(cycles)
+        args.cycles_out.write_bytes(packet)
+        print(len(cycles), "cycle pages", hashlib.sha256(packet).hexdigest())
     if args.poses_out:
         packet = serialize(poses)
         args.poses_out.write_bytes(packet)

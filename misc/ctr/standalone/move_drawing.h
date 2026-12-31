@@ -165,6 +165,8 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	ParticleSteps steps;
 	// The emitter draw is serial. Keep the 6 KiB scratch buffer off the ARM stack.
 	static ParticleOrbitSteps orbit_steps;
+	const ParticleCycle *cycle = fx.cycle(i);
+	const bool animated = cycle && cycle->keys;
 	const ParticlePose *pose = fx.pose(i);
 	const bool tilted = pose && pose->count;
 	const bool scaled = pose && pose->scales;
@@ -172,9 +174,20 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	ParticleMotion local_motion = {};
 	ParticleOrbit local_orbit = {};
 	const ParticleOrbit *orbit = fx.paths() && fx.orbits()[i].rate ? fx.orbits() + i : nullptr;
-	if (pose) {
-		instance = ParticleFrame::rotation(pose->instance);
+	if (animated || pose) {
+		instance = ParticleFrame::rotation(animated ? *cycle->base() : pose->instance);
 	}
+	const ParticleVector angles = animated ? cycle->orientation(time) : ParticleVector{};
+	const ParticleFrame current_frame = animated ? ParticleFrame::rotation(angles) : instance;
+	// Motion vectors already contain the baked rotation. Replace it once.
+	// Displacement-facing particles also need the prior emitter orientation.
+	auto oriented = [&](ParticleVector offset, float tick) {
+		if (!animated) {
+			return offset;
+		}
+		const ParticleVector local = instance.inverse(offset);
+		return tick == time ? current_frame.apply(local) : ParticleFrame::rotation(cycle->orientation(tick)).apply(local);
+	};
 	if (scaled) {
 		// The motion bake already applied the instance transform. Undo it
 		// before turning the particle, then apply this tick's scale once.
@@ -261,7 +274,7 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 				if (scaled) {
 					offset = pose->transform(instance, offset, time + (at - age));
 				}
-				return place(stamp, offset);
+				return place(stamp, oriented(offset, time + (at - age)));
 			};
 			p = position(age, sample);
 			if (run.facing() == ParticleRun::VELOCITY) {
@@ -269,6 +282,7 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 				if (scaled) {
 					v = pose->transform(instance, v, time);
 				}
+				v = oriented(v, time);
 				direction = pt(cs * v.x + sn * v.z, v.y, cs * v.z - sn * v.x);
 			} else if (run.facing() == ParticleRun::DISPLACEMENT) {
 				// Sample both endpoints in this camera and attachment frame. Birth
@@ -321,11 +335,15 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		if (!run.facing() || !particle_view(direction).alignment(particle_view(pt(p.x - camX, p.y - camY, p.z - camZ)), depth, vertical, ca, sa)) {
 			const float roll = turn ? turn->rotation(age, run.first + j) : (particle.roll + age * run.spin) * .001f;
 			// A tilted plane inherits the instance rotation in world space.
-			float a = tilted ? roll : sample.rotation(key.roll, next.roll) + roll;
+			float a = roll;
+			if (!tilted) {
+				a += animated ? angles.z : sample.rotation(key.roll, next.roll);
+			}
 			ca = cosf(a);
 			sa = sinf(a);
 		}
-		float u = (key.yaw % grid) * side + .5f / 256, v = (key.yaw / grid) * side + .5f / 256;
+		unsigned tile = cycle && cycle->count ? cycle->tile(age, particle.life, run.first + j) : key.yaw;
+		float u = (tile % grid) * side + .5f / 256, v = (tile / grid) * side + .5f / 256;
 		Point corners[4];
 		float bias = depth_test ? .025f : 0.f;
 		float far_depth = depth - bias;
@@ -336,7 +354,7 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 			Point center = move_offset(p, 0, 0, bias);
 			for (int n = 0; n < 4; ++n) {
 				float x = n == 1 || n == 2 ? rx : -rx, y = n < 2 ? -ry : ry;
-				ParticleVector d = instance.apply(plane.apply({ x * ca - y * sa, x * sa + y * ca, 0 }));
+				ParticleVector d = current_frame.apply(plane.apply({ x * ca - y * sa, x * sa + y * ca, 0 }));
 				Point corner = pt(center.x + cs * d.x + sn * d.z, center.y + d.y, center.z - sn * d.x + cs * d.z);
 				corners[n] = corner;
 				far_depth = fmaxf(far_depth, view_depth(corner.x, corner.y, corner.z));

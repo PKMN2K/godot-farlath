@@ -583,6 +583,82 @@ struct ParticleClock {
 	}
 };
 
+// ORFB uses the particle clock for discrete atlas cells and the cue
+// clock for emitter orientation. Times are relative to the cue start.
+struct EmitterAngle {
+	int16_t start, end;
+	ParticleVector goal;
+};
+
+struct ParticleCycle {
+	uint16_t cue;
+	uint8_t count, clock, cells, keys;
+	uint16_t first;
+	const uint8_t *rows() const { return reinterpret_cast<const uint8_t *>(this + 1); }
+	unsigned padded() const { return (count + 3u) & ~3u; }
+	const ParticleVector *base() const { return reinterpret_cast<const ParticleVector *>(rows() + padded()); }
+	const EmitterAngle *angles() const { return reinterpret_cast<const EmitterAngle *>(base() + 1); }
+	unsigned bytes() const { return sizeof(*this) + padded() + (keys ? sizeof(ParticleVector) + keys * sizeof(EmitterAngle) : 0); }
+	bool valid(unsigned index, unsigned tiles, unsigned available) const {
+		if (cue != index || (!count && !keys) || count > 128 || keys > 32 || bytes() > available) {
+			return false;
+		}
+		if (count) {
+			if ((cells != 2 && cells != 4 && cells != 8) || first + cells > tiles || (count == 1 && clock != ParticleClock::AGE)) {
+				return false;
+			}
+			for (unsigned j = 0; j < padded(); ++j) {
+				if (j < count ? rows()[j] >= cells : rows()[j] != 0) {
+					return false;
+				}
+			}
+		} else if (clock || cells || first) {
+			return false;
+		}
+		auto bounded = [](ParticleVector v) { return fabsf(v.x) <= 64 && fabsf(v.y) <= 64 && fabsf(v.z) <= 64; };
+		if (keys && !bounded(*base())) {
+			return false;
+		}
+		int previous = -360;
+		for (unsigned j = 0; j < keys; ++j) {
+			const EmitterAngle &k = angles()[j];
+			if (k.start < previous || k.end < k.start || k.end > 360 || !bounded(k.goal)) {
+				return false;
+			}
+			previous = k.start;
+		}
+		return true;
+	}
+	unsigned tile(float age, unsigned life, unsigned launch) const {
+		// Multiply first to keep exact lifetime boundaries on their tick.
+		float t = clock == ParticleClock::LIFE ? age * (count - 1) / life : ParticleClock::row(clock, count, age, 0, launch);
+		unsigned row = t <= 0 ? 0 : t >= count ? count - 1 : unsigned(t);
+		return first + rows()[row];
+	}
+	ParticleVector orientation(float time) const {
+		ParticleVector value = {};
+		for (unsigned j = 0; j < keys; ++j) {
+			const EmitterAngle &k = angles()[j];
+			if (time < k.start) {
+				break;
+			}
+			// A later command interrupts a ramp at the value reached on
+			// that tick. Do not wrap multi-turn angles to the shortest arc.
+			float tick = j + 1 < keys ? fminf(time, angles()[j + 1].start) : time;
+			if (tick >= k.end) {
+				value = k.goal;
+			} else {
+				float u = (tick - k.start) / (k.end - k.start);
+				value.x += u * (k.goal.x - value.x);
+				value.y += u * (k.goal.y - value.y);
+				value.z += u * (k.goal.z - value.z);
+			}
+		}
+		return value;
+	}
+};
+static_assert(sizeof(EmitterAngle) == 16 && sizeof(ParticleCycle) == 8, "ORFB sheet and orientation layout");
+
 struct ParticleSizeTrack {
 	enum : uint32_t { LIFE = ParticleClock::LIFE,
 		AGE = ParticleClock::AGE };
@@ -845,7 +921,9 @@ struct MovePresentation {
 	static constexpr uint32_t ROTATION = 0x3846524f;
 	static constexpr uint32_t PATHS = 0x3946524f;
 	static constexpr uint32_t POSES = 0x4146524f;
-	bool posed() const { return reserved == POSES; }
+	static constexpr uint32_t CYCLES = 0x4246524f;
+	bool cycled() const { return reserved == CYCLES; }
+	bool posed() const { return reserved == POSES || cycled(); }
 	bool paths() const { return reserved == PATHS || posed(); }
 	bool rotated() const { return reserved == ROTATION || paths(); }
 	bool sampled() const { return reserved == SAMPLED_SIZES || reserved == SAMPLED_COLORS || rotated(); }
@@ -878,7 +956,17 @@ struct MovePresentation {
 		}
 		return reinterpret_cast<const ParticlePose *>(reinterpret_cast<const uint8_t *>(launches()) + pose_offsets()[i]);
 	}
+	const uint32_t *cycle_offsets() const { return pose_offsets() + count; }
+	const ParticleCycle *cycle(unsigned i) const {
+		if (!cycled() || !cycle_offsets()[i]) {
+			return nullptr;
+		}
+		return reinterpret_cast<const ParticleCycle *>(reinterpret_cast<const uint8_t *>(launches()) + cycle_offsets()[i]);
+	}
 	const ParticleLaunch *launches() const {
+		if (cycled()) {
+			return reinterpret_cast<const ParticleLaunch *>(cycle_offsets() + count);
+		}
 		if (posed()) {
 			return reinterpret_cast<const ParticleLaunch *>(pose_offsets() + count);
 		}
@@ -886,7 +974,7 @@ struct MovePresentation {
 	}
 
 	bool valid_particles(unsigned bytes) const {
-		const unsigned header = count * (sizeof(ParticleRun) + (curved() ? sizeof(ParticleCurves) : 0) + (moving() ? sizeof(ParticleMotion) : 0) + (paths() ? sizeof(ParticleOrbit) : 0) + (posed() ? sizeof(uint32_t) : 0));
+		const unsigned header = count * (sizeof(ParticleRun) + (curved() ? sizeof(ParticleCurves) : 0) + (moving() ? sizeof(ParticleMotion) : 0) + (paths() ? sizeof(ParticleOrbit) : 0) + (posed() ? sizeof(uint32_t) : 0) + (cycled() ? sizeof(uint32_t) : 0));
 		bool has_path = false;
 		if (!count || bytes < header) {
 			return false;
@@ -1034,6 +1122,26 @@ struct MovePresentation {
 					}
 				}
 				at += p->bytes();
+			}
+			if (reserved == POSES && at == begin) {
+				return false;
+			}
+		}
+		if (cycled()) {
+			const unsigned begin = at;
+			for (unsigned i = 0; i < count; ++i) {
+				if (!cycle_offsets()[i]) {
+					continue;
+				}
+				const ParticleRun &run = runs()[i];
+				if (!run.sized() || !run.count || cycle_offsets()[i] != at || bytes - at < sizeof(ParticleCycle)) {
+					return false;
+				}
+				const ParticleCycle *c = cycle(i);
+				if (!c->valid(i, track()->grid * track()->grid, bytes - at)) {
+					return false;
+				}
+				at += c->bytes();
 			}
 			if (at == begin) {
 				return false;
