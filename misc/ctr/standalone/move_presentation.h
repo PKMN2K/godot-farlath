@@ -632,7 +632,8 @@ struct ParticleCycle {
 	unsigned tile(float age, unsigned life, unsigned launch) const {
 		// Multiply first to keep exact lifetime boundaries on their tick.
 		float t = clock == ParticleClock::LIFE ? age * (count - 1) / life : ParticleClock::row(clock, count, age, 0, launch);
-		unsigned row = t <= 0 ? 0 : t >= count ? count - 1 : unsigned(t);
+		unsigned row = t <= 0 ? 0 : t >= count ? count - 1
+											   : unsigned(t);
 		return first + rows()[row];
 	}
 	ParticleVector orientation(float time) const {
