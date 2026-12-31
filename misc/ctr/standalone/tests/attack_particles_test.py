@@ -43,6 +43,52 @@ class ParticleTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             fx.encode_dimensions((math.inf, 0), [], 0, 4, stats)
 
+    def test_sampled_sizes(self):
+        data = bytearray(92)
+        struct.pack_into("<I3f", data, 12, 16, 2, 2, 2)
+        struct.pack_into("<8I", data, 36, 2, 3, 3, 3, 12, 6, 8, 0x10101)
+        struct.pack_into("<6f", data, 68, 0, 25, 1, 50, 100, 2)
+        series = fx.read_size_samples(data, 0, 1)
+        self.assertEqual(series, ([(0, 0.25), (0.5, 1)], fx.SIZE_AGE))
+        stats = fx.collections.Counter()
+        packed = fx.encode_dimensions((100, 100), [], 1, 5, stats, series=series)
+        self.assertEqual(struct.unpack("<HH4fHhh", packed), (0x4001, 0x8002, 0, 0.25, 0.5, 1, 4, 1024, 1024))
+        struct.pack_into("<6f", data, 68, 0, 0.25, 1, 0.5, 1, 2)
+        self.assertEqual(fx.read_size_samples(data, 0, 8), series)
+        with self.assertRaises(ValueError):
+            fx.read_size_samples(data[:-1], 0, 8)
+        with self.assertRaises(ValueError):
+            fx.encode_dimensions((100, 100), [], 1, 5, stats, [0] * 12, series)
+        for offset in (12, 28, 36, 48, 52, 56, 60, 64, 68, 84):
+            bad = data.copy()
+            struct.pack_into("<I", bad, offset, 0x7fc00000)
+            with self.assertRaises(ValueError):
+                fx.read_size_samples(bad, 0, 1)
+
+    def test_sample_clocks(self):
+        data = bytearray(104)
+        struct.pack_into("<I", data, 12, 16)
+        struct.pack_into("<9I", data, 32, 72, 3, 3, 3, 3, 12, 9, 8, 0x10101)
+        struct.pack_into("<9f", data, 68, 0, 1, 1, 1, 2, 1, 0.5, 0, 1)
+        life = data + struct.pack("<If", 0x80000000, 2)
+        loop = data + struct.pack("<IfII", 0x40000000, 2, 7, 0)
+        for raw, expected in [(life, fx.SIZE_LIFE), (loop, 7)]:
+            series = fx.read_size_samples(raw, 0, 8)
+            self.assertEqual(series, ([(0, 1), (1, 2), (0.5, 0)], expected))
+            packed = fx.encode_dimensions((50, 25), [], 0, 3, fx.collections.Counter(), series=series)
+            self.assertEqual(struct.unpack_from("<HBB", packed), (0x4001, 3, expected))
+            self.assertEqual(struct.unpack_from("<Hhh", packed, 28), (3, 512, 256))
+            with self.assertRaises(ValueError):
+                fx.read_size_samples(raw, 0, 1)
+            with self.assertRaises(ValueError):
+                fx.read_size_samples(raw[:-1], 0, 8)
+        for offset, value in [(32, 68), (32, 76), (104, 0x20000000), (108, 0), (108, 0x7fc00000),
+                              (112, 0), (112, fx.SIZE_AGE), (116, 1)]:
+            bad = loop.copy()
+            struct.pack_into("<I", bad, offset, value)
+            with self.assertRaises(ValueError):
+                fx.read_size_samples(bad, 0, 8)
+
     def test_motion_vectors(self):
         self.assertEqual((fx.MOTION.size, fx.LAUNCH.size), (16, 32))
         # Rotate the scaled vector before suppressing travel along the

@@ -161,6 +161,47 @@ def read_curve(data, q, slot):
     return [a, b, *values]
 
 
+# The clock byte is independent of the row count. Positive values below
+# 128 are a period in source frames. Older ORF6 tables used zero.
+SIZE_LIFE = 0
+SIZE_AGE = 0x80
+
+
+def read_size_samples(data, q, slot):
+    # 0x800001 is a vector table. The three floats at +16 are not the
+    # animation. The inline descriptor points at XYZ rows, including
+    # both endpoints. A second descriptor can request a timed loop.
+    if q < 0 or q + 68 > len(data) or slot not in (1, 8) or word(data, q + 12) != 16 or word(data, q + 28):
+        raise ValueError("Invalid sampled size command")
+    count, x, y, z, stride, values, offset, flags = struct.unpack_from("<8I", data, q + 36)
+    if (not 2 <= count <= 64 or (x, y, z, stride) != (3, 3, 3, 12)
+            or values != 3 * count or offset != 8 or flags != 0x10101
+            or q + 60 + offset + count * stride > len(data)):
+        raise ValueError("Invalid sampled size table")
+    # Without a descriptor the table is indexed by elapsed frames.
+    clock = SIZE_AGE
+    if word(data, q + 32):
+        at = pointer(data, q + 32)
+        if slot != 8 or at != q + 60 + offset + count * stride or at + 8 > len(data):
+            raise ValueError("Invalid size timing reference")
+        tag, end = struct.unpack_from("<If", data, at)
+        if end != count - 1:
+            raise ValueError("Invalid size timing endpoint")
+        if tag == 0x80000000:
+            clock = SIZE_LIFE
+        elif tag == 0x40000000 and at + 16 <= len(data):
+            clock, random_start = struct.unpack_from("<II", data, at + 8)
+            if not 0 < clock < SIZE_AGE or random_start:
+                raise ValueError("Unsupported size repeat interval or offset")
+        else:
+            raise ValueError("Unsupported size timing descriptor")
+    scale = 0.01 if slot == 1 else 1.0
+    pairs = [tuple(v * scale for v in vector(data, q + 60 + offset + i * stride)[:2]) for i in range(count)]
+    if not all(0 <= v <= 64 for pair in pairs for v in pair):
+        raise ValueError("Invalid sampled size")
+    return pairs, clock
+
+
 def sampled(curve, channel):
     # Retain the exact ORF2 fallback for existing tools and projects.
     a, b = curve[:2]
@@ -192,7 +233,8 @@ class Node:
         self.life = min(self.life, 255)
         if not 0 < self.life < 256:
             raise ValueError("Unsupported node life")
-        self.dimensions = self.dimension_curve = None
+        self.dimensions = self.dimension_curve = self.size_samples = None
+        self.absolute_samples = False
         self.size_var = self.roll = self.spin = 0
         self.drag = 1
         self.force = ZERO
@@ -221,6 +263,11 @@ class Node:
                 self.drag = min(1, max(0, scalar(data, q + 16)))
             elif slot == 12 and tag == 0x20000000:
                 self.force = add(self.force, vector(data, q + 20), scalar(data, q + 16))
+            elif slot in (1, 8) and tag == 0x800001:
+                if self.size_samples is not None:
+                    raise ValueError("Duplicate size table")
+                self.size_samples = read_size_samples(data, q, slot)
+                self.absolute_samples = slot == 1
             elif slot == 1 and tag == 0x100000:
                 # Slot 1 can animate the absolute dimensions instead of
                 # supplying a constant base for slot 8's multipliers.
@@ -412,11 +459,13 @@ def instance_scale(keys, tick):
     return value
 
 
-def encode_dimensions(dimensions, keys, begin, stop, counters, curve=None):
+def encode_dimensions(dimensions, keys, begin, stop, counters, curve=None, series=None):
     # The position converter uses 100 source units per world unit.
     # Supply full dimensions, leaving the life curve and random launch
     # multiplier to the renderer. Signed Q10 retains mirror transitions.
     if curve is not None:
+        if series is not None:
+            raise ValueError("Conflicting particle size curves")
         dimensions = (100, 100)
     if dimensions is None or keys is None:
         counters["fallback_sizes"] += 1
@@ -441,6 +490,12 @@ def encode_dimensions(dimensions, keys, begin, stop, counters, curve=None):
     if curve is not None:
         counters["absolute_sizes"] += 1
         header = struct.pack("<H12f", len(runs) | 0x8000, *curve)
+    elif series is not None:
+        pairs, clock = series
+        if not 2 <= len(pairs) <= 64 or not SIZE_LIFE <= clock <= SIZE_AGE:
+            raise ValueError("Invalid size sample count or clock")
+        header = struct.pack("<HBB", len(runs) | 0x4000, len(pairs), clock)
+        header += b"".join(struct.pack("<ff", *pair) for pair in pairs)
     return header + b"".join(struct.pack("<Hhh", *r) for r in runs)
 
 
@@ -465,6 +520,7 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
     sequence = timeline_transforms(commands)
     instances = dimension_tracks(commands) if dimensions is not None else []
     sizes = [b"\0\0"] * count
+    sample_bytes = 0
     for rid, records in itertools.groupby(enumerate(cues), lambda pair: pair[1][8]):
         group = list(records)
         if group[0][1][5]:
@@ -500,13 +556,24 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
                     counters["beams"] += 1
                     continue
                 if dimensions is not None:
-                    if node.dimension_curve is not None and 8 in node.tracks:
+                    if (node.dimension_curve is not None or node.size_samples is not None) and 8 in node.tracks:
                         raise ValueError("Conflicting particle size curves")
-                    sizes[index] = encode_dimensions(node.dimensions, keys, begin, stop, counters, node.dimension_curve)
+                    base = (100, 100) if node.absolute_samples else node.dimensions
+                    sizes[index] = encode_dimensions(base, keys, begin, stop, counters, node.dimension_curve, node.size_samples)
                     if sizes[index] != b"\0\0":
-                        counters["sized_births"] += sum(
+                        live_count = sum(
                             dt + origin + life > begin and dt + origin < stop for dt, life, *_ in events[key]
                         )
+                        counters["sized_births"] += live_count
+                        if node.size_samples is not None:
+                            pairs, clock = node.size_samples
+                            sample_bytes += 8 * len(pairs)
+                            mode = {SIZE_AGE: "age", SIZE_LIFE: "lifetime"}.get(clock, "repeat")
+                            counters[mode + "_tracks"] += 1
+                            counters[mode + "_births"] += live_count
+                            counters["sampled_absolute" if node.absolute_samples else "sampled_scale"] += 1
+                            counters["sampled_births"] += live_count
+                            counters["new_tracks"] += int(not node.tracks)
                 if curves is not None and node.tracks:
                     curves[index * CURVES.size : (index + 1) * CURVES.size] = encode_curves(node.tracks)
                     counters["animated"] += 1
@@ -556,10 +623,13 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
         # ORF4 replaces the old samples. A blank curve directory retains
         # the unkeyed channels on the three pages with no native curves.
         upgraded = len(page) + len(runs) + count * CURVES.size + len(motion)
-        if upgraded > 393216:
+        if sample_bytes:
+            counters["sampled_pages"] += 1
+            counters["sample_bytes"] += sample_bytes
+        if upgraded + sample_bytes > 393216:
             raise ValueError("Motion page exceeds the standalone attack buffer")
         counters["motion_delta"] += upgraded - size
-        counters["max_motion_page"] = max(counters["max_motion_page"], upgraded)
+        counters["max_motion_page"] = max(counters["max_motion_page"], upgraded + sample_bytes)
     if len(runs) != count * RUN.size or size > 393216:
         raise ValueError("Page exceeds the standalone attack buffer")
     counters["births"] += len(births) // SPAWN.size

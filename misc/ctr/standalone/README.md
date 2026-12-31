@@ -269,7 +269,7 @@ tables, both ARM programs and the matching editor scripts. Rebuild both
 Standard and Large. Projects that already contain the version 3 animations
 keep their move data. Remove only the sizes file and rebuild to compare
 with ORF4. A mismatch between the table and the editor, a missing motion
-table or a runtime without `MTE-OR-SIZES/1` stops the build.
+table or a runtime without `MTE-OR-SIZES/3` stops the build.
 
 Regenerate the tables from a private pack with this command.
 
@@ -295,21 +295,69 @@ size curve before the spans. Zero leaves the cue unchanged. ORF5 reuses
 the ORF4 layout. Bit 2 of the run flags selects signed Q10 full dimensions
 in the existing key pair. The other bits keep their attachment and field
 meanings. The compiler checks that spans cover the entire cue before
-replacing any keys. The largest page still uses 373,256 bytes.
+replacing any keys.
+
+### Sampled particle sizes
+
+Command `0x800001` can store a list of XYZ samples. For sprites the
+converter reads both X and Y at every sample, including zero. Slot 1
+contains absolute dimensions, converted to world units. Slot 8 multiplies
+the existing base dimensions. Interpolate adjacent pairs using the
+particle's own time since launch, including fractional frames. The
+sample table, unlike the older opacity envelope, has three clocks.
+
+- Without a descriptor, advance one row per source frame. Hold the
+  final pair when the particle outlives the table.
+- With descriptor `0x40000000`, repeat every P frames. The row is
+  `(age mod P) / P * (N - 1)`. Each particle starts its own cycle.
+  The pack uses periods of 3–20 frames with no random start offset.
+- With descriptor `0x80000000`, the row is `age / life * (N - 1)`.
+
+Here N is the row count. Both explicit descriptors must specify N - 1
+as their endpoint. Reject unknown clocks, unsupported offsets and
+malformed tables instead of silently falling back to a constant size.
+
+Bit 14 of the private run count prefixes a row count byte, a clock byte
+and 2–64 pairs of 32-bit floats. Bits 14 and 15 cannot both be set.
+The clock is 0 for lifetime, 1–127 for a repeat period and 128 for
+elapsed frames. Existing ORF6 pages have a zero in the clock word.
+On 175 pages, ORF6 appends the pairs in cue order after all launches.
+Curve mask bit 3 repurposes three words of the size curve for the byte
+offset from the first launch, row count and clock. The ARM reader checks
+the complete tail before drawing. The other 468 particle pages remain
+ORF5 and the 17 pages without particles remain ORF1. The 5,538 pairs
+occupy 44,304 bytes in total. The largest page still uses 373,256 of
+the available 393,216 bytes.
 
 The renderer clips sized quads to the viewport at their projected size.
 For alpha, additive and reverse-subtractive sprites it fades the final
 near-plane interval. Replacement and multiply modes retain their blend
 rules. The conversion and fade are standalone rendering choices. There
-are 8,484 sized cues and 178,362 affected launches on 643 pages. The
-38 cues with a different slot 1 update command retain their previous
-sizing. Mesh and beam drawing stay on their existing paths.
+are 8,522 sized particle cues and 178,708 launches on 643 pages. The
+sample tables supply 38 absolute and 321 multiplier tracks for 4,837
+launches. Of those tracks, 256 use elapsed frames, 99 repeat and four
+scale to the particle lifetime. All 346 launches without a base size now
+have dimensions. Mesh and beam drawing stay on their existing paths.
 
 Run the private pack test above with and without the sizes file.
 In Azahar, press Select after the diagnostic totals and check the spray
 layers in Waterfall, the changing flame sizes in Overheat, and the
-spread of Eruption on both double and triple fields. Open the release
-build separately to test normal trainer selection and move playback.
+spread of Eruption on both double and triple fields.
+
+For sampled sizes, hold L and press Select at the diagnostic results
+screen. In singles, check the fading sparks of Pound and Pay Day, the
+different horizontal and vertical growth in Leech Seed, and the smoke
+in Fire Fang and Avalanche. Doubles cover Blizzard, Rock Slide and Heat
+Wave. Triples finish with the expanding ring of Explosion. Repeat on both
+CIA modes. Use a separate trainer encounter in the production games to
+check normal selection and playback.
+
+Hold R and press Select at the results screen to test timed samples.
+In singles, check Charge, Hidden Power, Spore, Seismic Toss and Psychic.
+Psychic's two groups of rings repeat every 13 frames. In doubles, check
+Air Cutter, Wide Guard and Parabolic Charge. In triples, check Dragon
+Ascent. Hidden Power, Wide Guard and both Dragon Ascent sequences have
+lifetime tracks. The preview plays the regular Dragon Ascent sequence.
 
 ### Animated attack attachments
 

@@ -173,8 +173,11 @@ const ATTACK_MOTION := "mte-attack-motion.json"
 const MOTION_DIGEST := "3582ed4f064d75ffd27b6fb959a85dc4dcaf265b2dcae54a7f04021699395e3e"
 const MOTION := 0x3446524f
 const ATTACK_SIZES := "mte-attack-sizes.json"
-const SIZE_DIGEST := "e0d13e61f582dee6ad0c55073295b74e2ab6c31a980d75b26259273193dfe76d"
+const SIZE_DIGEST := "e7f3ffcc0c90367df3d3df47c5a8af9834c965fb53c128d595163bfe9bd3779c"
 const DIMENSIONS := 0x3546524f
+const SAMPLED_SIZES := 0x3646524f
+# The clock byte gives lifetime (0), a repeat period (1–127) or elapsed frames (128).
+const SIZE_AGE := 128
 const MOTION_BYTES := 16
 const LAUNCH_BYTES := 32
 const RUN_BYTES := 32
@@ -270,7 +273,8 @@ static func append_particles(bytes: PackedByteArray, payload: PackedByteArray, c
 	return true
 
 # ORF5 reuses the existing key pairs. A zero run count leaves a mesh,
-# beam or unresolved cue alone. A high bit prefixes a slot 1 life curve.
+# beam or unresolved cue alone. Bit 15 prefixes a two-break size curve.
+# Bit 14 stores XY samples after the launches on ORF6 pages only.
 # Validate every span before modifying the caller's motion page.
 static func apply_sizes(bytes: PackedByteArray, base: int, sizes: PackedByteArray) -> bool:
 	if base<131104 or base>bytes.size() or bytes.decode_u32(28)!=MOTION: return false
@@ -282,6 +286,8 @@ static func apply_sizes(bytes: PackedByteArray, base: int, sizes: PackedByteArra
 	var pos:=0
 	var patches:=PackedInt32Array()
 	var overlays:=PackedInt32Array()
+	var samples:=PackedByteArray()
+	var launches:=curves+count*(CURVE_BYTES+MOTION_BYTES)
 	for i in count:
 		var cue:=131104+i*20
 		if cue+20>base or pos+2>sizes.size(): return false
@@ -294,13 +300,33 @@ static func apply_sizes(bytes: PackedByteArray, base: int, sizes: PackedByteArra
 			continue
 		var flags:=base+i*RUN_BYTES+30
 		if bytes.decode_u16(flags) not in [1,2] or bytes.decode_u16(cue+10): return false
-		var runs:=header&0x7fff
+		var runs:=header&0x3fff
+		var kind:=header&0xc000
+		if kind==0xc000: return false
 		if not runs or runs>frames: return false
 		overlays.append(i)
-		overlays.append(pos if header&0x8000 else -1)
-		if header&0x8000:
-			var curve:=curves+i*CURVE_BYTES
-			if pos+48>sizes.size() or bytes.decode_u32(curve)&2: return false
+		overlays.append(kind)
+		var curve:=curves+i*CURVE_BYTES
+		if kind and bytes.decode_u32(curve)&2: return false
+		if kind==0x4000:
+			if pos+2>sizes.size() or launches>bytes.size(): return false
+			var descriptor:=sizes.decode_u16(pos)
+			var n:=descriptor&255
+			pos+=2
+			if n<2 or n>64 or (descriptor>>8)>SIZE_AGE or pos+n*8>sizes.size(): return false
+			if bytes.size()+samples.size()+n*8>393216: return false
+			for j in range(pos,pos+n*8,4):
+				var value:=sizes.decode_float(j)
+				if not (0<=value and value<=64): return false
+			overlays.append(bytes.size()+samples.size()-launches)
+			overlays.append(descriptor)
+			samples.append_array(sizes.slice(pos,pos+n*8))
+			pos+=n*8
+		else:
+			overlays.append(pos)
+			overlays.append(0)
+		if kind==0x8000:
+			if pos+48>sizes.size(): return false
 			var rise:=sizes.decode_float(pos)
 			var fall:=sizes.decode_float(pos+4)
 			if not (0<=rise and rise<=fall and fall<=1): return false
@@ -319,20 +345,27 @@ static func apply_sizes(bytes: PackedByteArray, base: int, sizes: PackedByteArra
 			pos+=6
 		if frames: return false
 	if pos!=sizes.size() or at!=base or overlays.is_empty(): return false
-	for entry in range(0,overlays.size(),2):
+	for entry in range(0,overlays.size(),4):
 		var index:=overlays[entry]
 		var flags:=base+index*RUN_BYTES+30
 		bytes[flags]|=4
-		var offset:=overlays[entry+1]
-		if offset>=0:
-			var curve:=curves+index*CURVE_BYTES
+		var kind:=overlays[entry+1]
+		var offset:=overlays[entry+2]
+		var curve:=curves+index*CURVE_BYTES
+		if kind==0x4000:
+			bytes[curve]|=8
+			bytes.encode_u32(curve+32,offset)
+			bytes.encode_u32(curve+36,overlays[entry+3]&255)
+			bytes.encode_u32(curve+40,overlays[entry+3]>>8)
+		elif kind==0x8000:
 			bytes[curve]|=2
 			for j in 48: bytes[curve+32+j]=sizes[offset+j]
 	for entry in range(0,patches.size(),2):
 		var offset:=patches[entry+1]
 		var pair:=sizes.decode_u32(offset+2)
 		for j in sizes.decode_u16(offset): bytes.encode_u32(patches[entry]+j*20,pair)
-	bytes.encode_u32(28,DIMENSIONS)
+	bytes.append_array(samples)
+	bytes.encode_u32(28,DIMENSIONS if samples.is_empty() else SAMPLED_SIZES)
 	return true
 
 static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:

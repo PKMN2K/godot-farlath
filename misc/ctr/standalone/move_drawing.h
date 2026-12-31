@@ -135,6 +135,7 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	const ParticleCurves *curves = fx.curved() ? fx.curves() + i : nullptr;
 	const bool keyed_alpha = curves && (curves->mask & ParticleCurves::ALPHA);
 	const bool keyed_size = curves && (curves->mask & ParticleCurves::SIZE);
+	const bool sampled_size = curves && (curves->mask & ParticleCurves::SAMPLED_SIZE);
 	unsigned length = cue.end - cue.start;
 	float time = now.frame - cue.start + now.fraction;
 	unsigned grid = fx.track()->grid;
@@ -165,11 +166,18 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		}
 		float age = time - particle.born;
 		float phase = age / particle.life;
-		// Sample one-frame flashes at their center, including at 60 Hz.
+		// Keep the midpoint for legacy one-frame envelopes. Sample tables have their own clocks.
 		float t = particle.life == 1 ? .5f : phase;
 		float opacity = keyed_alpha ? 255.f * ParticleCurves::clamp_channel(curves->opacity.sample(t)) : ParticleRun::sample(run.alpha, t);
-		float width = keyed_size ? 32.f * curves->size.sample(t, 0) : ParticleRun::sample(run.sx, t);
-		float height = keyed_size ? 32.f * curves->size.sample(t, 1) : ParticleRun::sample(run.sy, t);
+		float width, height;
+		if (sampled_size) {
+			const ParticleSize size = curves->series.sample(fx.launches(), age, phase);
+			width = 32.f * size.x;
+			height = 32.f * size.y;
+		} else {
+			width = keyed_size ? 32.f * curves->size.sample(t, 0) : ParticleRun::sample(run.sx, t);
+			height = keyed_size ? 32.f * curves->size.sample(t, 1) : ParticleRun::sample(run.sy, t);
+		}
 		if (!opacity || !width || !height) {
 			continue;
 		}

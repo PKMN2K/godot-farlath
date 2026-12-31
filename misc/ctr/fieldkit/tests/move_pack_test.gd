@@ -151,6 +151,33 @@ func _check_omega() -> void:
 	var constant:=tinted.duplicate()
 	assert(Profiles.append_particles(constant,births,PackedByteArray(),motion))
 	assert(constant.size()==moving.size() and constant.decode_u32(tinted.size()+32)==0)
+	var sampled:=PackedByteArray()
+	sampled.resize(20)
+	sampled.encode_u16(0,0x4001)
+	sampled.encode_u16(2,2)
+	sampled.encode_float(8,0.5)
+	sampled.encode_float(12,1.0)
+	sampled.append_array(sizes.slice(2))
+	var series:=constant.duplicate()
+	assert(Profiles.apply_sizes(series,plain.size(),sampled))
+	assert(series.decode_u32(28)==Profiles.SAMPLED_SIZES and series.size()==constant.size()+16)
+	assert(series.decode_u32(plain.size()+32)==8)
+	assert(series.decode_u32(plain.size()+64)==Profiles.LAUNCH_BYTES and series.decode_u32(plain.size()+68)==2)
+	assert(series.slice(constant.size())==sampled.slice(4,20))
+	assert(not Profiles.apply_sizes(moving.duplicate(),plain.size(),sampled))
+	for clock in [0,7,Profiles.SIZE_AGE]:
+		var timed:=sampled.duplicate()
+		timed[3]=clock
+		var page:=constant.duplicate()
+		assert(Profiles.apply_sizes(page,plain.size(),timed))
+		assert(page.decode_u32(plain.size()+68)==2 and page.decode_u32(plain.size()+72)==clock)
+		assert(page.slice(constant.size())==sampled.slice(4,20))
+	for change in [[0,0xc001],[2,1],[2,65],[2,0x8102],[2,0xff02],[4,NAN],[12,-0.01],[16,65.0]]:
+		var bad:=sampled.duplicate()
+		if change[0]<4: bad.encode_u16(change[0],change[1])
+		else: bad.encode_float(change[0],change[1])
+		var unmodified:=constant.duplicate()
+		assert(not Profiles.apply_sizes(unmodified,plain.size(),bad) and unmodified==constant)
 	var absolute:=PackedByteArray()
 	absolute.resize(50)
 	absolute.encode_u16(0,0x8001)
@@ -265,6 +292,11 @@ func _check_particle_pack(path: String) -> void:
 		assert(FileAccess.get_sha256(path_sizes)==Profiles.SIZE_DIGEST)
 		sizes=JSON.parse_string(FileAccess.get_file_as_string(path_sizes))
 		assert(sizes.size()==643)
+	var sampled_pages:=0
+	var sampled_cues:=0
+	var sampled_births:=0
+	var clock_counts:=[0,0,0]
+	var clock_births:=[0,0,0]
 	var sized_cues:=0
 	var sized_births:=0
 	var curved:=0
@@ -282,7 +314,12 @@ func _check_particle_pack(path: String) -> void:
 			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes))
 			var keyed:=curves.has(text.sha256_text())
 			var format:=Profiles.MOTION if not motions.is_empty() else (Profiles.CURVES if keyed else Profiles.PARTICLES)
-			assert(bytes.decode_u32(28)==(Profiles.DIMENSIONS if not sizes.is_empty() else format))
+			var sampled:=bytes.decode_u32(28)==Profiles.SAMPLED_SIZES
+			if sampled:
+				assert(not sizes.is_empty())
+				sampled_pages+=1
+			else:
+				assert(bytes.decode_u32(28)==(Profiles.DIMENSIONS if not sizes.is_empty() else format))
 			if keyed: curved+=1
 			var count:=bytes.decode_u32(8)
 			for i in count:
@@ -290,17 +327,30 @@ func _check_particle_pack(path: String) -> void:
 					sized_cues+=1
 					sized_births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
 				births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
-				if keyed and bytes.decode_u32(start+count*Profiles.RUN_BYTES+i*Profiles.CURVE_BYTES):
-					animated+=1
+				if keyed or sampled:
+					var mask:=bytes.decode_u32(start+count*Profiles.RUN_BYTES+i*Profiles.CURVE_BYTES)
+					if mask: animated+=1
+					if mask&8:
+						assert(sampled and not mask&2)
+						sampled_cues+=1
+						var launches:=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
+						var clock:=bytes.decode_u32(start+count*Profiles.RUN_BYTES+i*Profiles.CURVE_BYTES+40)
+						assert(clock<=Profiles.SIZE_AGE)
+						var mode:=0 if clock==Profiles.SIZE_AGE else (1 if clock else 2)
+						clock_counts[mode]+=1
+						clock_births[mode]+=launches
+						sampled_births+=launches
 			checked+=1
 			largest=maxi(largest,bytes.size())
 	assert(checked==643 and births==178708)
 	if curves.is_empty(): assert(largest==361352)
 	else:
 		if not sizes.is_empty():
-			assert(sized_cues==8484 and sized_births==178362)
+			assert(sized_cues==8522 and sized_births==births)
+			assert(sampled_pages==175 and sampled_cues==359 and sampled_births==4837)
+			assert(clock_counts==[256,99,4] and clock_births==[3128,1643,66])
 			print("Verified dimensions for %d cues and %d launches." % [sized_cues,sized_births])
-		assert(curved==640 and animated==(7857 if sizes.is_empty() else 7868))
+		assert(curved==640 and animated==(7857 if sizes.is_empty() else 7917))
 		assert(largest==(366384 if motions.is_empty() else 373256))
 		if not motions.is_empty(): print("Verified motion on 643 pages. Largest page uses %d bytes." % largest)
 		print("Verified %d curve pages and %d animated cues." % [curved,animated])

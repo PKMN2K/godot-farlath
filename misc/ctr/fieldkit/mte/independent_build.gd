@@ -666,10 +666,10 @@ func _moves(moves: Dictionary) -> bool:
 				if not Profiles.valid_presentation(bytes,serial,key=="alternate") or not Profiles.apply_surface_modes(move,key,bytes,tints,particles,curves,motions,sizes):
 					return _fail("Invalid animation for "+move.name+".")
 				var format:=bytes.decode_u32(28)
-				attack_sizes=attack_sizes or format==Profiles.DIMENSIONS
-				attack_motion=attack_motion or format in [Profiles.MOTION,Profiles.DIMENSIONS]
-				attack_curves=attack_curves or format in [Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS]
-				var generated:=format in [Profiles.PARTICLES,Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS]
+				attack_sizes=attack_sizes or format in [Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES]
+				attack_motion=attack_motion or format in [Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES]
+				attack_curves=attack_curves or format in [Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES]
+				var generated:=format in [Profiles.PARTICLES,Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES]
 				attack_particles=attack_particles or generated
 				var ruby:=generated or bytes.decode_u32(28)==Profiles.RUBY
 				if key=="presentation":
@@ -696,10 +696,10 @@ func _moves(moves: Dictionary) -> bool:
 					if not Profiles.valid_presentation(page,int(move.serial),false,int(sequence)) or not Profiles.apply_surface_modes(move,sequence,page,tints,particles,curves,motions,sizes):
 						return _fail("Invalid animation variant for "+move.name+".")
 					var format:=page.decode_u32(28)
-					attack_sizes=attack_sizes or format==Profiles.DIMENSIONS
-					attack_motion=attack_motion or format in [Profiles.MOTION,Profiles.DIMENSIONS]
-					attack_curves=attack_curves or format in [Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS]
-					attack_particles=attack_particles or format in [Profiles.PARTICLES,Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS]
+					attack_sizes=attack_sizes or format in [Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES]
+					attack_motion=attack_motion or format in [Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES]
+					attack_curves=attack_curves or format in [Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES]
+					attack_particles=attack_particles or format in [Profiles.PARTICLES,Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES]
 					_word(int(sequence))
 					_word(page.size())
 					if not large.append(page): return _fail(large.error)
@@ -1168,8 +1168,8 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 		return _fail("Install the current standalone and notebook runtimes for move environments, then rebuild.")
 	if startup_audio and not runtime.contains("MTE-STARTUP-AUDIO/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching standalone runtime with opening music support and rebuild.")
-	if attack_sizes and not runtime.contains("MTE-OR-SIZES/1".to_ascii_buffer().hex_encode()):
-		return _fail("Install the matching standalone runtime and notebook program for particle dimensions.")
+	if attack_sizes and not runtime.contains("MTE-OR-SIZES/3".to_ascii_buffer().hex_encode()):
+		return _fail("Install the matching standalone runtime and notebook program for particle size timing.")
 	if attack_motion and not runtime.contains("MTE-OR-MOTION/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching standalone runtime and notebook program for particle motion.")
 	if attack_curves and not runtime.contains("MTE-OR-CURVES/1".to_ascii_buffer().hex_encode()):

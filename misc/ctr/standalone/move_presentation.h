@@ -31,6 +31,7 @@
 #ifndef MOVE_PRESENTATION_H
 #define MOVE_PRESENTATION_H
 #include <stdint.h>
+#include <math.h>
 #include <initializer_list>
 static inline bool regular_move(int id, int routine) {
 	return (id >= 0 && (id <= 621 || (id >= 659 && id <= 694) || (id >= 704 && id <= 718) || (id >= 720 && id <= 722))) && ((routine >= 0 && routine <= 411) || routine == 419);
@@ -277,17 +278,62 @@ struct ParticleCurve {
 	}
 };
 
+// ORF6 places variable-length XY tracks after all launches. The offset
+// is relative to the first launch and never a pointer into another page.
+struct ParticleSize {
+	float x, y;
+	bool valid() const { return x >= 0 && x <= 64 && y >= 0 && y <= 64; }
+};
+
+struct ParticleSizeTrack {
+	// Zero preserves normalized playback on existing ORF6 pages.
+	// Values between LIFE and AGE give the period in source frames.
+	enum : uint32_t { LIFE = 0, AGE = 128 };
+	uint32_t offset, count, clock;
+	bool valid() const { return count >= 2 && count <= 64 && clock <= AGE; }
+	const ParticleSize *data(const ParticleLaunch *base) const {
+		return reinterpret_cast<const ParticleSize *>(reinterpret_cast<const uint8_t *>(base) + offset);
+	}
+	ParticleSize sample(const ParticleLaunch *base, float age, float phase) const {
+		const ParticleSize *keys = data(base);
+		float t = age;
+		if (clock == LIFE) {
+			t = phase * (count - 1);
+		} else if (clock != AGE) {
+			// Wrap the individual particle, including fractional draw times.
+			t = (fmodf(age, float(clock)) / float(clock)) * (count - 1);
+		}
+		if (t <= 0) {
+			return keys[0];
+		}
+		if (t >= count - 1) {
+			return keys[count - 1];
+		}
+		unsigned i = unsigned(t);
+		const ParticleSize &a = keys[i], &b = keys[i + 1];
+		return { a.x + (b.x - a.x) * (t - i), a.y + (b.y - a.y) * (t - i) };
+	}
+};
+static_assert(sizeof(ParticleSize) == 8, "ORF6 size sample layout");
+
 struct ParticleCurves {
 	enum { ALPHA = 1,
 		SIZE = 2,
-		COLOR = 4 };
+		COLOR = 4,
+		SAMPLED_SIZE = 8 };
 	uint32_t mask;
 	ParticleCurve<1> opacity;
-	ParticleCurve<2> size;
+	union {
+		ParticleCurve<2> size;
+		ParticleSizeTrack series;
+	};
 	ParticleCurve<3> color;
 
 	bool valid() const {
-		return mask <= 7 && opacity.valid() && size.valid() && color.valid();
+		if (mask > 15 || !opacity.valid() || !color.valid()) {
+			return false;
+		}
+		return mask & SAMPLED_SIZE ? !(mask & SIZE) && series.valid() : size.valid();
 	}
 	static float clamp_channel(float value) {
 		return value <= 0 ? 0 : value >= 1 ? 1
@@ -440,7 +486,8 @@ struct MovePresentation {
 	static constexpr uint32_t CURVES = 0x3346524f;
 	static constexpr uint32_t MOTION = 0x3446524f;
 	static constexpr uint32_t DIMENSIONS = 0x3546524f;
-	bool dimensions() const { return reserved == DIMENSIONS; }
+	static constexpr uint32_t SAMPLED_SIZES = 0x3646524f;
+	bool dimensions() const { return reserved == DIMENSIONS || reserved == SAMPLED_SIZES; }
 	bool moving() const { return reserved == MOTION || dimensions(); }
 	bool curved() const { return reserved == CURVES || moving(); }
 	bool particles() const { return reserved == PARTICLES || curved(); }
@@ -471,7 +518,7 @@ struct MovePresentation {
 		bytes -= header;
 		unsigned stride = moving() ? sizeof(ParticleLaunch) : sizeof(ParticleBirth);
 		unsigned total = bytes / stride, next = 0;
-		if (bytes % stride) {
+		if (reserved != SAMPLED_SIZES && bytes % stride) {
 			return false;
 		}
 		for (unsigned i = 0; i < count; ++i) {
@@ -481,6 +528,9 @@ struct MovePresentation {
 				return false;
 			}
 			if (curved() && (!curves()[i].valid() || (!run.enabled && curves()[i].mask))) {
+				return false;
+			}
+			if (curved() && (curves()[i].mask & ParticleCurves::SAMPLED_SIZE) && (reserved != SAMPLED_SIZES || !run.sized())) {
 				return false;
 			}
 			if (cue.count || (cue.role == 3 && cue.scale == 256)) {
@@ -507,7 +557,32 @@ struct MovePresentation {
 				++next;
 			}
 		}
-		return next == total;
+		if (reserved != SAMPLED_SIZES) {
+			return next == total;
+		}
+		// All launch ranges are now known. Require an exact, non-overlapping
+		// tail in cue order before any series can reach the renderer.
+		unsigned at = next * stride;
+		if (at == bytes) {
+			return false;
+		}
+		for (unsigned i = 0; i < count; ++i) {
+			if (!(curves()[i].mask & ParticleCurves::SAMPLED_SIZE)) {
+				continue;
+			}
+			const ParticleSizeTrack &track = curves()[i].series;
+			if (track.offset != at || track.count > (bytes - at) / sizeof(ParticleSize)) {
+				return false;
+			}
+			const ParticleSize *data = track.data(launches());
+			for (unsigned j = 0; j < track.count; ++j) {
+				if (!data[j].valid()) {
+					return false;
+				}
+			}
+			at += track.count * sizeof(ParticleSize);
+		}
+		return at == bytes;
 	}
 	bool matches(unsigned serial, bool charge, unsigned variant = 0) const {
 		if (variant) {

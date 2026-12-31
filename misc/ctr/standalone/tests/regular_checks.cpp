@@ -1810,6 +1810,8 @@ static void exercise_attack_sockets() {
 static int particle_pages, particle_births, curve_pages, curve_cues, color_cues, size_cues, alpha_cues;
 static int motion_pages, drag_births, force_births;
 static int dimension_pages, sized_cues, sized_births;
+static int sampled_pages, sampled_cues, sampled_births;
+static int repeat_cues, repeat_births, lifetime_cues, lifetime_births;
 static void exercise_particle_clock(const MovePresentation *fx) {
 	if (!fx || !fx->particles()) {
 		return;
@@ -1818,6 +1820,7 @@ static void exercise_particle_clock(const MovePresentation *fx) {
 	int prior_curves = curve_cues;
 	motion_pages += fx->moving();
 	dimension_pages += fx->dimensions();
+	sampled_pages += fx->reserved == MovePresentation::SAMPLED_SIZES;
 	for (unsigned i = 0; i < fx->count; ++i) {
 		const ParticleRun &run = fx->runs()[i];
 		if (!run.enabled) {
@@ -1828,7 +1831,30 @@ static void exercise_particle_clock(const MovePresentation *fx) {
 			const ParticleCurves &curves = fx->curves()[i];
 			curve_cues += curves.mask != 0;
 			alpha_cues += (curves.mask & ParticleCurves::ALPHA) != 0;
-			size_cues += (curves.mask & ParticleCurves::SIZE) != 0;
+			size_cues += (curves.mask & (ParticleCurves::SIZE | ParticleCurves::SAMPLED_SIZE)) != 0;
+			if (curves.mask & ParticleCurves::SAMPLED_SIZE) {
+				++sampled_cues;
+				sampled_births += run.count;
+				const ParticleSizeTrack &series = curves.series;
+				const ParticleLaunch *base = fx->launches();
+				const ParticleSize *keys = series.data(base);
+				const auto check = [&](float age, float phase, unsigned index) {
+					const ParticleSize size = series.sample(base, age, phase);
+					return size.x == keys[index].x && size.y == keys[index].y;
+				};
+				REQUIRE(check(0, 0, 0) && series.sample(base, .5f, .25f).valid());
+				if (series.clock == ParticleSizeTrack::AGE) {
+					REQUIRE(check(series.count + 1, .75f, series.count - 1));
+				} else if (series.clock == ParticleSizeTrack::LIFE) {
+					++lifetime_cues;
+					lifetime_births += run.count;
+					REQUIRE(check(2, 1, series.count - 1));
+				} else {
+					++repeat_cues;
+					repeat_births += run.count;
+					REQUIRE(check(series.clock, .5f, 0) && check(2 * series.clock, .75f, 0));
+				}
+			}
 			color_cues += (curves.mask & ParticleCurves::COLOR) != 0;
 			REQUIRE(curves.valid() && (curves.tint(0x47ffffff, .5f) >> 24) == 0x47);
 		}
@@ -1870,6 +1896,8 @@ static void exercise_ruby_attacks() {
 	particle_pages = particle_births = 0;
 	motion_pages = drag_births = force_births = 0;
 	dimension_pages = sized_cues = sized_births = 0;
+	sampled_pages = sampled_cues = sampled_births = 0;
+	repeat_cues = repeat_births = lifetime_cues = lifetime_births = 0;
 	curve_pages = curve_cues = color_cues = size_cues = alpha_cues = 0;
 	for (int serial = 1; serial <= 621; serial++) {
 		int id = serial_index(serial);
@@ -1909,11 +1937,19 @@ static void exercise_ruby_attacks() {
 		REQUIRE(motion_pages == 643 && drag_births == 39622 && force_births == 26179);
 	}
 	if (dimension_pages) {
-		REQUIRE(dimension_pages == 643 && sized_cues == 8484 && sized_births == 178362);
+		REQUIRE(dimension_pages == 643);
+		if (sampled_pages) {
+			REQUIRE(sampled_pages == 175 && sampled_cues == 359 && sampled_births == 4837);
+			REQUIRE(repeat_cues == 99 && repeat_births == 1643);
+			REQUIRE(lifetime_cues == 4 && lifetime_births == 66);
+			REQUIRE(sized_cues == 8522 && sized_births == particle_births);
+		} else {
+			REQUIRE(sized_cues == 8484 && sized_births == 178362);
+		}
 	}
 	if (curve_pages) {
-		REQUIRE(curve_pages == 640 && curve_cues == (dimension_pages ? 7868 : 7857));
-		REQUIRE(alpha_cues == 6541 && size_cues == (dimension_pages ? 6710 : 6603) && color_cues == 2926);
+		REQUIRE(curve_pages == 640 && curve_cues == (sampled_pages ? 7917 : dimension_pages ? 7868 : 7857));
+		REQUIRE(alpha_cues == 6541 && size_cues == (sampled_pages ? 7069 : dimension_pages ? 6710 : 6603) && color_cues == 2926);
 	}
 	exercise_entrance_camera();
 	exercise_attack_sockets();
@@ -2108,17 +2144,23 @@ static void verify_multi(void) {
 }
 // Select at the results screen runs the same seeded trials with or
 // without the motion table. Use the ordinary arena queue and draw path.
-static void preview_motion() {
+enum class MovePreview { MOTION, SIZE, TIMING };
+static void preview_motion(MovePreview preview) {
 	static const struct Trial {
 		int serial, lanes;
 	} trials[] = { { 75, 1 }, { 127, 1 }, { 488, 1 }, { 315, 1 }, { 284, 2 }, { 618, 2 }, { 616, 2 }, { 434, 3 }, { 284, 3 } };
+	// L + Select covers sampled sparks, seeds, smoke and expanding rings.
+	static const Trial sampled[] = { { 1, 1 }, { 6, 1 }, { 73, 1 }, { 424, 1 }, { 419, 1 }, { 59, 2 }, { 157, 2 }, { 257, 2 }, { 153, 3 } };
+	// R + Select exercises repeating and lifetime-based changes in size.
+	static const Trial timed[] = { { 268, 1 }, { 237, 1 }, { 147, 1 }, { 69, 1 }, { 94, 1 }, { 314, 2 }, { 469, 2 }, { 570, 2 }, { 620, 3 } };
+	static_assert(sizeof(trials) == sizeof(sampled) && sizeof(trials) == sizeof(timed));
 	static unsigned index;
 	static enum { BEGIN, INTRO, PLAYING, BETWEEN, FINISHED } state;
 	static uint32_t since;
 	if (state == FINISHED) {
 		return;
 	}
-	const auto &test = trials[index];
+	const auto &test = preview == MovePreview::TIMING ? timed[index] : preview == MovePreview::SIZE ? sampled[index] : trials[index];
 	if (state == BEGIN) {
 		rng = 304831 + test.serial;
 		if (test.lanes == 3) {
@@ -2157,12 +2199,14 @@ static void preview_motion() {
 extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	// A opens a double, Y a triple and R a single for screen and controller checks.
 	static bool interactive, preview;
+	static MovePreview selection;
 	int r = application_play(upper, lower, interactive ? held : 0, tx, ty);
-	if (frame > 30 && !problem && ruby_pages && !interactive && (held & KEY_SELECT)) {
+	if (frame > 30 && !problem && ruby_pages && !interactive && !preview && (held & KEY_SELECT)) {
+		selection = held & KEY_R ? MovePreview::TIMING : held & KEY_L ? MovePreview::SIZE : MovePreview::MOTION;
 		preview = true;
 	}
 	if (preview) {
-		preview_motion();
+		preview_motion(selection);
 		return r;
 	}
 	if (frame > 30 && !problem && !interactive && (held & (KEY_Y | KEY_R | KEY_A))) {

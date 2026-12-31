@@ -163,7 +163,60 @@ static void test_particle_motion() {
 		run.enabled = flag;
 		assert(!fx.valid(bytes));
 	}
+	run.enabled = ParticleRun::ATTACHED | ParticleRun::DIMENSIONS;
+	auto &curve = *const_cast<ParticleCurves *>(fx.curves());
+	curve.mask = ParticleCurves::SAMPLED_SIZE;
+	curve.series = { 2 * sizeof(ParticleLaunch), 3, ParticleSizeTrack::LIFE };
+	auto *keys = reinterpret_cast<ParticleSize *>(data + bytes);
+	keys[0] = { 0, 1 };
+	keys[1] = { 1, .5f };
+	keys[2] = { .5f, 0 };
+	const unsigned extended = bytes + 3 * sizeof(ParticleSize);
+	assert(!fx.valid(extended)); // The new directory requires ORF6.
+	fx.reserved = MovePresentation::SAMPLED_SIZES;
+	assert(fx.valid(extended) && !fx.valid(bytes) && !fx.valid(extended - 1) && !fx.valid(extended + 4));
+	assert(curve.series.sample(b, 9, 0).x == 0 && curve.series.sample(b, 9, 1).y == 0);
+	assert(curve.series.sample(b, 9, .25f).y == .75f && curve.series.sample(b, 9, .75f).x == .75f);
+	assert(curve.series.sample(b, 9, .5f).x == 1 && curve.series.sample(b, 9, .5f).y == .5f);
+	curve.series.clock = ParticleSizeTrack::AGE;
+	assert(fx.valid(extended));
+	assert(curve.series.sample(b, .5f, .1f).y == .75f);
+	assert(curve.series.sample(b, 1, .1f).x == 1);
+	assert(curve.series.sample(b, 1.5f, .1f).x == .75f);
+	assert(curve.series.sample(b, 2, .1f).y == 0 && curve.series.sample(b, 200, .1f).x == .5f);
+	curve.series.clock = 5;
+	assert(fx.valid(extended));
+	assert(curve.series.sample(b, 1.25f, .1f).x == .5f);
+	assert(curve.series.sample(b, 2.5f, .1f).x == 1);
+	assert(curve.series.sample(b, 3.75f, .1f).y == .25f);
+	assert(curve.series.sample(b, 5, .1f).x == 0 && curve.series.sample(b, 5, .1f).y == 1);
+	assert(curve.series.sample(b, 11.25f, .8f).x == .5f);
+	for (unsigned clock : { 129u, 256u, 0xffffffffu }) {
+		curve.series.clock = clock;
+		assert(!fx.valid(extended));
+	}
+	curve.series.clock = ParticleSizeTrack::LIFE;
+	curve.mask |= ParticleCurves::SIZE;
+	assert(!fx.valid(extended));
+	curve.mask = ParticleCurves::SAMPLED_SIZE;
+	for (unsigned offset : { 0u, 4u, 65u, 0xffffffffu }) {
+		curve.series.offset = offset;
+		assert(!fx.valid(extended));
+	}
+	curve.series.offset = 2 * sizeof(ParticleLaunch);
+	for (unsigned count : { 0u, 1u, 2u, 4u, 65u, 0xffffffffu }) {
+		curve.series.count = count;
+		assert(!fx.valid(extended));
+	}
+	curve.series.count = 3;
+	keys[2].x = __builtin_nanf("");
+	assert(!fx.valid(extended));
+	keys[2].x = .5f;
 	run.enabled = ParticleRun::ATTACHED;
+	assert(!fx.valid(extended));
+	curve = {};
+	assert(!fx.valid(bytes));
+	fx.reserved = MovePresentation::DIMENSIONS;
 	assert(fx.valid(bytes)); // Unsupported size sources keep the original keys.
 	fx.reserved = MovePresentation::MOTION;
 	AttackSample halfway{ 0, .5f };
