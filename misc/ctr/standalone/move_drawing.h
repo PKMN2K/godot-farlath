@@ -133,6 +133,7 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	const MoveCue &cue = fx.cues()[i];
 	const ParticleRun &run = fx.runs()[i];
 	const ParticleCurves *curves = fx.curved() ? fx.curves() + i : nullptr;
+	const ParticleRotation *turn = run.rotating() ? run.turn(fx.launches()) : nullptr;
 	const bool sampled_alpha = curves && (curves->mask & ParticleCurves::SAMPLED_ALPHA);
 	const bool sampled_rgb = curves && (curves->mask & ParticleCurves::SAMPLED_RGB);
 	const bool keyed_alpha = curves && (curves->mask & ParticleCurves::ALPHA);
@@ -262,7 +263,8 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 			rx *= shrink;
 			ry *= shrink;
 		}
-		float a = sample.rotation(key.roll, next.roll) + (particle.roll + age * run.spin) * .001f;
+		const float roll = turn ? turn->rotation(age, run.first + j) : (particle.roll + age * run.spin) * .001f;
+		float a = sample.rotation(key.roll, next.roll) + roll;
 		float ca = cosf(a), sa = sinf(a);
 		float u = (key.yaw % grid) * side + .5f / 256, v = (key.yaw / grid) * side + .5f / 256;
 		uint32_t color = (ink(rgba) & 0xffffff) | (alpha << 24);

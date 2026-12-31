@@ -197,19 +197,84 @@ struct ParticleLaunch {
 };
 static_assert(sizeof(ParticleMotion) == 16 && sizeof(ParticleLaunch) == 32, "ORF4 motion layout");
 
+// ORF8 keeps one record for each sprite cue with authored roll or spin.
+// Rates are radians per source tick. Variable tracks store the unwrapped
+// angle after each tick, so a skipped frame never skips a rotation.
+struct ParticleRotation {
+	enum { FIXED, CHOICE, FRAME, CYCLE, LIFE };
+	uint16_t cue;
+	uint8_t count, mode;
+	float angle, spread;
+
+	const float *values() const { return reinterpret_cast<const float *>(this + 1); }
+	bool valid(unsigned index, unsigned available) const {
+		if (cue != index || !count || count > available || mode > LIFE ||
+				(mode == FIXED && count != 1) || (mode == CHOICE && (count < 2 || count > 128)) ||
+				!(angle >= -8 && angle <= 8 && spread >= 0 && spread <= 1)) {
+			return false;
+		}
+		float prior = 0;
+		for (unsigned i = 0; i < count; ++i) {
+			float value = values()[i], delta = value - prior;
+			if (!(delta >= -8.001f && delta <= 8.001f)) {
+				return false;
+			}
+			if (mode >= FRAME) {
+				prior = value;
+			}
+		}
+		return true;
+	}
+	float rotation(float age, unsigned launch) const {
+		// Separate bits for the starting angle and the per-launch rate.
+		// Neither the animation clock nor battle RNG affects these draws.
+		uint32_t bits = (launch + 1) * 0x9e3779b9u;
+		bits ^= bits >> 16;
+		bits *= 0x85ebca6bu;
+		bits ^= bits >> 13;
+		const float jitter = float(bits & 65535u) * (1.f / 32768.f) - 1.f;
+		const float initial = angle * (1.f + jitter * spread);
+		if (age <= 0) {
+			return initial;
+		}
+		const float *v = values();
+		if (mode <= CHOICE) {
+			unsigned row = mode == FIXED ? 0 : ((bits >> 16) * count) >> 16;
+			return initial + age * v[row];
+		}
+		if (age >= count) {
+			return initial + v[count - 1];
+		}
+		unsigned i = unsigned(age);
+		float prior = i ? v[i - 1] : 0;
+		return initial + prior + (age - i) * (v[i] - prior);
+	}
+};
+static_assert(sizeof(ParticleRotation) == 12, "ORF8 rotation header");
+
 struct ParticleRun {
 	uint16_t first, count;
 	uint8_t alpha[8], sx[8], sy[8];
-	int16_t spin;
+	union {
+		int16_t spin;
+		uint16_t turn_offset; // 32-bit words from the first launch on rotating cues.
+	};
 	enum { ATTACHED = 1,
 		FIELD = 2,
-		DIMENSIONS = 4 };
+		DIMENSIONS = 4, ROTATING = 8 };
 	uint16_t enabled;
 
 	bool field() const { return enabled & FIELD; }
 	bool sized() const { return enabled & DIMENSIONS; }
-	bool valid_mode(bool dimensions) const {
+	bool rotating() const { return enabled & ROTATING; }
+	const ParticleRotation *turn(const ParticleLaunch *base) const {
+		return reinterpret_cast<const ParticleRotation *>(reinterpret_cast<const uint8_t *>(base) + 4u * turn_offset);
+	}
+	bool valid_mode(bool dimensions, bool rotation = false) const {
 		unsigned mode = dimensions ? enabled & ~DIMENSIONS : enabled;
+		if (rotation && sized() && count) {
+			mode &= ~ROTATING;
+		}
 		return mode == ATTACHED || mode == FIELD;
 	}
 
@@ -568,7 +633,9 @@ struct MovePresentation {
 	static constexpr uint32_t DIMENSIONS = 0x3546524f;
 	static constexpr uint32_t SAMPLED_SIZES = 0x3646524f;
 	static constexpr uint32_t SAMPLED_COLORS = 0x3746524f;
-	bool sampled() const { return reserved == SAMPLED_SIZES || reserved == SAMPLED_COLORS; }
+	static constexpr uint32_t ROTATION = 0x3846524f;
+	bool rotated() const { return reserved == ROTATION; }
+	bool sampled() const { return reserved == SAMPLED_SIZES || reserved == SAMPLED_COLORS || rotated(); }
 	bool dimensions() const { return reserved == DIMENSIONS || sampled(); }
 	bool moving() const { return reserved == MOTION || dimensions(); }
 	bool curved() const { return reserved == CURVES || moving(); }
@@ -615,7 +682,7 @@ struct MovePresentation {
 			if (curved() && (curves()[i].mask & ParticleCurves::SAMPLED_SIZE) && (!sampled() || !run.sized())) {
 				return false;
 			}
-			if (curved() && (curves()[i].mask & ParticleCurves::PAINT) && (reserved != SAMPLED_COLORS || !run.sized())) {
+			if (curved() && (curves()[i].mask & ParticleCurves::PAINT) && ((reserved != SAMPLED_COLORS && !rotated()) || !run.sized())) {
 				return false;
 			}
 			if (cue.count || (cue.role == 3 && cue.scale == 256)) {
@@ -624,7 +691,7 @@ struct MovePresentation {
 				}
 				continue;
 			}
-			if (!run.valid_mode(dimensions()) || !cue.material() || run.first != next || run.count > total - next) {
+			if (!run.valid_mode(dimensions(), rotated()) || !cue.material() || run.first != next || run.count > total - next) {
 				return false;
 			}
 			int previous = -256;
@@ -667,7 +734,7 @@ struct MovePresentation {
 			}
 			at += track.count * sizeof(ParticleSize);
 		}
-		if (reserved == SAMPLED_COLORS) {
+		if (reserved == SAMPLED_COLORS || rotated()) {
 			// Each cue contributes opacity before RGB. No aliasing or gaps.
 			const unsigned begin = at;
 			for (unsigned i = 0; i < count; ++i) {
@@ -678,6 +745,34 @@ struct MovePresentation {
 				if ((c.mask & ParticleCurves::SAMPLED_RGB) && !c.rgb.consume(launches(), at, bytes)) {
 					return false;
 				}
+			}
+			if (reserved == SAMPLED_COLORS && at == begin) {
+				return false;
+			}
+		}
+		if (rotated()) {
+			const unsigned begin = at;
+			for (unsigned i = 0; i < count; ++i) {
+				const ParticleRun &run = runs()[i];
+				if (!run.rotating()) {
+					continue;
+				}
+				if (4u * run.turn_offset != at || bytes - at < sizeof(ParticleRotation)) {
+					return false;
+				}
+				const ParticleRotation *turn = run.turn(launches());
+				at += sizeof(ParticleRotation);
+				if (!turn->valid(i, (bytes - at) / sizeof(float))) {
+					return false;
+				}
+				if (turn->mode >= ParticleRotation::FRAME) {
+					for (unsigned j = run.first; j < run.first + run.count; ++j) {
+						if (launches()[j].life != turn->count) {
+							return false;
+						}
+					}
+				}
+				at += turn->count * sizeof(float);
 			}
 			if (at == begin) {
 				return false;

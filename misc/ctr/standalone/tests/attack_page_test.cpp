@@ -262,6 +262,66 @@ static void test_particle_motion() {
 		assert(!fx.valid(full));
 	}
 	values[7] = 1;
+	// A rotation record follows both earlier tails. Angles accumulate
+	// independently of presentation speed and drawing order.
+	auto *turn = reinterpret_cast<ParticleRotation *>(data + full);
+	auto *angles = reinterpret_cast<float *>(turn + 1);
+	*turn = { 0, 2, ParticleRotation::CHOICE, 1.25f, 0 };
+	angles[0] = .5f;
+	angles[1] = -.75f;
+	const unsigned rotated = full + sizeof(*turn) + 8;
+	run.enabled |= ParticleRun::ROTATING;
+	run.turn_offset = (reinterpret_cast<uint8_t *>(turn) - reinterpret_cast<uint8_t *>(b)) / 4;
+	assert(!fx.valid(rotated));
+	fx.reserved = MovePresentation::ROTATION;
+	assert(fx.valid(rotated) && run.turn(b) == turn);
+	assert(!fx.valid(rotated - 1) && !fx.valid(rotated + 4) && !fx.valid(full));
+	unsigned kinds = 0;
+	for (unsigned j = 0; j < 32; ++j) {
+		float speed = turn->rotation(1, j) - 1.25f;
+		assert(speed == .5f || speed == -.75f);
+		kinds |= speed < 0 ? 1 : 2;
+		assert(turn->rotation(7.5f, j) == 1.25f + speed * 7.5f);
+		assert(turn->rotation(.25f, j) == 1.25f + speed * .25f);
+	}
+	assert(kinds == 3);
+	--run.turn_offset;
+	assert(!fx.valid(rotated));
+	run.turn_offset += 2;
+	assert(!fx.valid(rotated));
+	--run.turn_offset;
+	turn->cue = 1;
+	assert(!fx.valid(rotated));
+	turn->cue = 0;
+	turn->spread = 1.25f;
+	assert(!fx.valid(rotated));
+	turn->spread = 0;
+	turn->mode = ParticleRotation::CYCLE;
+	assert(!fx.valid(rotated)); // Mismatched lifetime.
+	b[0].life = b[1].life = 2;
+	b[0].born = 0;
+	assert(fx.valid(rotated));
+	assert(turn->rotation(1.5f, 4) == 1.125f && turn->rotation(.5f, 4) == 1.5f);
+	assert(turn->rotation(2, 4) == .5f && turn->rotation(0, 4) == 1.25f);
+	angles[1] = __builtin_nanf("");
+	assert(!fx.valid(rotated));
+	angles[1] = 9;
+	assert(!fx.valid(rotated));
+	turn->mode = ParticleRotation::FIXED;
+	assert(!fx.valid(rotated));
+	turn->count = 1;
+	assert(fx.valid(rotated - 4));
+	turn->spread = .5f;
+	float start_roll = turn->rotation(0, 1);
+	assert(start_roll >= .625f && start_roll <= 1.875f);
+	assert(turn->rotation(3, 1) == start_roll + 1.5f);
+	run.enabled &= ~ParticleRun::ROTATING;
+	assert(!fx.valid(full));
+	run.spin = 0;
+	b[0].born = -2;
+	b[0].life = 12;
+	b[1].life = 9;
+	fx.reserved = MovePresentation::SAMPLED_COLORS;
 	curve.mask = ParticleCurves::SAMPLED_SIZE;
 	curve.opacity = {};
 	curve.color = {};

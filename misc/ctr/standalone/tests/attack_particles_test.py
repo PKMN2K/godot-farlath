@@ -118,6 +118,45 @@ class ParticleTest(unittest.TestCase):
             track = packet(3, [1] * 9, struct.pack("<IfII", 0x40000000, 2, 7, phase))
             self.assertEqual(fx.read_paint_samples(track, 0, 3)[:2], (3, 7 + 128 * phase))
 
+    def test_rotation_samples(self):
+        # Starting at zero, advance by the row at each 30 Hz tick.
+        self.assertEqual(fx.rotation_samples([1, -2], fx.SIZE_AGE, 4), (fx.FRAME_RATE, [1, -1, -3, -5]))
+        self.assertEqual(fx.rotation_samples([1, -1], fx.SIZE_LIFE, 4), (fx.LIFE_RATE, [1, 1.5, 1.5, 1]))
+        self.assertEqual(fx.rotation_samples([0, 2], 2, 5), (fx.CYCLE_RATE, [0, 1, 1, 2, 2]))
+        self.assertEqual(fx.rotation_samples([-1, 2], fx.PALETTE, 5), (fx.CHOOSE_RATE, [-1, 2]))
+        self.assertEqual(fx.rotation_samples([0.25], fx.PALETTE, 5), (fx.FIXED_RATE, [0.25]))
+        for values, clock, life in [([], 0, 1), ([0], 129, 5), ([math.nan], 128, 4), ([1], 0, 256), ([1], 1, 0)]:
+            with self.assertRaises(ValueError):
+                fx.rotation_samples(values, clock, life)
+
+    def test_rotation_descriptor(self):
+        data = bytearray(64)
+        struct.pack_into("<I3f", data, 12, 16, 1, 2, -0.5)
+        self.assertEqual(fx.read_rotation(data, 0, 4), (fx.FIXED_RATE, [-0.5]))
+        struct.pack_into("<I", data, 32, 32)
+        self.assertEqual(fx.read_rotation(data + struct.pack("<If", 0x80000000, 0), 0, 4),
+                         (fx.FIXED_RATE, [-0.5]))
+        with self.assertRaises(ValueError):
+            fx.read_rotation(data, 0, 4)
+        data.extend(bytes(28))
+        struct.pack_into("<9I", data, 32, 60, 2, 3, 3, 3, 12, 6, 8, 0x10101)
+        struct.pack_into("<6f", data, 68, 6, 5, -1, 4, 3, 2)
+        data.extend(struct.pack("<If", 0x20000000, 1))
+        self.assertEqual(fx.read_rotation(data, 0, 4), (fx.CHOOSE_RATE, [-1.0, 2.0]))
+        for pos in [12, 28, 32, 40, 48, 52, 60, 64, 76, 88, 96]:
+            bad = data.copy()
+            struct.pack_into("<f", bad, pos, math.nan)
+            with self.assertRaises(ValueError):
+                fx.read_rotation(bad, 0, 4)
+
+    def test_rotation_record(self):
+        turn = fx.rotation_samples([1, -1], 2, 4)
+        record = fx.encode_rotation(4, 1.5, 0.125, turn)
+        self.assertEqual(struct.unpack("<HBBff4f", record), (4, 4, 3, 1.5, 0.125, 1, 1, 2, 2))
+        for angle, spread in [(math.inf, 0), (0, -1), (1, math.nan), (1, 2)]:
+            with self.assertRaises(ValueError):
+                fx.encode_rotation(1, angle, spread, turn)
+
     def test_motion_vectors(self):
         self.assertEqual((fx.MOTION.size, fx.LAUNCH.size), (16, 32))
         # Rotate the scaled vector before suppressing travel along the

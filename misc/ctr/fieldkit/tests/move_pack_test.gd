@@ -178,6 +178,31 @@ func _check_omega() -> void:
 	var painted:=series.duplicate()
 	assert(Profiles.apply_colors(painted,plain.size(),paint))
 	assert(painted.decode_u32(28)==Profiles.SAMPLED_COLORS and painted.size()==series.size()+32)
+	# Rotation must also work over static dimensions and sampled sizes.
+	var rotation:=PackedByteArray()
+	rotation.resize(44)
+	rotation[2]=8
+	rotation[3]=3
+	rotation.encode_float(4,-1.5)
+	rotation.encode_float(8,0.25)
+	for j in 8: rotation.encode_float(12+4*j,(j+1)*0.125)
+	for input in [sized,series,painted]:
+		var rotated: PackedByteArray=input.duplicate()
+		assert(Profiles.apply_rotation(rotated,plain.size(),rotation))
+		assert(rotated.decode_u32(28)==Profiles.ROTATION and rotated.decode_u16(plain.size()+30)==13)
+		var offset:=rotated.decode_u16(plain.size()+28)*4
+		assert(offset+plain.size()+Profiles.RUN_BYTES+Profiles.CURVE_BYTES+Profiles.MOTION_BYTES==input.size())
+		assert(rotated.slice(input.size())==rotation and not Profiles.apply_rotation(rotated,plain.size(),rotation))
+	assert(not Profiles.apply_rotation(moving.duplicate(),plain.size(),rotation))
+	for bad in [rotation+rotation,rotation.slice(0,43),rotation.slice(0,4),PackedByteArray()]:
+		var original:=painted.duplicate()
+		assert(not Profiles.apply_rotation(original,plain.size(),bad) and original==painted)
+	for pos in [0,2,3,4,8,16]:
+		var invalid_turn:=rotation.duplicate()
+		if pos<4: invalid_turn[pos]=7
+		else: invalid_turn.encode_float(pos,NAN)
+		var original:=painted.duplicate()
+		assert(not Profiles.apply_rotation(original,plain.size(),invalid_turn) and original==painted)
 	var directory:=plain.size()+Profiles.RUN_BYTES
 	assert(painted.decode_u32(directory)==56)
 	assert(painted.decode_u32(directory+4)==Profiles.LAUNCH_BYTES+16)
@@ -328,6 +353,16 @@ func _check_particle_pack(path: String) -> void:
 		assert(not sizes.is_empty() and FileAccess.get_sha256(path_colors)==Profiles.COLORS_DIGEST)
 		colors=JSON.parse_string(FileAccess.get_file_as_string(path_colors))
 		assert(colors.size()==68)
+	var rotations: Dictionary={}
+	var path_rotation:=OS.get_environment("MTE_CTR_HOME").path_join(Profiles.ATTACK_ROTATION)
+	if FileAccess.file_exists(path_rotation):
+		assert(not colors.is_empty() and FileAccess.get_sha256(path_rotation)==Profiles.ROTATION_DIGEST)
+		rotations=JSON.parse_string(FileAccess.get_file_as_string(path_rotation))
+		assert(rotations.size()==548)
+	var rotation_pages:=0
+	var rotation_cues:=0
+	var rotation_births:=0
+	var rotation_modes:=[0,0,0,0,0]
 	var paint_pages:=0
 	var paint_cues:=0
 	var paint_births:=0
@@ -352,16 +387,19 @@ func _check_particle_pack(path: String) -> void:
 			var seq:=int(part) if part.is_valid_int() else 0
 			assert(Profiles.valid_presentation(bytes,int(row.serial),part=="alternate",seq))
 			var start:=bytes.size()
-			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors))
+			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors,rotations))
 			var keyed:=curves.has(text.sha256_text())
 			var format:=Profiles.MOTION if not motions.is_empty() else (Profiles.CURVES if keyed else Profiles.PARTICLES)
-			var painted:=bytes.decode_u32(28)==Profiles.SAMPLED_COLORS
+			var rotated:=bytes.decode_u32(28)==Profiles.ROTATION
+			var painted:=colors.has(text.sha256_text())
+			assert(rotated==rotations.has(text.sha256_text()))
+			if rotated: rotation_pages+=1
 			var sampled:=bytes.decode_u32(28)==Profiles.SAMPLED_SIZES
 			var prior_sizes:=sampled_cues
 			if painted:
-				assert(colors.has(text.sha256_text()))
+				assert(rotated or bytes.decode_u32(28)==Profiles.SAMPLED_COLORS)
 				paint_pages+=1
-			elif not sampled:
+			elif not sampled and not rotated:
 				assert(bytes.decode_u32(28)==(Profiles.DIMENSIONS if not sizes.is_empty() else format))
 			if keyed: curved+=1
 			var count:=bytes.decode_u32(8)
@@ -370,7 +408,15 @@ func _check_particle_pack(path: String) -> void:
 					sized_cues+=1
 					sized_births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
 				births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
-				if keyed or sampled or painted:
+				if bytes.decode_u16(start+i*Profiles.RUN_BYTES+30)&8:
+					assert(rotated)
+					rotation_cues+=1
+					rotation_births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
+					var offset:=bytes.decode_u16(start+i*Profiles.RUN_BYTES+28)*4
+					var record:=start+count*(Profiles.RUN_BYTES+Profiles.CURVE_BYTES+Profiles.MOTION_BYTES)+offset
+					assert(bytes.decode_u16(record)==i)
+					rotation_modes[bytes[record+3]]+=1
+				if keyed or sampled or painted or rotated:
 					var mask:=bytes.decode_u32(start+count*Profiles.RUN_BYTES+i*Profiles.CURVE_BYTES)
 					if mask: animated+=1
 					if mask&48:
@@ -380,7 +426,7 @@ func _check_particle_pack(path: String) -> void:
 						if mask&16: fade_tracks+=1
 						if mask&32: rgb_tracks+=1
 					if mask&8:
-						assert((sampled or painted) and not mask&2)
+						assert((sampled or painted or rotated) and not mask&2)
 						sampled_cues+=1
 						var launches:=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
 						var clock:=bytes.decode_u32(start+count*Profiles.RUN_BYTES+i*Profiles.CURVE_BYTES+40)
@@ -405,7 +451,11 @@ func _check_particle_pack(path: String) -> void:
 			assert(rgb_tracks==126 and fade_tracks==68)
 			print("Verified 126 RGB and 68 opacity tracks for 6386 launches.")
 		assert(curved==640 and animated==(7857 if sizes.is_empty() else (7917 if colors.is_empty() else 7947)))
-		assert(largest==(366384 if motions.is_empty() else 373256))
+		if not rotations.is_empty():
+			assert(rotation_pages==548 and rotation_cues==3147 and rotation_births==77549)
+			assert(rotation_modes==[2502,524,88,16,17])
+			print("Verified 3147 rotation records across 77549 launches.")
+		assert(largest==(366384 if motions.is_empty() else (373256 if rotations.is_empty() else 373448)))
 		if not motions.is_empty(): print("Verified motion on 643 pages. Largest page uses %d bytes." % largest)
 		print("Verified %d curve pages and %d animated cues." % [curved,animated])
 	print("Verified %d particle pages and %d births." % [checked,births])

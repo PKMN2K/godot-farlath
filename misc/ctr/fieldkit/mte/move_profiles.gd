@@ -181,6 +181,9 @@ const SIZE_AGE := 128
 const ATTACK_COLORS := "mte-attack-colors.json"
 const COLORS_DIGEST := "56c23817ec6fb2ae41d24782b15b725365e3db0f59c175f17c4ae9c0b754d401"
 const SAMPLED_COLORS := 0x3746524f
+const ATTACK_ROTATION := "mte-attack-rotation.json"
+const ROTATION_DIGEST := "b3667b4e94b479a8055df6f1e9f3f3e291790ef26f4b4cc733cf29c704e1655b"
+const ROTATION := 0x3846524f
 const MOTION_BYTES := 16
 const LAUNCH_BYTES := 32
 const RUN_BYTES := 32
@@ -422,6 +425,55 @@ static func apply_colors(bytes: PackedByteArray, base: int, packet: PackedByteAr
 	bytes.encode_u32(28,SAMPLED_COLORS)
 	return true
 
+# ORF8 appends rotation records after any size and color samples.
+# The old spin word becomes an offset in 32-bit words for flagged runs.
+# Validate the entire packet before changing flags or appending samples.
+static func apply_rotation(bytes: PackedByteArray, base: int, packet: PackedByteArray) -> bool:
+	if base<131104 or base>bytes.size() or packet.is_empty() or bytes.size()+packet.size()>393216: return false
+	if bytes.decode_u32(28) not in [DIMENSIONS,SAMPLED_SIZES,SAMPLED_COLORS]: return false
+	var count:=bytes.decode_u32(8)
+	var launches:=base+count*(RUN_BYTES+CURVE_BYTES+MOTION_BYTES)
+	if count<1 or count>512 or launches>bytes.size() or (bytes.size()-launches)%4: return false
+	var pos:=0
+	var previous:=-1
+	var patches:=PackedInt32Array()
+	while pos<packet.size():
+		if pos+12>packet.size(): return false
+		var index:=packet.decode_u16(pos)
+		var rows:=packet[pos+2]
+		var mode:=packet[pos+3]
+		var angle:=packet.decode_float(pos+4)
+		var spread:=packet.decode_float(pos+8)
+		if index<=previous or index>=count or not rows or mode>4: return false
+		if (mode==0 and rows!=1) or (mode==1 and (rows<2 or rows>128)): return false
+		if not (-8<=angle and angle<=8 and 0<=spread and spread<=1): return false
+		var run:=base+index*RUN_BYTES
+		var first:=bytes.decode_u16(run)
+		var amount:=bytes.decode_u16(run+2)
+		if bytes.decode_u16(run+30) not in [5,6] or not amount or launches+(first+amount)*LAUNCH_BYTES>bytes.size(): return false
+		if mode>=2:
+			for j in range(first,first+amount):
+				if bytes[launches+j*LAUNCH_BYTES+2]!=rows: return false
+		var offset:=(bytes.size()+pos-launches)>>2
+		if offset>65535 or pos+12+4*rows>packet.size(): return false
+		patches.append(run)
+		patches.append(offset)
+		previous=index
+		pos+=12
+		var prior:=0.0
+		for j in rows:
+			var value:=packet.decode_float(pos)
+			if not (-8.001<=value-prior and value-prior<=8.001): return false
+			if mode>=2: prior=value
+			pos+=4
+	for j in range(0,patches.size(),2):
+		var run:=patches[j]
+		bytes.encode_u16(run+28,patches[j+1])
+		bytes[run+30]|=8
+	bytes.append_array(packet)
+	bytes.encode_u32(28,ROTATION)
+	return true
+
 static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
 	if bytes.size()<131104 or bytes.decode_u32(28)!=RUBY: return false
 	var count:=bytes.decode_u32(8)
@@ -446,7 +498,7 @@ static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
 	return at==bytes.size()
 
 # The first 64 characters bind these modes to one exact compressed page.
-static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}) -> bool:
+static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}) -> bool:
 	var modes=row.get("surface_modes",{})
 	if not modes is Dictionary: return false
 	if not modes.has(part): return true
@@ -481,7 +533,8 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 		var base:=bytes.size()
 		if not append_particles(bytes,Marshalls.base64_to_raw(particles[digest]),tracks,motion): return false
 		if sizes.has(digest) and not apply_sizes(bytes,base,Marshalls.base64_to_raw(sizes[digest])): return false
-		if colors.has(digest): return apply_colors(bytes,base,Marshalls.base64_to_raw(colors[digest]))
+		if colors.has(digest) and not apply_colors(bytes,base,Marshalls.base64_to_raw(colors[digest])): return false
+		if rotations.has(digest): return apply_rotation(bytes,base,Marshalls.base64_to_raw(rotations[digest]))
 		return true
 	return true
 

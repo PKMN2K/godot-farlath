@@ -39,6 +39,7 @@ var attack_curves:=false
 var attack_motion:=false
 var attack_sizes:=false
 var attack_colors:=false
+var attack_rotation:=false
 var attack_sockets:=false
 var move_environments:=false
 var item_keys:=[]
@@ -610,6 +611,7 @@ func _moves(moves: Dictionary) -> bool:
 	var motions: Dictionary={}
 	var sizes: Dictionary={}
 	var colors: Dictionary={}
+	var rotations: Dictionary={}
 	if presentations:
 		var path:=HomeMenu.tools_dir().path_join(Profiles.ATTACK_TINTS)
 		if FileAccess.file_exists(path):
@@ -641,6 +643,11 @@ func _moves(moves: Dictionary) -> bool:
 			if sizes.is_empty() or FileAccess.get_sha256(path)!=Profiles.COLORS_DIGEST:
 				return _fail("Install the matching particle size and color files from the protected move pack.")
 			colors=JSON.parse_string(FileAccess.get_file_as_string(path))
+		path=HomeMenu.tools_dir().path_join(Profiles.ATTACK_ROTATION)
+		if FileAccess.file_exists(path):
+			if colors.is_empty() or FileAccess.get_sha256(path)!=Profiles.ROTATION_DIGEST:
+				return _fail("Install the matching particle colors and rotation files from the protected move pack.")
+			rotations=JSON.parse_string(FileAccess.get_file_as_string(path))
 	# Half units keep the chart exact, including dual-type immunities.
 	for attack in types:
 		_text(battle.types[attack].name)
@@ -670,14 +677,15 @@ func _moves(moves: Dictionary) -> bool:
 					continue
 				var bytes:=Marshalls.base64_to_raw(move[key]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
 				var serial:=int(move.get("serial",0))
-				if not Profiles.valid_presentation(bytes,serial,key=="alternate") or not Profiles.apply_surface_modes(move,key,bytes,tints,particles,curves,motions,sizes,colors):
+				if not Profiles.valid_presentation(bytes,serial,key=="alternate") or not Profiles.apply_surface_modes(move,key,bytes,tints,particles,curves,motions,sizes,colors,rotations):
 					return _fail("Invalid animation for "+move.name+".")
 				var format:=bytes.decode_u32(28)
-				attack_colors=attack_colors or format==Profiles.SAMPLED_COLORS
-				attack_sizes=attack_sizes or format in [Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS]
-				attack_motion=attack_motion or format in [Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS]
-				attack_curves=attack_curves or format in [Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS]
-				var generated:=format in [Profiles.PARTICLES,Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS]
+				attack_rotation=attack_rotation or format==Profiles.ROTATION
+				attack_colors=attack_colors or format in [Profiles.SAMPLED_COLORS,Profiles.ROTATION]
+				attack_sizes=attack_sizes or format in [Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION]
+				attack_motion=attack_motion or format in [Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION]
+				attack_curves=attack_curves or format in [Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION]
+				var generated:=format in [Profiles.PARTICLES,Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION]
 				attack_particles=attack_particles or generated
 				var ruby:=generated or bytes.decode_u32(28)==Profiles.RUBY
 				if key=="presentation":
@@ -701,14 +709,15 @@ func _moves(moves: Dictionary) -> bool:
 				_word(choices.size()|(0x100 if move.get("alternate_camera",false) else 0))
 				for sequence in choices:
 					var page:=Marshalls.base64_to_raw(variants[sequence]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
-					if not Profiles.valid_presentation(page,int(move.serial),false,int(sequence)) or not Profiles.apply_surface_modes(move,sequence,page,tints,particles,curves,motions,sizes,colors):
+					if not Profiles.valid_presentation(page,int(move.serial),false,int(sequence)) or not Profiles.apply_surface_modes(move,sequence,page,tints,particles,curves,motions,sizes,colors,rotations):
 						return _fail("Invalid animation variant for "+move.name+".")
 					var format:=page.decode_u32(28)
-					attack_colors=attack_colors or format==Profiles.SAMPLED_COLORS
-					attack_sizes=attack_sizes or format in [Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS]
-					attack_motion=attack_motion or format in [Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS]
-					attack_curves=attack_curves or format in [Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS]
-					attack_particles=attack_particles or format in [Profiles.PARTICLES,Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS]
+					attack_rotation=attack_rotation or format==Profiles.ROTATION
+					attack_colors=attack_colors or format in [Profiles.SAMPLED_COLORS,Profiles.ROTATION]
+					attack_sizes=attack_sizes or format in [Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION]
+					attack_motion=attack_motion or format in [Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION]
+					attack_curves=attack_curves or format in [Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION]
+					attack_particles=attack_particles or format in [Profiles.PARTICLES,Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION]
 					_word(int(sequence))
 					_word(page.size())
 					if not large.append(page): return _fail(large.error)
@@ -850,6 +859,7 @@ func _compile_world(stream: Large) -> bool:
 	attack_motion=false
 	attack_sizes=false
 	attack_colors=false
+	attack_rotation=false
 	move_environments=false
 	summary_models = false
 	usage = {"resident":{},"maps":[],"pages":0,"actors":0,"title":0,"scenery":0,"partners":0,"motion":0,"pcm":0,"ima":0}
@@ -1178,6 +1188,8 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 		return _fail("Install the current standalone and notebook runtimes for move environments, then rebuild.")
 	if startup_audio and not runtime.contains("MTE-STARTUP-AUDIO/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching standalone runtime with opening music support and rebuild.")
+	if attack_rotation and not runtime.contains("MTE-OR-ROTATION/1".to_ascii_buffer().hex_encode()):
+		return _fail("Install both matching ARM programs for particle rotation.")
 	if attack_colors and not runtime.contains("MTE-OR-COLORS/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install both matching ARM programs for sampled particle colors and opacity.")
 	if attack_sizes and not runtime.contains("MTE-OR-SIZES/3".to_ascii_buffer().hex_encode()):

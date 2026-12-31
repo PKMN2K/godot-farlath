@@ -184,7 +184,8 @@ def sample_table(data, q, slot):
     first = header + 32 + offset
     end = first + values * 4
     limit = 64 if slot in (1, 8) else 128
-    if (not 2 <= count <= limit or (x, y, z, stride) != (lanes, lanes, lanes, 12)
+    minimum = 1 if slot == 2 else 2
+    if (not minimum <= count <= limit or (x, y, z, stride) != (lanes, lanes, lanes, 12)
             or values != lanes * count or offset != 8 or end > len(data)
             or word(data, header + 36) != (1 if lanes == 1 else 0x10101)):
         raise ValueError("Invalid particle sample table")
@@ -198,7 +199,7 @@ def sample_table(data, q, slot):
             raise ValueError("Invalid particle timing endpoint")
         if tag == 0x80000000:
             clock = SIZE_LIFE
-        elif tag == 0x20000000 and slot == 3:
+        elif tag == 0x20000000 and slot in (2, 3):
             clock = PALETTE
         elif tag == 0x40000000 and at + 16 <= len(data):
             period, stagger = struct.unpack_from("<II", data, at + 8)
@@ -208,6 +209,68 @@ def sample_table(data, q, slot):
         else:
             raise ValueError("Unsupported particle timing descriptor")
     return data[first:end], count, clock
+
+
+# A slot 2 update adds an angle each tick. Store the accumulated turn at
+# the end of each tick for changing rates. This keeps seeks, skipped
+# refreshes and drawing a second recipient independent of frame history.
+FIXED_RATE, CHOOSE_RATE, FRAME_RATE, CYCLE_RATE, LIFE_RATE = range(5)
+
+
+def rotation_samples(rates, clock, life):
+    if not 1 <= life <= 255 or not 1 <= len(rates) <= 128 or not all(-8 <= v <= 8 for v in rates):
+        raise ValueError("Invalid rotation samples")
+    if clock == PALETTE:
+        return (CHOOSE_RATE if len(rates) > 1 else FIXED_RATE), rates
+    if not 0 <= clock <= SIZE_AGE:
+        raise ValueError("Unknown rotation clock")
+    mode = FRAME_RATE if clock == SIZE_AGE else LIFE_RATE if clock == SIZE_LIFE else CYCLE_RATE
+    last = len(rates) - 1
+    angles = []
+    angle = 0.0
+    for age in range(life):
+        if clock == SIZE_AGE:
+            row = min(age, last)
+        elif clock == SIZE_LIFE:
+            row = age * last / life
+        else:
+            row = (age % clock) * last / clock
+        i = int(row)
+        angle += rates[i] + (rates[min(i + 1, last)] - rates[i]) * (row - i)
+        angles.append(angle)
+    return mode, angles
+
+
+def read_rotation(data, q, life):
+    # A descriptor with zero rows uses the constant XYZ vector. Some
+    # banks retain a timing descriptor even though no curve is present.
+    header = q + 28
+    if q < 0 or header + 36 > len(data) or word(data, q + 12) != 16 or word(data, header):
+        raise ValueError("Invalid rotation descriptor")
+    if not word(data, header + 8):
+        if any(data[header + 8:header + 36]):
+            raise ValueError("Incomplete rotation table")
+        if word(data, header + 4):
+            at = pointer(data, header + 4)
+            if at != header + 36 or at + 8 > len(data):
+                raise ValueError("Invalid constant rotation clock")
+            tag, last = struct.unpack_from("<If", data, at)
+            if (tag, last) not in ((0x80000000, 0), (0x20000000, 1), (0x40000000, 1)):
+                raise ValueError("Unknown constant rotation clock")
+            if tag == 0x40000000 and (at + 16 > len(data) or not word(data, at + 8) or word(data, at + 12)):
+                raise ValueError("Invalid constant rotation interval")
+        return rotation_samples([scalar(data, q + 24)], PALETTE, life)
+    rows, count, clock = sample_table(data, q, 2)
+    return rotation_samples([scalar(rows, 12 * i + 8) for i in range(count)], clock, life)
+
+
+def encode_rotation(index, angle, spread, turn):
+    mode, values = turn
+    if not -8 <= angle <= 8 or not 0 <= spread <= 1:
+        raise ValueError("Invalid initial particle roll")
+    if not any(values):
+        mode, values = FIXED_RATE, [0.0]
+    return struct.pack("<HBBff", index, len(values), mode, angle, spread) + struct.pack("<%df" % len(values), *values)
 
 
 def read_size_samples(data, q, slot):
@@ -280,6 +343,8 @@ class Node:
         self.dimensions = self.dimension_curve = self.size_samples = None
         self.absolute_samples = False
         self.size_var = self.roll = self.spin = 0
+        self.initial_roll = self.roll_spread = 0.0
+        self.turn = None
         self.drag = 1
         self.force = ZERO
         self.velocities = []
@@ -291,6 +356,8 @@ class Node:
         for slot, pos in properties(data, n):
             if slot == 1:
                 self.dimensions = vector(data, pos)[:2]
+            if slot == 2:
+                self.initial_roll = scalar(data, pos + 8)
             if slot == 4:
                 self.alpha = [scalar(data, pos)] * 8
         for tag, slot, q in commands(data, n):
@@ -300,7 +367,8 @@ class Node:
                 self.dimensions = vector(data, q + 12)[:2]
                 self.size_var = scalar(data, q + 24)
             elif tag == 0x100000 and slot == 2:
-                self.roll = scalar(data, q + 20)
+                self.roll = self.initial_roll = scalar(data, q + 20)
+                self.roll_spread = scalar(data, q + 32)
         for tag, slot, q in commands(data, n, True):
             if tag == 0x4000000 and slot == 0xFFFFFFFF:
                 self.children.append(q)
@@ -331,7 +399,12 @@ class Node:
                 self.tracks[slot] = read_curve(data, q, slot)
                 if slot == 8:
                     self.sizes = sampled(self.tracks[8], 0) + sampled(self.tracks[8], 1)
+            elif slot == 2 and tag == 0x800002:
+                if self.turn is not None:
+                    raise ValueError("Duplicate particle rotation")
+                self.turn = read_rotation(data, q, self.life)
             elif slot == 0 and tag == 0x10000000:
+                # Retain the old slot 0 approximation only in legacy runs.
                 self.spin = scalar(data, q + 16)
         self.path = [(0, 0)]
         # Coefficients for velocity and acceleration after drag.
@@ -560,7 +633,7 @@ def motion_vector(value, scale, angles, role):
     return result
 
 
-def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensions=None, paint=None):
+def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensions=None, paint=None, turns=None):
     count = word(page, 8)
     cues = [struct.unpack_from("<8HI", page, 131104 + 20 * i) for i in range(count)]
     runs, births = bytearray(), bytearray()
@@ -674,6 +747,19 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
                         counters["force_births"] += int(force != ZERO)
                 number = len(births) // SPAWN.size - first
                 runs.extend(node.run(first, number, field))
+                if turns is not None and number:
+                    turn = node.turn or (FIXED_RATE, [0.0])
+                    if node.initial_roll or node.spin or any(turn[1]):
+                        if sizes[index] == b"\0\0":
+                            raise ValueError("Missing dimensions for particle rotation")
+                        record = encode_rotation(index, node.initial_roll, node.roll_spread, turn)
+                        turns.extend(record)
+                        counters["rotation_cues"] += 1
+                        counters["rotation_launches"] += number
+                        if any(turn[1]):
+                            counters["spin_cues"] += 1
+                            counters["spin_launches"] += number
+                            counters[("constant", "chosen", "frame", "cyclic", "lifetime")[turn[0]] + "_spin"] += 1
     if dimensions is not None:
         dimensions.extend(b"".join(sizes))
     size = len(page) + len(runs) + len(births)
@@ -694,6 +780,9 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
             counters["paint_bytes"] += paint_bytes
             counters["combined_pages"] += int(sample_bytes > 0)
             upgraded += paint_bytes
+        if turns:
+            upgraded += len(turns)
+            counters["rotation_bytes"] += len(turns)
         if upgraded + sample_bytes > 393216:
             raise ValueError("Motion page exceeds the standalone attack buffer")
         counters["motion_delta"] += upgraded - size
@@ -709,7 +798,7 @@ def serialize(table):
     return (json.dumps(table, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
 
 
-def build(root, curve_table=None, motion_table=None, dimension_table=None, paint_table=None):
+def build(root, curve_table=None, motion_table=None, dimension_table=None, paint_table=None, rotation_table=None):
     moves = json.loads((root / "MTE/moves.json").read_text("utf-8"))
     commands = json.loads((root / "Source/OmegaRuby/Attack-cues.json").read_text("utf-8"))
     folder = root / "Source/OmegaRuby/Banks/Emitters"
@@ -732,7 +821,10 @@ def build(root, curve_table=None, motion_table=None, dimension_table=None, paint
             motion = bytearray() if motion_table is not None else None
             sizes = bytearray() if dimension_table is not None else None
             paint = bytearray() if paint_table is not None else None
-            payload = bake_page(raw, banks, timeline, counters, curves, motion, sizes, paint)
+            turns = bytearray() if rotation_table is not None else None
+            payload = bake_page(raw, banks, timeline, counters, curves, motion, sizes, paint, turns)
+            if turns:
+                rotation_table[digest] = base64.b64encode(turns).decode("ascii")
             if paint:
                 paint_table[digest] = base64.b64encode(paint).decode("ascii")
             if sizes is not None:
@@ -754,12 +846,14 @@ if __name__ == "__main__":
     parser.add_argument("--motion-out", type=Path, help="Also emit launch positions, velocities, drag and forces")
     parser.add_argument("--sizes-out", type=Path, help="Also emit per-instance source dimensions for particle cues")
     parser.add_argument("--colors-out", type=Path, help="Also emit sampled RGB and opacity tracks")
+    parser.add_argument("--rotation-out", type=Path, help="Also emit initial sprite rolls and angular rates")
     args = parser.parse_args()
+    rotation: Dict[str, str] = {}
     paint: Dict[str, str] = {}
     sizes: Dict[str, str] = {}
     tracks: Dict[str, str] = {}
     motions: Dict[str, str] = {}
-    paths = [p.resolve() for p in (args.out, args.curves_out, args.motion_out, args.sizes_out, args.colors_out) if p]
+    paths = [p.resolve() for p in (args.out, args.curves_out, args.motion_out, args.sizes_out, args.colors_out, args.rotation_out) if p]
     if len(set(paths)) != len(paths):
         parser.error("Choose different files for each output")
     if args.motion_out and not args.curves_out:
@@ -768,8 +862,15 @@ if __name__ == "__main__":
         parser.error("--sizes-out also requires --motion-out")
     if args.colors_out and not args.sizes_out:
         parser.error("--colors-out also requires --sizes-out")
+    if args.rotation_out and not args.colors_out:
+        parser.error("--rotation-out also requires --colors-out")
     content = build(args.pack, tracks if args.curves_out else None, motions if args.motion_out else None,
-                    sizes if args.sizes_out else None, paint if args.colors_out else None)
+                    sizes if args.sizes_out else None, paint if args.colors_out else None,
+                    rotation if args.rotation_out else None)
+    if args.rotation_out:
+        records = serialize(rotation)
+        args.rotation_out.write_bytes(records)
+        print(len(rotation), "rotation pages", hashlib.sha256(records).hexdigest())
     if args.colors_out:
         channels = serialize(paint)
         args.colors_out.write_bytes(channels)

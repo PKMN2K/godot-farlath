@@ -1812,6 +1812,7 @@ static int motion_pages, drag_births, force_births;
 static int dimension_pages, sized_cues, sized_births;
 static int sampled_pages, sampled_cues, sampled_births;
 static int paint_pages, paint_cues, paint_births, sampled_rgb, sampled_alpha;
+static int rotation_pages, rotation_cues, rotation_births, rotation_modes[5];
 static int repeat_cues, repeat_births, lifetime_cues, lifetime_births;
 static void exercise_particle_clock(const MovePresentation *fx) {
 	if (!fx || !fx->particles()) {
@@ -1822,12 +1823,24 @@ static void exercise_particle_clock(const MovePresentation *fx) {
 	motion_pages += fx->moving();
 	dimension_pages += fx->dimensions();
 	int prior_sizes = sampled_cues;
-	paint_pages += fx->reserved == MovePresentation::SAMPLED_COLORS;
+	int prior_paint = paint_cues;
+	rotation_pages += fx->rotated();
 	for (unsigned i = 0; i < fx->count; ++i) {
 		const ParticleRun &run = fx->runs()[i];
 		if (!run.enabled) {
 			REQUIRE(fx->cues()[i].count || fx->cues()[i].scale == 256);
 			continue;
+		}
+		if (run.rotating()) {
+			const ParticleRotation *turn = run.turn(fx->launches());
+			++rotation_cues;
+			rotation_births += run.count;
+			++rotation_modes[turn->mode];
+			const float initial = turn->rotation(0, run.first);
+			const float mid = turn->rotation(.5f, run.first);
+			const float end = turn->rotation(1, run.first);
+			REQUIRE(turn->cue == i && fabsf(mid - (initial + end) * .5f) < .00001f);
+			REQUIRE(mid == turn->rotation(.5f, run.first));
 		}
 		if (fx->curved()) {
 			const ParticleCurves &curves = fx->curves()[i];
@@ -1901,6 +1914,7 @@ static void exercise_particle_clock(const MovePresentation *fx) {
 		REQUIRE(!b.live(b.born - .5f) && b.live(b.born) && b.live(b.born + b.life - .5f) && !b.live(b.born + b.life));
 		REQUIRE(b.position(0, .5f) * 512 == b.path[1][0] && b.position(2, 1.f) * 512 == b.path[2][2]);
 	}
+	paint_pages += paint_cues != prior_paint;
 	sampled_pages += sampled_cues != prior_sizes;
 	curve_pages += curve_cues != prior_curves;
 }
@@ -1919,6 +1933,10 @@ static void exercise_ruby_attacks() {
 	dimension_pages = sized_cues = sized_births = 0;
 	sampled_pages = sampled_cues = sampled_births = 0;
 	paint_pages = paint_cues = paint_births = sampled_rgb = sampled_alpha = 0;
+	rotation_pages = rotation_cues = rotation_births = 0;
+	for (int &mode : rotation_modes) {
+		mode = 0;
+	}
 	repeat_cues = repeat_births = lifetime_cues = lifetime_births = 0;
 	curve_pages = curve_cues = color_cues = size_cues = alpha_cues = 0;
 	for (int serial = 1; serial <= 621; serial++) {
@@ -1968,6 +1986,11 @@ static void exercise_ruby_attacks() {
 		} else {
 			REQUIRE(sized_cues == 8484 && sized_births == 178362);
 		}
+	}
+	if (rotation_pages) {
+		REQUIRE(rotation_pages == 548 && rotation_cues == 3147 && rotation_births == 77549);
+		REQUIRE(rotation_modes[0] == 2502 && rotation_modes[1] == 524 && rotation_modes[2] == 88 &&
+				rotation_modes[3] == 16 && rotation_modes[4] == 17);
 	}
 	if (paint_pages) {
 		REQUIRE(paint_pages == 68 && paint_cues == 190 && paint_births == 6386);
@@ -2170,7 +2193,7 @@ static void verify_multi(void) {
 }
 // Select at the results screen runs the same seeded trials with or
 // without the motion table. Use the ordinary arena queue and draw path.
-enum class MovePreview { MOTION, SIZE, TIMING, COLOR };
+enum class MovePreview { MOTION, SIZE, TIMING, COLOR, ROTATION };
 static void preview_motion(MovePreview preview) {
 	static const struct Trial {
 		int serial, lanes;
@@ -2181,14 +2204,17 @@ static void preview_motion(MovePreview preview) {
 	static const Trial timed[] = { { 268, 1 }, { 237, 1 }, { 147, 1 }, { 69, 1 }, { 94, 1 }, { 314, 2 }, { 469, 2 }, { 570, 2 }, { 620, 3 } };
 	// Both shoulders + Select cover sampled RGB and opacity, including simultaneous tracks.
 	static const Trial color[] = { { 60, 1 }, { 58, 1 }, { 62, 1 }, { 147, 1 }, { 322, 1 }, { 75, 2 }, { 257, 2 }, { 574, 2 }, { 591, 3 } };
-	static_assert(sizeof(trials) == sizeof(sampled) && sizeof(trials) == sizeof(timed) && sizeof(trials) == sizeof(color));
+	// Start + Select covers rotation in singles, doubles and triples.
+	static const Trial rotation[] = { { 437, 1 }, { 204, 1 }, { 319, 1 }, { 202, 1 }, { 177, 1 }, { 547, 2 }, { 157, 2 }, { 572, 2 }, { 153, 3 } };
+	static_assert(sizeof(trials) == sizeof(sampled) && sizeof(trials) == sizeof(timed) &&
+			sizeof(trials) == sizeof(color) && sizeof(trials) == sizeof(rotation));
 	static unsigned index;
 	static enum { BEGIN, INTRO, PLAYING, BETWEEN, FINISHED } state;
 	static uint32_t since;
 	if (state == FINISHED) {
 		return;
 	}
-	const Trial *sets[] = { trials, sampled, timed, color };
+	const Trial *sets[] = { trials, sampled, timed, color, rotation };
 	const auto &test = sets[unsigned(preview)][index];
 	if (state == BEGIN) {
 		rng = 304831 + test.serial;
@@ -2231,7 +2257,9 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	static MovePreview selection;
 	int r = application_play(upper, lower, interactive ? held : 0, tx, ty);
 	if (frame > 30 && !problem && ruby_pages && !interactive && !preview && (held & KEY_SELECT)) {
-		if ((held & (KEY_L | KEY_R)) == (KEY_L | KEY_R)) {
+		if (held & KEY_START) {
+			selection = MovePreview::ROTATION;
+		} else if ((held & (KEY_L | KEY_R)) == (KEY_L | KEY_R)) {
 			selection = MovePreview::COLOR;
 		} else {
 			selection = held & KEY_R ? MovePreview::TIMING : held & KEY_L ? MovePreview::SIZE : MovePreview::MOTION;
