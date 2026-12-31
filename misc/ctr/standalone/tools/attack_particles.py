@@ -183,15 +183,20 @@ def sample_table(data, q, slot):
         raise ValueError("Invalid particle sample descriptor")
     count, x, y, z, stride, values, offset = struct.unpack_from("<7I", data, header + 8)
     # Six Ice Beam color commands have no rows. Keep their static tint.
-    if slot == 3 and data[header:header + 36] == bytes(36):
+    if slot == 3 and data[header : header + 36] == bytes(36):
         return b"", 0, SIZE_AGE
     first = header + 32 + offset
     end = first + values * 4
     limit = 64 if slot in (1, 8) else 128
     minimum = 1 if slot == 2 else 2
-    if (not minimum <= count <= limit or (x, y, z, stride) != (lanes, lanes, lanes, 12)
-            or values != lanes * count or offset != 8 or end > len(data)
-            or word(data, header + 36) != (1 if lanes == 1 else 0x10101)):
+    if (
+        not minimum <= count <= limit
+        or (x, y, z, stride) != (lanes, lanes, lanes, 12)
+        or values != lanes * count
+        or offset != 8
+        or end > len(data)
+        or word(data, header + 36) != (1 if lanes == 1 else 0x10101)
+    ):
         raise ValueError("Invalid particle sample table")
     clock = SIZE_AGE
     if word(data, header + 4):
@@ -252,7 +257,7 @@ def read_rotation(data, q, life):
     if q < 0 or header + 36 > len(data) or word(data, q + 12) != 16 or word(data, header):
         raise ValueError("Invalid rotation descriptor")
     if not word(data, header + 8):
-        if any(data[header + 8:header + 36]):
+        if any(data[header + 8 : header + 36]):
             raise ValueError("Incomplete rotation table")
         if word(data, header + 4):
             at = pointer(data, header + 4)
@@ -294,7 +299,7 @@ def read_paint_samples(data, q, slot):
     rows, count, clock = sample_table(data, q, slot)
     if not rows:
         return None
-    if not all(0 <= value <= 2 for value, in struct.iter_unpack("<f", rows)):
+    if not all(0 <= value <= 2 for (value,) in struct.iter_unpack("<f", rows)):
         raise ValueError("Invalid sampled color or opacity")
     return count, clock, rows
 
@@ -552,7 +557,9 @@ class Bank:
                         child = None
                         if starts is not None:
                             if node.spin:
-                                child = orbit_point(start, speed, node.force, node.drag, unit(node.axis), node.spin, age)
+                                child = orbit_point(
+                                    start, speed, node.force, node.drag, unit(node.axis), node.spin, age
+                                )
                             elif corrected is not None:
                                 v, a = node.path[age]
                                 child = add(add(start, speed, v), node.force, a)
@@ -681,7 +688,9 @@ def motion_vector(value, scale, angles, role):
     return result
 
 
-def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensions=None, paint=None, turns=None, paths=None):
+def bake_page(
+    page, banks, commands, counters, curves=None, motion=None, dimensions=None, paint=None, turns=None, paths=None
+):
     count = word(page, 8)
     cues = [struct.unpack_from("<8HI", page, 131104 + 20 * i) for i in range(count)]
     runs, births = bytearray(), bytearray()
@@ -733,7 +742,9 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
                     if (node.dimension_curve is not None or node.size_samples is not None) and 8 in node.tracks:
                         raise ValueError("Conflicting particle size curves")
                     base = (100, 100) if node.absolute_samples else node.dimensions
-                    sizes[index] = encode_dimensions(base, keys, begin, stop, counters, node.dimension_curve, node.size_samples)
+                    sizes[index] = encode_dimensions(
+                        base, keys, begin, stop, counters, node.dimension_curve, node.size_samples
+                    )
                     if sizes[index] != b"\0\0":
                         live_count = sum(
                             dt + origin + life > begin and dt + origin < stop for dt, life, *_ in events[key]
@@ -753,7 +764,9 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
                         raise ValueError("Missing dimensions for sampled color or opacity")
                     paint.extend(encode_paint(index, node.tracks, node.paint))
                     counters["paint_cues"] += 1
-                    counters["new_animated"] += int(not node.tracks and not node.dimension_curve and not node.size_samples)
+                    counters["new_animated"] += int(
+                        not node.tracks and not node.dimension_curve and not node.size_samples
+                    )
                     counters["paint_births"] += live_count
                     for slot, (rows, clock, channel) in node.paint.items():
                         paint_bytes += len(channel)
@@ -777,7 +790,9 @@ def bake_page(page, banks, commands, counters, curves=None, motion=None, dimensi
                         raise ValueError("Invalid particle drag")
                     force = motion_vector(node.force, scale, angles, role)
                     MOTION.pack_into(motion, index * MOTION.size, node.drag, *force)
-                for event, (t, life, size, path, roll, speed) in sorted(enumerate(events[key]), key=lambda ev: ev[1][0]):
+                for event, (t, life, size, path, roll, speed) in sorted(
+                    enumerate(events[key]), key=lambda ev: ev[1][0]
+                ):
                     born = t + origin - begin
                     if born + life <= 0 or born >= stop - begin:
                         continue
@@ -872,7 +887,15 @@ def serialize(table):
     return (json.dumps(table, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
 
 
-def build(root, curve_table=None, motion_table=None, dimension_table=None, paint_table=None, rotation_table=None, path_table=None):
+def build(
+    root,
+    curve_table=None,
+    motion_table=None,
+    dimension_table=None,
+    paint_table=None,
+    rotation_table=None,
+    path_table=None,
+):
     moves = json.loads((root / "MTE/moves.json").read_text("utf-8"))
     commands = json.loads((root / "Source/OmegaRuby/Attack-cues.json").read_text("utf-8"))
     folder = root / "Source/OmegaRuby/Banks/Emitters"
@@ -932,7 +955,19 @@ if __name__ == "__main__":
     sizes: Dict[str, str] = {}
     tracks: Dict[str, str] = {}
     motions: Dict[str, str] = {}
-    paths = [p.resolve() for p in (args.out, args.curves_out, args.motion_out, args.sizes_out, args.colors_out, args.rotation_out, args.paths_out) if p]
+    paths = [
+        p.resolve()
+        for p in (
+            args.out,
+            args.curves_out,
+            args.motion_out,
+            args.sizes_out,
+            args.colors_out,
+            args.rotation_out,
+            args.paths_out,
+        )
+        if p
+    ]
     if len(set(paths)) != len(paths):
         parser.error("Choose different files for each output")
     if args.motion_out and not args.curves_out:
@@ -945,9 +980,15 @@ if __name__ == "__main__":
         parser.error("--rotation-out also requires --colors-out")
     if args.paths_out and not args.rotation_out:
         parser.error("--paths-out also requires --rotation-out")
-    content = build(args.pack, tracks if args.curves_out else None, motions if args.motion_out else None,
-                    sizes if args.sizes_out else None, paint if args.colors_out else None,
-                    rotation if args.rotation_out else None, trajectories if args.paths_out else None)
+    content = build(
+        args.pack,
+        tracks if args.curves_out else None,
+        motions if args.motion_out else None,
+        sizes if args.sizes_out else None,
+        paint if args.colors_out else None,
+        rotation if args.rotation_out else None,
+        trajectories if args.paths_out else None,
+    )
     if args.paths_out:
         packet = serialize(trajectories)
         args.paths_out.write_bytes(packet)

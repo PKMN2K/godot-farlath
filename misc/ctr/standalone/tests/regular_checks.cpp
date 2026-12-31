@@ -2013,8 +2013,12 @@ static void exercise_ruby_attacks() {
 		REQUIRE(sampled_rgb == 126 && sampled_alpha == 68);
 	}
 	if (curve_pages) {
-		REQUIRE(curve_pages == 640 && curve_cues == (paint_pages ? 7947 : sampled_pages ? 7917 : dimension_pages ? 7868 : 7857));
-		REQUIRE(alpha_cues == 6541 && size_cues == (sampled_pages ? 7069 : dimension_pages ? 6710 : 6603) && color_cues == 2926);
+		REQUIRE(curve_pages == 640 && curve_cues == (paint_pages ? 7947 : sampled_pages ? 7917
+																	: dimension_pages	? 7868
+																						: 7857));
+		REQUIRE(alpha_cues == 6541 && size_cues == (sampled_pages ? 7069 : dimension_pages ? 6710
+																						   : 6603) &&
+				color_cues == 2926);
 	}
 	exercise_entrance_camera();
 	exercise_attack_sockets();
@@ -2209,7 +2213,12 @@ static void verify_multi(void) {
 }
 // Select at the results screen runs the same seeded trials with or
 // without the motion table. Use the ordinary arena queue and draw path.
-enum class MovePreview { MOTION, SIZE, TIMING, COLOR, ROTATION, PATHS };
+enum class MovePreview { MOTION,
+	SIZE,
+	TIMING,
+	COLOR,
+	ROTATION,
+	PATHS };
 static void preview_motion(MovePreview preview) {
 	static const struct Trial {
 		int serial, lanes;
@@ -2227,7 +2236,11 @@ static void preview_motion(MovePreview preview) {
 	static_assert(sizeof(trials) == sizeof(sampled) && sizeof(trials) == sizeof(timed) &&
 			sizeof(trials) == sizeof(color) && sizeof(trials) == sizeof(rotation) && sizeof(trials) == sizeof(paths));
 	static unsigned index;
-	static enum { BEGIN, INTRO, PLAYING, BETWEEN, FINISHED } state;
+	static enum { BEGIN,
+		INTRO,
+		PLAYING,
+		BETWEEN,
+		FINISHED } state;
 	static uint32_t since;
 	if (state == FINISHED) {
 		return;
@@ -2282,7 +2295,8 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		} else if ((held & (KEY_L | KEY_R)) == (KEY_L | KEY_R)) {
 			selection = MovePreview::COLOR;
 		} else {
-			selection = held & KEY_R ? MovePreview::TIMING : held & KEY_L ? MovePreview::SIZE : MovePreview::MOTION;
+			selection = held & KEY_R ? MovePreview::TIMING : held & KEY_L ? MovePreview::SIZE
+																		  : MovePreview::MOTION;
 		}
 		preview = true;
 	}

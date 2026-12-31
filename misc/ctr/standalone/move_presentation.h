@@ -30,8 +30,8 @@
 
 #ifndef MOVE_PRESENTATION_H
 #define MOVE_PRESENTATION_H
-#include <stdint.h>
 #include <math.h>
+#include <stdint.h>
 #include <initializer_list>
 static inline bool regular_move(int id, int routine) {
 	return (id >= 0 && (id <= 621 || (id >= 659 && id <= 694) || (id >= 704 && id <= 718) || (id >= 720 && id <= 722))) && ((routine >= 0 && routine <= 411) || routine == 419);
@@ -294,7 +294,11 @@ struct ParticleOrbitSteps {
 // Rates are radians per source tick. Variable tracks store the unwrapped
 // angle after each tick, so a skipped frame never skips a rotation.
 struct ParticleRotation {
-	enum { FIXED, CHOICE, FRAME, CYCLE, LIFE };
+	enum { FIXED,
+		CHOICE,
+		FRAME,
+		CYCLE,
+		LIFE };
 	uint16_t cue;
 	uint8_t count, mode;
 	float angle, spread;
@@ -354,7 +358,10 @@ struct ParticleRun {
 	};
 	enum { ATTACHED = 1,
 		FIELD = 2,
-		DIMENSIONS = 4, ROTATING = 8, VELOCITY = 16, DISPLACEMENT = 32 };
+		DIMENSIONS = 4,
+		ROTATING = 8,
+		VELOCITY = 16,
+		DISPLACEMENT = 32 };
 	uint16_t enabled;
 
 	bool field() const { return enabled & FIELD; }
@@ -451,7 +458,9 @@ struct ParticleSize {
 // A per-launch palette selection must stay stable between draw calls.
 // Derive it from the launch index without advancing the battle RNG.
 struct ParticleClock {
-	enum : uint32_t { LIFE = 0, AGE = 128, PALETTE = 255 };
+	enum : uint32_t { LIFE = 0,
+		AGE = 128,
+		PALETTE = 255 };
 	static float row(unsigned clock, unsigned count, float age, float phase, unsigned launch) {
 		if (clock == AGE) {
 			return age;
@@ -473,7 +482,8 @@ struct ParticleClock {
 };
 
 struct ParticleSizeTrack {
-	enum : uint32_t { LIFE = ParticleClock::LIFE, AGE = ParticleClock::AGE };
+	enum : uint32_t { LIFE = ParticleClock::LIFE,
+		AGE = ParticleClock::AGE };
 	uint32_t offset, count, clock;
 	bool valid() const { return count >= 2 && count <= 64 && clock <= AGE; }
 	const ParticleSize *data(const ParticleLaunch *base) const {
@@ -762,8 +772,7 @@ struct MovePresentation {
 	}
 
 	bool valid_particles(unsigned bytes) const {
-		const unsigned header = count * (sizeof(ParticleRun) + (curved() ? sizeof(ParticleCurves) : 0) + (moving() ? sizeof(ParticleMotion) : 0) +
-				(paths() ? sizeof(ParticleOrbit) : 0));
+		const unsigned header = count * (sizeof(ParticleRun) + (curved() ? sizeof(ParticleCurves) : 0) + (moving() ? sizeof(ParticleMotion) : 0) + (paths() ? sizeof(ParticleOrbit) : 0));
 		bool has_path = false;
 		if (!count || bytes < header) {
 			return false;

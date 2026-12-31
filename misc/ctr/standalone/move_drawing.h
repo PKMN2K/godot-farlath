@@ -195,7 +195,8 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		// Keep the midpoint for legacy one-frame envelopes. Sample tables have their own clocks.
 		float t = particle.life == 1 ? .5f : phase;
 		float opacity = sampled_alpha ? 255.f * curves->sampled_opacity(fx.launches(), age, phase)
-									  : keyed_alpha ? 255.f * ParticleCurves::clamp_channel(curves->opacity.sample(t)) : ParticleRun::sample(run.alpha, t);
+				: keyed_alpha		  ? 255.f * ParticleCurves::clamp_channel(curves->opacity.sample(t))
+									  : ParticleRun::sample(run.alpha, t);
 		float width, height;
 		if (sampled_size) {
 			const ParticleSize size = curves->series.sample(fx.launches(), age, phase);

@@ -20,8 +20,13 @@ class ParticleTest(unittest.TestCase):
         self.assertAlmostEqual(y, 0)
         self.assertAlmostEqual(z, 1)
         self.assertEqual(fx.encode_path(0, 1, fx.ZERO, 0, fx.ZERO), bytes([0, 0, 1]) + bytes(17))
-        for mode, axis, rate in [(0, fx.ZERO, 0), (3, fx.ONE, 1), (2, fx.ZERO, 1),
-                                 (1, fx.ONE, math.nan), (2, (0, math.nan, 1), 0.5)]:
+        for mode, axis, rate in [
+            (0, fx.ZERO, 0),
+            (3, fx.ONE, 1),
+            (2, fx.ZERO, 1),
+            (1, fx.ONE, math.nan),
+            (2, (0, math.nan, 1), 0.5),
+        ]:
             with self.assertRaises(ValueError):
                 fx.encode_path(0, mode, axis, rate, fx.ZERO)
 
@@ -38,9 +43,12 @@ class ParticleTest(unittest.TestCase):
             return (t, end, 7, lane, action, args)
 
         events = [
-            command(2, 9, 0, 43, 4), command(2, 9, 1, 43, 4),
-            command(2, 2, 0, 52, 2), command(3, 7, 0, 52, 6),
-            command(5, 7, 0, 52, 0), command(6, 6, 1, 52, 3),
+            command(2, 9, 0, 43, 4),
+            command(2, 9, 1, 43, 4),
+            command(2, 2, 0, 52, 2),
+            command(3, 7, 0, 52, 6),
+            command(5, 7, 0, 52, 0),
+            command(6, 6, 1, 52, 3),
         ]
         left, right = [t[-1] for t in fx.dimension_tracks(events)]
         self.assertEqual([fx.instance_scale(left, t)[0] for t in range(2, 9)], [2, 2, 3, 4, 2, 0, 0])
@@ -81,7 +89,7 @@ class ParticleTest(unittest.TestCase):
             fx.encode_dimensions((100, 100), [], 1, 5, stats, [0] * 12, series)
         for offset in (12, 28, 36, 48, 52, 56, 60, 64, 68, 84):
             bad = data.copy()
-            struct.pack_into("<I", bad, offset, 0x7fc00000)
+            struct.pack_into("<I", bad, offset, 0x7FC00000)
             with self.assertRaises(ValueError):
                 fx.read_size_samples(bad, 0, 1)
 
@@ -102,8 +110,16 @@ class ParticleTest(unittest.TestCase):
                 fx.read_size_samples(raw, 0, 1)
             with self.assertRaises(ValueError):
                 fx.read_size_samples(raw[:-1], 0, 8)
-        for offset, value in [(32, 68), (32, 76), (104, 0x20000000), (108, 0), (108, 0x7fc00000),
-                              (112, 0), (112, fx.SIZE_AGE), (116, 1)]:
+        for offset, value in [
+            (32, 68),
+            (32, 76),
+            (104, 0x20000000),
+            (108, 0),
+            (108, 0x7FC00000),
+            (112, 0),
+            (112, fx.SIZE_AGE),
+            (116, 1),
+        ]:
             bad = loop.copy()
             struct.pack_into("<I", bad, offset, value)
             with self.assertRaises(ValueError):
@@ -115,23 +131,40 @@ class ParticleTest(unittest.TestCase):
             data = bytearray(desc + 40)
             struct.pack_into("<I", data, 12, desc - 12)
             offset = 36 + len(samples) * 4 if timing else 0
-            struct.pack_into("<9I", data, desc + 4, offset, len(samples) // channels, channels, channels,
-                             channels, 12, len(samples), 8, 1 if channels == 1 else 0x10101)
+            struct.pack_into(
+                "<9I",
+                data,
+                desc + 4,
+                offset,
+                len(samples) // channels,
+                channels,
+                channels,
+                channels,
+                12,
+                len(samples),
+                8,
+                1 if channels == 1 else 0x10101,
+            )
             return data + struct.pack("<%df" % len(samples), *samples) + timing
 
         fade = packet(1, [0, 0.25, 2])
         rgb = packet(3, [1, 0, 0, 0, 0.5, 1], struct.pack("<If", 0x20000000, 1))
         paint = {3: fx.read_paint_samples(rgb, 0, 3), 4: fx.read_paint_samples(fade, 0, 4)}
-        expected = struct.pack("<HBB3fHBB6f", 8, 3, 128, 0, .25, 2, 9, 2, 255, 1, 0, 0, 0, .5, 1)
+        expected = struct.pack("<HBB3fHBB6f", 8, 3, 128, 0, 0.25, 2, 9, 2, 255, 1, 0, 0, 0, 0.5, 1)
         self.assertEqual(fx.encode_paint(4, {}, paint), expected)
         with self.assertRaises(ValueError):
             fx.encode_paint(4, {4: []}, paint)
         blank = bytearray(64)
         struct.pack_into("<I", blank, 12, 16)
         self.assertIsNone(fx.read_paint_samples(blank, 0, 3))
-        for raw, slot in [(fade[:-1], 4), (rgb[:-1], 3), (packet(1, [1, -1]), 4),
-                          (packet(1, [0, float("nan")]), 4), (packet(3, [0] * 387), 3),
-                          (packet(1, [0, 1], struct.pack("<If", 0x20000000, 1)), 4)]:
+        for raw, slot in [
+            (fade[:-1], 4),
+            (rgb[:-1], 3),
+            (packet(1, [1, -1]), 4),
+            (packet(1, [0, float("nan")]), 4),
+            (packet(3, [0] * 387), 3),
+            (packet(1, [0, 1], struct.pack("<If", 0x20000000, 1)), 4),
+        ]:
             with self.assertRaises(ValueError):
                 fx.read_paint_samples(raw, 0, slot)
         for phase in (0, 1):
@@ -154,8 +187,7 @@ class ParticleTest(unittest.TestCase):
         struct.pack_into("<I3f", data, 12, 16, 1, 2, -0.5)
         self.assertEqual(fx.read_rotation(data, 0, 4), (fx.FIXED_RATE, [-0.5]))
         struct.pack_into("<I", data, 32, 32)
-        self.assertEqual(fx.read_rotation(data + struct.pack("<If", 0x80000000, 0), 0, 4),
-                         (fx.FIXED_RATE, [-0.5]))
+        self.assertEqual(fx.read_rotation(data + struct.pack("<If", 0x80000000, 0), 0, 4), (fx.FIXED_RATE, [-0.5]))
         with self.assertRaises(ValueError):
             fx.read_rotation(data, 0, 4)
         data.extend(bytes(28))
