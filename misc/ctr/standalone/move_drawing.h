@@ -165,7 +165,26 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	ParticleSteps steps;
 	// The emitter draw is serial. Keep the 6 KiB scratch buffer off the ARM stack.
 	static ParticleOrbitSteps orbit_steps;
+	const ParticlePose *pose = fx.pose(i);
+	const bool tilted = pose && pose->count;
+	const bool scaled = pose && pose->scales;
+	ParticleFrame instance = {};
+	ParticleMotion local_motion = {};
+	ParticleOrbit local_orbit = {};
 	const ParticleOrbit *orbit = fx.paths() && fx.orbits()[i].rate ? fx.orbits() + i : nullptr;
+	if (pose) {
+		instance = ParticleFrame::rotation(pose->instance);
+	}
+	if (scaled) {
+		// The motion bake already applied the instance transform. Undo it
+		// before turning the particle, then apply this tick's scale once.
+		ParticleVector axis = instance.inverse({ orbit->x, orbit->y, orbit->z });
+		local_orbit = { axis.x, axis.y, axis.z, orbit->rate };
+		orbit = &local_orbit;
+		const ParticleMotion &m = fx.motions()[i];
+		ParticleVector force = pose->unscale(instance, m.force);
+		local_motion = { m.drag, { force.x, force.y, force.z } };
+	}
 	if (orbit) {
 		orbit_steps.reset(orbit->rate);
 	}
@@ -227,16 +246,29 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		}
 		Point p, direction = {};
 		if constexpr (std::is_same_v<Particle, ParticleLaunch>) {
-			const ParticleMotion &motion = fx.motions()[i];
+			const ParticleMotion &motion = scaled ? local_motion : fx.motions()[i];
+			ParticleLaunch local_launch;
+			if (scaled) {
+				ParticleVector a = pose->unscale(instance, particle.origin);
+				ParticleVector v = pose->unscale(instance, particle.velocity);
+				local_launch = { particle.born, particle.life, particle.scale, 0, 0, { a.x, a.y, a.z }, { v.x, v.y, v.z } };
+			}
+			const ParticleLaunch &launch = scaled ? local_launch : particle;
 			auto position = [&](float at, AttackSample stamp) {
 				const ParticleWeights weights = steps.at(at, motion.drag);
-				ParticleVector offset = orbit ? orbit_steps.position(at, *orbit, particle, motion, weights)
+				ParticleVector offset = orbit ? orbit_steps.position(at, *orbit, launch, motion, weights)
 											  : ParticleVector{ particle.position(0, weights, motion), particle.position(1, weights, motion), particle.position(2, weights, motion) };
+				if (scaled) {
+					offset = pose->transform(instance, offset, time + (at - age));
+				}
 				return place(stamp, offset);
 			};
 			p = position(age, sample);
 			if (run.facing() == ParticleRun::VELOCITY) {
-				const ParticleVector v = ParticleVector::velocity(particle, motion, steps.at(age, motion.drag));
+				ParticleVector v = ParticleVector::velocity(launch, motion, steps.at(age, motion.drag));
+				if (scaled) {
+					v = pose->transform(instance, v, time);
+				}
 				direction = pt(cs * v.x + sn * v.z, v.y, cs * v.z - sn * v.x);
 			} else if (run.facing() == ParticleRun::DISPLACEMENT) {
 				// Sample both endpoints in this camera and attachment frame. Birth
@@ -266,17 +298,8 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 			height = ry;
 			rx = fabsf(rx);
 			ry = fabsf(ry);
-			// The four billboard corners share a depth. Let the GPU clip
-			// their edges. Only the first three blend modes use source alpha.
-			float z = depth - (depth_test ? .025f : 0.f);
-			if (z <= CAMERA_NEAR) {
+			if (!tilted && depth - (depth_test ? .025f : 0.f) <= CAMERA_NEAR) {
 				continue;
-			}
-			if ((cue.material() & 7) <= 3 && z < CAMERA_NEAR * 2.f) {
-				alpha = unsigned(alpha * ParticleRun::near_opacity(z, CAMERA_NEAR) + .5f);
-				if (!alpha) {
-					continue;
-				}
 			}
 		} else {
 			// Legacy keys describe a whole cluster, including its envelope.
@@ -297,17 +320,45 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		float ca, sa;
 		if (!run.facing() || !particle_view(direction).alignment(particle_view(pt(p.x - camX, p.y - camY, p.z - camZ)), depth, vertical, ca, sa)) {
 			const float roll = turn ? turn->rotation(age, run.first + j) : (particle.roll + age * run.spin) * .001f;
-			float a = sample.rotation(key.roll, next.roll) + roll;
+			// A tilted plane inherits the instance rotation in world space.
+			float a = tilted ? roll : sample.rotation(key.roll, next.roll) + roll;
 			ca = cosf(a);
 			sa = sinf(a);
 		}
 		float u = (key.yaw % grid) * side + .5f / 256, v = (key.yaw / grid) * side + .5f / 256;
-		uint32_t color = (ink(rgba) & 0xffffff) | (alpha << 24);
 		Point corners[4];
-		for (int n = 0; n < 4; ++n) {
-			float x = n == 1 || n == 2 ? rx : -rx, y = n < 2 ? -ry : ry;
-			corners[n] = move_offset(p, x * ca - y * sa, x * sa + y * ca, depth_test ? .025f : 0.f);
+		float bias = depth_test ? .025f : 0.f;
+		float far_depth = depth - bias;
+		if (tilted) {
+			// Roll in the particle plane, tilt in emitter space and finally
+			// turn with the attack. Each corner has its own depth.
+			ParticleFrame plane = pose->plane(age, run.first + j);
+			Point center = move_offset(p, 0, 0, bias);
+			for (int n = 0; n < 4; ++n) {
+				float x = n == 1 || n == 2 ? rx : -rx, y = n < 2 ? -ry : ry;
+				ParticleVector d = instance.apply(plane.apply({ x * ca - y * sa, x * sa + y * ca, 0 }));
+				Point corner = pt(center.x + cs * d.x + sn * d.z, center.y + d.y, center.z - sn * d.x + cs * d.z);
+				corners[n] = corner;
+				far_depth = fmaxf(far_depth, view_depth(corner.x, corner.y, corner.z));
+			}
+			if (far_depth <= CAMERA_NEAR) {
+				continue;
+			}
+		} else {
+			for (int n = 0; n < 4; ++n) {
+				float x = n == 1 || n == 2 ? rx : -rx, y = n < 2 ? -ry : ry;
+				corners[n] = move_offset(p, x * ca - y * sa, x * sa + y * ca, bias);
+			}
 		}
+		// Let the GPU clip a partially visible plane. Only the first
+		// three blend modes use source alpha.
+		if (run.sized() && (cue.material() & 7) <= 3 && far_depth < CAMERA_NEAR * 2.f) {
+			alpha = unsigned(alpha * ParticleRun::near_opacity(far_depth, CAMERA_NEAR) + .5f);
+			if (!alpha) {
+				continue;
+			}
+		}
+		uint32_t color = (ink(rgba) & 0xffffff) | (alpha << 24);
 		static const int order[] = { 0, 1, 2, 0, 2, 3 };
 		for (int n : order) {
 			bool right = (n == 1 || n == 2) != (width < 0);

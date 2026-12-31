@@ -5,13 +5,59 @@ import random
 import struct
 import sys
 import unittest
+from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import attack_particles as fx
 
 
 class ParticleTest(unittest.TestCase):
+    def test_orbit_scales(self):
+        axis = (0, 1, 0)
+        uniform = (2, 3, 2)
+        self.assertEqual(fx.orbit_scales(axis, uniform, [(0, 0, uniform)], 0, 2), [])
+        self.assertEqual(fx.orbit_scales((1, 0, 0), uniform, [(0, 0, uniform)], 0, 2), [uniform])
+        mirrored = (-2, 3, 2)
+        self.assertEqual(fx.orbit_scales(axis, uniform, [(0, 0, mirrored)], 1, 3), [mirrored])
+        keys = [(2, 4, mirrored), (1, 1, uniform)]
+        self.assertEqual(fx.orbit_scales(axis, uniform, keys, 2, 5), [uniform, (0, 3, 2), mirrored])
+        with self.assertRaises(ValueError):
+            fx.orbit_scales(axis, fx.ONE, [(0, 0, (1, 1, math.inf))], 0, 2)
+
+    def test_particle_poses(self):
+        node = SimpleNamespace(
+            pitch=(fx.CHOOSE_RATE, [0.5, -0.25]),
+            yaw=(fx.CHOOSE_RATE, [0.75, 1.0]),
+            tilt=(0, 1),
+            tilt_spread=(0.5, 0.25),
+            facing=0,
+            spin=0,
+            axis=(0, 0, 1),
+        )
+        counters = Counter()
+
+        def encode():
+            return fx.encode_pose(3, node, fx.ZERO, fx.ONE, [], 0, 6, 12, counters)
+
+        header = fx.POSE.pack(3, 2, fx.CHOOSE_RATE, 0, 1, 0.5, 0.25, *fx.ZERO, *fx.ONE, 0)
+        self.assertEqual(encode(), header + struct.pack("<4f", 0.5, -0.25, 0.75, 1))
+        self.assertEqual(counters["tumbling_launches"], 12)
+        node.facing = 1
+        self.assertEqual(encode(), b"")
+        node.facing = 0
+        node.yaw = fx.FIXED_RATE, [0]
+        with self.assertRaises(ValueError):
+            encode()
+        node.pitch = node.yaw
+        self.assertEqual(len(encode()), fx.POSE.size + 8)
+        node.tilt = (0, 0)
+        self.assertEqual(encode(), b"")
+        node.tilt = (0, math.nan)
+        with self.assertRaises(ValueError):
+            encode()
+
     def test_particle_paths(self):
         record = fx.encode_path(7, 2, (0, 100, 0), -0.25, (math.pi / 2, 0, 0))
         index, mode, reserved, x, y, z, rate = fx.PATH_CUE.unpack(record)

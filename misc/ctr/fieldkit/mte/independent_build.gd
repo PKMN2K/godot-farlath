@@ -41,6 +41,7 @@ var attack_sizes:=false
 var attack_colors:=false
 var attack_rotation:=false
 var attack_paths:=false
+var attack_poses:=false
 var attack_sockets:=false
 var move_environments:=false
 var item_keys:=[]
@@ -605,6 +606,25 @@ func _map(row: Dictionary, species: Array, items: Array, trainers: Array, key: S
 		_map_cost(row,cells,page.size())
 	return true
 
+# Primary, alternate and conditional pages use the same cumulative features.
+func _record_attack_format(format: int) -> bool:
+	var paths:=format in [Profiles.PATHS,Profiles.POSES]
+	var rotation:=paths or format==Profiles.ROTATION
+	var colors:=rotation or format==Profiles.SAMPLED_COLORS
+	var sizes:=colors or format in [Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES]
+	var motion:=sizes or format==Profiles.MOTION
+	var curves:=motion or format==Profiles.CURVES
+	var particles:=curves or format==Profiles.PARTICLES
+	attack_poses=attack_poses or format==Profiles.POSES
+	attack_paths=attack_paths or paths
+	attack_rotation=attack_rotation or rotation
+	attack_colors=attack_colors or colors
+	attack_sizes=attack_sizes or sizes
+	attack_motion=attack_motion or motion
+	attack_curves=attack_curves or curves
+	attack_particles=attack_particles or particles
+	return particles
+
 func _moves(moves: Dictionary) -> bool:
 	var tints: Dictionary={}
 	var particles: Dictionary={}
@@ -614,6 +634,7 @@ func _moves(moves: Dictionary) -> bool:
 	var colors: Dictionary={}
 	var rotations: Dictionary={}
 	var particle_paths: Dictionary={}
+	var poses: Dictionary={}
 	if presentations:
 		var path:=HomeMenu.tools_dir().path_join(Profiles.ATTACK_TINTS)
 		if FileAccess.file_exists(path):
@@ -655,6 +676,11 @@ func _moves(moves: Dictionary) -> bool:
 			if rotations.is_empty() or FileAccess.get_sha256(path)!=Profiles.PATHS_DIGEST:
 				return _fail("Install the matching particle rotation and path files from the protected move pack.")
 			particle_paths=JSON.parse_string(FileAccess.get_file_as_string(path))
+		path=HomeMenu.tools_dir().path_join(Profiles.ATTACK_POSES)
+		if FileAccess.file_exists(path):
+			if particle_paths.is_empty() or FileAccess.get_sha256(path)!=Profiles.POSES_DIGEST:
+				return _fail("Install the matching particle path and pose files from the protected move pack.")
+			poses=JSON.parse_string(FileAccess.get_file_as_string(path))
 	# Half units keep the chart exact, including dual-type immunities.
 	for attack in types:
 		_text(battle.types[attack].name)
@@ -684,17 +710,9 @@ func _moves(moves: Dictionary) -> bool:
 					continue
 				var bytes:=Marshalls.base64_to_raw(move[key]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
 				var serial:=int(move.get("serial",0))
-				if not Profiles.valid_presentation(bytes,serial,key=="alternate") or not Profiles.apply_surface_modes(move,key,bytes,tints,particles,curves,motions,sizes,colors,rotations,particle_paths):
+				if not Profiles.valid_presentation(bytes,serial,key=="alternate") or not Profiles.apply_surface_modes(move,key,bytes,tints,particles,curves,motions,sizes,colors,rotations,particle_paths,poses):
 					return _fail("Invalid animation for "+move.name+".")
-				var format:=bytes.decode_u32(28)
-				attack_paths=attack_paths or format==Profiles.PATHS
-				attack_rotation=attack_rotation or format in [Profiles.ROTATION,Profiles.PATHS]
-				attack_colors=attack_colors or format in [Profiles.SAMPLED_COLORS,Profiles.ROTATION,Profiles.PATHS]
-				attack_sizes=attack_sizes or format in [Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION,Profiles.PATHS]
-				attack_motion=attack_motion or format in [Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION,Profiles.PATHS]
-				attack_curves=attack_curves or format in [Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION,Profiles.PATHS]
-				var generated:=format in [Profiles.PARTICLES,Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION,Profiles.PATHS]
-				attack_particles=attack_particles or generated
+				var generated:=_record_attack_format(bytes.decode_u32(28))
 				var ruby:=generated or bytes.decode_u32(28)==Profiles.RUBY
 				if key=="presentation":
 					primary_ruby=ruby
@@ -717,16 +735,9 @@ func _moves(moves: Dictionary) -> bool:
 				_word(choices.size()|(0x100 if move.get("alternate_camera",false) else 0))
 				for sequence in choices:
 					var page:=Marshalls.base64_to_raw(variants[sequence]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
-					if not Profiles.valid_presentation(page,int(move.serial),false,int(sequence)) or not Profiles.apply_surface_modes(move,sequence,page,tints,particles,curves,motions,sizes,colors,rotations,particle_paths):
+					if not Profiles.valid_presentation(page,int(move.serial),false,int(sequence)) or not Profiles.apply_surface_modes(move,sequence,page,tints,particles,curves,motions,sizes,colors,rotations,particle_paths,poses):
 						return _fail("Invalid animation variant for "+move.name+".")
-					var format:=page.decode_u32(28)
-					attack_paths=attack_paths or format==Profiles.PATHS
-					attack_rotation=attack_rotation or format in [Profiles.ROTATION,Profiles.PATHS]
-					attack_colors=attack_colors or format in [Profiles.SAMPLED_COLORS,Profiles.ROTATION,Profiles.PATHS]
-					attack_sizes=attack_sizes or format in [Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION,Profiles.PATHS]
-					attack_motion=attack_motion or format in [Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION,Profiles.PATHS]
-					attack_curves=attack_curves or format in [Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION,Profiles.PATHS]
-					attack_particles=attack_particles or format in [Profiles.PARTICLES,Profiles.CURVES,Profiles.MOTION,Profiles.DIMENSIONS,Profiles.SAMPLED_SIZES,Profiles.SAMPLED_COLORS,Profiles.ROTATION,Profiles.PATHS]
+					_record_attack_format(page.decode_u32(28))
 					_word(int(sequence))
 					_word(page.size())
 					if not large.append(page): return _fail(large.error)
@@ -870,6 +881,7 @@ func _compile_world(stream: Large) -> bool:
 	attack_colors=false
 	attack_rotation=false
 	attack_paths=false
+	attack_poses=false
 	move_environments=false
 	summary_models = false
 	usage = {"resident":{},"maps":[],"pages":0,"actors":0,"title":0,"scenery":0,"partners":0,"motion":0,"pcm":0,"ima":0}
@@ -1198,6 +1210,8 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 		return _fail("Install the current standalone and notebook runtimes for move environments, then rebuild.")
 	if startup_audio and not runtime.contains("MTE-STARTUP-AUDIO/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching standalone runtime with opening music support and rebuild.")
+	if attack_poses and not runtime.contains("MTE-OR-POSES/1".to_ascii_buffer().hex_encode()):
+		return _fail("Install both matching ARM programs for 3D particles.")
 	if attack_paths and not runtime.contains("MTE-OR-PATHS/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install both matching ARM programs for directional particle paths.")
 	if attack_rotation and not runtime.contains("MTE-OR-ROTATION/1".to_ascii_buffer().hex_encode()):

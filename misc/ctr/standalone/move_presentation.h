@@ -305,6 +305,9 @@ struct ParticleRotation {
 
 	const float *values() const { return reinterpret_cast<const float *>(this + 1); }
 	bool valid(unsigned index, unsigned available) const {
+		return valid_track(index, available, values());
+	}
+	bool valid_track(unsigned index, unsigned available, const float *track) const {
 		if (cue != index || !count || count > available || mode > LIFE ||
 				(mode == FIXED && count != 1) || (mode == CHOICE && (count < 2 || count > 128)) ||
 				!(angle >= -8 && angle <= 8 && spread >= 0 && spread <= 1)) {
@@ -312,7 +315,7 @@ struct ParticleRotation {
 		}
 		float prior = 0;
 		for (unsigned i = 0; i < count; ++i) {
-			float value = values()[i], delta = value - prior;
+			float value = track[i], delta = value - prior;
 			if (!(delta >= -8.001f && delta <= 8.001f)) {
 				return false;
 			}
@@ -323,18 +326,22 @@ struct ParticleRotation {
 		return true;
 	}
 	float rotation(float age, unsigned launch) const {
+		return sample(age, launch, values(), 0);
+	}
+	float sample(float age, unsigned launch, const float *v, uint32_t salt) const {
 		// Separate bits for the starting angle and the per-launch rate.
 		// Neither the animation clock nor battle RNG affects these draws.
 		uint32_t bits = (launch + 1) * 0x9e3779b9u;
 		bits ^= bits >> 16;
 		bits *= 0x85ebca6bu;
 		bits ^= bits >> 13;
-		const float jitter = float(bits & 65535u) * (1.f / 32768.f) - 1.f;
+		// Choose one XYZ rate vector. Vary each starting angle independently.
+		const uint32_t seed = salt ? (bits ^ salt) * salt + (bits >> 16) : bits;
+		const float jitter = float(seed & 65535u) * (1.f / 32768.f) - 1.f;
 		const float initial = angle * (1.f + jitter * spread);
 		if (age <= 0) {
 			return initial;
 		}
-		const float *v = values();
 		if (mode <= CHOICE) {
 			unsigned row = mode == FIXED ? 0 : ((bits >> 16) * count) >> 16;
 			return initial + age * v[row];
@@ -348,6 +355,101 @@ struct ParticleRotation {
 	}
 };
 static_assert(sizeof(ParticleRotation) == 12, "ORF8 rotation header");
+
+// Axes of the local frame after X, Y and Z rotations, matching the converter.
+struct ParticleFrame {
+	ParticleVector right, up, forward;
+
+	static ParticleFrame rotation(ParticleVector angles) {
+		float sx = sinf(angles.x), cx = cosf(angles.x);
+		float sy = sinf(angles.y), cy = cosf(angles.y);
+		float sz = sinf(angles.z), cz = cosf(angles.z);
+		return { { cz * cy, sz * cy, -sy },
+			{ cz * sy * sx - sz * cx, sz * sy * sx + cz * cx, cy * sx },
+			{ cz * sy * cx + sz * sx, sz * sy * cx - cz * sx, cy * cx } };
+	}
+	ParticleVector apply(ParticleVector p) const {
+		return { right.x * p.x + up.x * p.y + forward.x * p.z,
+			right.y * p.x + up.y * p.y + forward.y * p.z,
+			right.z * p.x + up.z * p.y + forward.z * p.z };
+	}
+	ParticleVector inverse(ParticleVector p) const {
+		auto dot = [&](ParticleVector v) { return v.x * p.x + v.y * p.y + v.z * p.z; };
+		return { dot(right), dot(up), dot(forward) };
+	}
+};
+
+// ORFA appends pitch and yaw tracks and optional XYZ instance scales.
+// The two angle tracks share a particle clock. Scale uses the cue clock.
+struct ParticlePose {
+	uint16_t cue;
+	uint8_t count, mode;
+	float angle[2], spread[2];
+	ParticleVector instance, base_scale;
+	uint32_t scales;
+
+	const float *rates() const { return reinterpret_cast<const float *>(this + 1); }
+	const ParticleVector *rows() const { return reinterpret_cast<const ParticleVector *>(rates() + count * 2); }
+	unsigned bytes() const { return sizeof(*this) + 8 * count + sizeof(ParticleVector) * scales; }
+	ParticleRotation track(unsigned i) const { return { cue, count, mode, angle[i], spread[i] }; }
+	bool valid(unsigned index, unsigned length, unsigned available) const {
+		if (cue != index || (!count && (!scales || mode || angle[0] || angle[1] || spread[0] || spread[1]))) {
+			return false;
+		}
+		if (scales > available / sizeof(ParticleVector) || (scales > 1 && scales != length)) {
+			return false;
+		}
+		if (available < bytes() || !(fabsf(instance.x) <= 16 && fabsf(instance.y) <= 16 && fabsf(instance.z) <= 16)) {
+			return false;
+		}
+		for (float s : { base_scale.x, base_scale.y, base_scale.z }) {
+			if (!(s >= .01f && s <= 12)) {
+				return false;
+			}
+		}
+		for (unsigned i = 0; count && i < 2; ++i) {
+			if (!track(i).valid_track(index, count, rates() + i * count)) {
+				return false;
+			}
+		}
+		for (unsigned i = 0; i < scales; ++i) {
+			ParticleVector v = rows()[i];
+			if (!(fabsf(v.x) <= 128 && fabsf(v.y) <= 128 && fabsf(v.z) <= 128)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	ParticleFrame plane(float age, unsigned launch) const {
+		float pitch = track(0).sample(age, launch, rates(), 0x68bc21ebu);
+		float yaw = track(1).sample(age, launch, rates() + count, 0x02e5be93u);
+		// Particle axes are local. In particular, turning around local Y
+		// must still change the normal of a plane pitched by 90 degrees.
+		float sx = sinf(pitch), cx = cosf(pitch);
+		float sy = sinf(yaw), cy = cosf(yaw);
+		return { { cy, sx * sy, -cx * sy },
+			{ 0, cx, sx },
+			{ sy, -sx * cy, cx * cy } };
+	}
+	ParticleVector scale_at(float time) const {
+		const AttackSample t = AttackSample::at(time, scales);
+		ParticleVector a = rows()[t.frame];
+		if (!t.fraction) {
+			return a;
+		}
+		ParticleVector b = rows()[t.frame + 1];
+		return { a.x + t.fraction * (b.x - a.x), a.y + t.fraction * (b.y - a.y), a.z + t.fraction * (b.z - a.z) };
+	}
+	ParticleVector unscale(const ParticleFrame &frame, const float *v) const {
+		ParticleVector p = frame.inverse({ v[0], v[1], v[2] });
+		return { p.x / base_scale.x, p.y / base_scale.y, p.z / base_scale.z };
+	}
+	ParticleVector transform(const ParticleFrame &frame, ParticleVector p, float time) const {
+		ParticleVector s = scale_at(time);
+		return frame.apply({ p.x * s.x, p.y * s.y, p.z * s.z });
+	}
+};
+static_assert(sizeof(ParticlePose) == 48 && sizeof(ParticleVector) == 12, "ORFA particle pose layout");
 
 struct ParticleRun {
 	uint16_t first, count;
@@ -742,7 +844,9 @@ struct MovePresentation {
 	static constexpr uint32_t SAMPLED_COLORS = 0x3746524f;
 	static constexpr uint32_t ROTATION = 0x3846524f;
 	static constexpr uint32_t PATHS = 0x3946524f;
-	bool paths() const { return reserved == PATHS; }
+	static constexpr uint32_t POSES = 0x4146524f;
+	bool posed() const { return reserved == POSES; }
+	bool paths() const { return reserved == PATHS || posed(); }
 	bool rotated() const { return reserved == ROTATION || paths(); }
 	bool sampled() const { return reserved == SAMPLED_SIZES || reserved == SAMPLED_COLORS || rotated(); }
 	bool dimensions() const { return reserved == DIMENSIONS || sampled(); }
@@ -767,12 +871,22 @@ struct MovePresentation {
 
 	const ParticleMotion *motions() const { return reinterpret_cast<const ParticleMotion *>(curves() + count); }
 	const ParticleOrbit *orbits() const { return reinterpret_cast<const ParticleOrbit *>(motions() + count); }
+	const uint32_t *pose_offsets() const { return reinterpret_cast<const uint32_t *>(orbits() + count); }
+	const ParticlePose *pose(unsigned i) const {
+		if (!posed() || !pose_offsets()[i]) {
+			return nullptr;
+		}
+		return reinterpret_cast<const ParticlePose *>(reinterpret_cast<const uint8_t *>(launches()) + pose_offsets()[i]);
+	}
 	const ParticleLaunch *launches() const {
+		if (posed()) {
+			return reinterpret_cast<const ParticleLaunch *>(pose_offsets() + count);
+		}
 		return paths() ? reinterpret_cast<const ParticleLaunch *>(orbits() + count) : reinterpret_cast<const ParticleLaunch *>(motions() + count);
 	}
 
 	bool valid_particles(unsigned bytes) const {
-		const unsigned header = count * (sizeof(ParticleRun) + (curved() ? sizeof(ParticleCurves) : 0) + (moving() ? sizeof(ParticleMotion) : 0) + (paths() ? sizeof(ParticleOrbit) : 0));
+		const unsigned header = count * (sizeof(ParticleRun) + (curved() ? sizeof(ParticleCurves) : 0) + (moving() ? sizeof(ParticleMotion) : 0) + (paths() ? sizeof(ParticleOrbit) : 0) + (posed() ? sizeof(uint32_t) : 0));
 		bool has_path = false;
 		if (!count || bytes < header) {
 			return false;
@@ -835,7 +949,7 @@ struct MovePresentation {
 		// All launch ranges are now known. Require an exact, non-overlapping
 		// tail in cue order before any series can reach the renderer.
 		unsigned at = next * stride;
-		if (paths() ? !has_path : at == bytes) {
+		if (reserved == PATHS ? !has_path : at == bytes) {
 			return false;
 		}
 		for (unsigned i = 0; i < count; ++i) {
@@ -895,6 +1009,33 @@ struct MovePresentation {
 				at += turn->count * sizeof(float);
 			}
 			if (reserved == ROTATION && at == begin) {
+				return false;
+			}
+		}
+		if (posed()) {
+			const unsigned begin = at;
+			for (unsigned i = 0; i < count; ++i) {
+				if (!pose_offsets()[i]) {
+					continue;
+				}
+				const ParticleRun &run = runs()[i];
+				if (!run.sized() || !run.count || pose_offsets()[i] != at || bytes - at < sizeof(ParticlePose)) {
+					return false;
+				}
+				const ParticlePose *p = pose(i);
+				if (!p->valid(i, cues()[i].end - cues()[i].start, bytes - at) || (p->count && run.facing()) || (p->scales && !orbits()[i].rate)) {
+					return false;
+				}
+				if (p->mode >= ParticleRotation::FRAME) {
+					for (unsigned j = run.first; j < run.first + run.count; ++j) {
+						if (launches()[j].life != p->count) {
+							return false;
+						}
+					}
+				}
+				at += p->bytes();
+			}
+			if (at == begin) {
 				return false;
 			}
 		}

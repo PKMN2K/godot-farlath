@@ -214,12 +214,38 @@ func _check_omega() -> void:
 			else: bad.encode_float(pos,NAN)
 			var original:=rotated.duplicate()
 			assert(not Profiles.apply_paths(original,plain.size(),bad) and original==rotated)
+	# A pose can add an orbit directory or reuse an existing one. Prior
+	# relative offsets and all sample bytes must survive the insertion.
+	var tilt:=PackedByteArray()
+	tilt.resize(56)
+	tilt[2]=1
+	tilt.encode_float(4,1.5)
+	tilt.encode_float(48,-0.5)
+	for k in 3: tilt.encode_float(32+4*k,1.0)
+	for page in [sized,painted]:
+		var oriented: PackedByteArray=page.duplicate()
+		assert(Profiles.apply_poses(oriented,plain.size(),tilt))
+		var pose_base:=plain.size()+Profiles.RUN_BYTES+Profiles.CURVE_BYTES+Profiles.MOTION_BYTES
+		assert(oriented.decode_u32(28)==Profiles.POSES and oriented.size()==page.size()+76)
+		assert(oriented.decode_u32(pose_base+16)==page.size()-pose_base)
+		assert(oriented.slice(pose_base+20,page.size()+20)==page.slice(pose_base))
+		assert(oriented.slice(page.size()+20)==tilt and not Profiles.apply_poses(oriented,plain.size(),tilt))
+	for k in [0,2,3,4,12,20,32,44,48]:
+		var invalid_pose:=tilt.duplicate()
+		if k<4: invalid_pose[k]=7
+		else: invalid_pose.encode_float(k,NAN)
+		var original:=painted.duplicate()
+		assert(not Profiles.apply_poses(original,plain.size(),invalid_pose) and original==painted)
+	for bad in [tilt+tilt,tilt.slice(0,55),PackedByteArray()]:
+		var original:=painted.duplicate()
+		assert(not Profiles.apply_poses(original,plain.size(),bad) and original==painted)
 	var velocity:=PackedByteArray()
 	velocity.resize(24)
 	velocity[0]=1
 	velocity[6]=1
 	var simple:=sized.duplicate()
 	assert(Profiles.apply_paths(simple,plain.size(),velocity) and simple[plain.size()+30]==21)
+	assert(not Profiles.apply_poses(simple,plain.size(),tilt))
 	assert(not Profiles.apply_paths(moving.duplicate(),plain.size(),velocity))
 	assert(not Profiles.apply_rotation(moving.duplicate(),plain.size(),rotation))
 	for bad in [rotation+rotation,rotation.slice(0,43),rotation.slice(0,4),PackedByteArray()]:
@@ -393,6 +419,16 @@ func _check_particle_pack(path: String) -> void:
 		assert(not rotations.is_empty() and FileAccess.get_sha256(path_file)==Profiles.PATHS_DIGEST)
 		paths=JSON.parse_string(FileAccess.get_file_as_string(path_file))
 		assert(paths.size()==500)
+	var poses: Dictionary={}
+	var pose_file:=OS.get_environment("MTE_CTR_HOME").path_join(Profiles.ATTACK_POSES)
+	if FileAccess.file_exists(pose_file):
+		assert(not paths.is_empty() and FileAccess.get_sha256(pose_file)==Profiles.POSES_DIGEST)
+		poses=JSON.parse_string(FileAccess.get_file_as_string(pose_file))
+		assert(poses.size()==261)
+	var plane_cues:=0
+	var pose_births:=0
+	var scaled_orbits:=0
+	var animated_orbits:=0
 	var path_cues:=0
 	var path_births:=0
 	var orbit_cues:=0
@@ -425,11 +461,13 @@ func _check_particle_pack(path: String) -> void:
 			var seq:=int(part) if part.is_valid_int() else 0
 			assert(Profiles.valid_presentation(bytes,int(row.serial),part=="alternate",seq))
 			var start:=bytes.size()
-			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors,rotations,paths))
+			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors,rotations,paths,poses))
 			var keyed:=curves.has(text.sha256_text())
 			var format:=Profiles.MOTION if not motions.is_empty() else (Profiles.CURVES if keyed else Profiles.PARTICLES)
-			var directed:=bytes.decode_u32(28)==Profiles.PATHS
-			assert(directed==paths.has(text.sha256_text()))
+			var posed:=bytes.decode_u32(28)==Profiles.POSES
+			assert(posed==poses.has(text.sha256_text()))
+			var directed:=posed or bytes.decode_u32(28)==Profiles.PATHS
+			if not posed: assert(directed==paths.has(text.sha256_text()))
 			var rotated:=rotations.has(text.sha256_text())
 			var painted:=colors.has(text.sha256_text())
 			if not directed: assert(rotated==(bytes.decode_u32(28)==Profiles.ROTATION))
@@ -444,8 +482,17 @@ func _check_particle_pack(path: String) -> void:
 			if keyed: curved+=1
 			var count:=bytes.decode_u32(8)
 			var orbit_base:=start+count*(Profiles.RUN_BYTES+Profiles.CURVE_BYTES+Profiles.MOTION_BYTES)
-			var launch_base:=orbit_base+(count*Profiles.ORBIT_BYTES if directed else 0)
+			var pose_base:=orbit_base+(count*Profiles.ORBIT_BYTES if directed else 0)
+			var launch_base:=pose_base+(count*4 if posed else 0)
 			for i in count:
+				if posed and bytes.decode_u32(pose_base+4*i):
+					var entry:=launch_base+bytes.decode_u32(pose_base+4*i)
+					assert(bytes.decode_u16(entry)==i)
+					pose_births+=bytes.decode_u16(start+i*Profiles.RUN_BYTES+2)
+					if bytes[entry+2]: plane_cues+=1
+					var steps:=bytes.decode_u32(entry+44)
+					if steps: scaled_orbits+=1
+					if steps>1: animated_orbits+=1
 				if directed:
 					var mode:=bytes.decode_u16(start+i*Profiles.RUN_BYTES+30)>>4
 					var orbit:=bytes.decode_float(orbit_base+i*Profiles.ORBIT_BYTES+12)!=0
@@ -507,7 +554,12 @@ func _check_particle_pack(path: String) -> void:
 			print("Verified 3147 rotation records across 77549 launches.")
 		if not paths.is_empty():
 			assert(path_cues==2366 and path_births==75368 and orbit_cues==498)
-			assert(facing_modes[1]==884 and facing_modes[2]==1190 and largest==373992)
+			assert(facing_modes[1]==884 and facing_modes[2]==1190)
+			if not poses.is_empty():
+				assert(plane_cues==1040 and pose_births==19220 and largest==374184)
+				assert(scaled_orbits==119 and animated_orbits==112)
+				print("Verified 1040 tilted planes and 119 orbit scale tracks.")
+			else: assert(largest==373992)
 			print("Verified 2366 particle paths across 75368 launches.")
 		else:
 			assert(largest==(366384 if motions.is_empty() else (373256 if rotations.is_empty() else 373448)))

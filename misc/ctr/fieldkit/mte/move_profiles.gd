@@ -188,6 +188,10 @@ const ATTACK_PATHS := "mte-attack-paths.json"
 const PATHS_DIGEST := "2556c17b04049f00f2b533d6a73fe6d5fba15428ad07f848c34b010482ee9028"
 const PATHS := 0x3946524f
 const ORBIT_BYTES := 16
+const ATTACK_POSES := "mte-attack-poses.json"
+const POSES_DIGEST := "b13ceb1b1c1593a56bea30df2bfdf11f37da708159d84e0a7ce255cdaa46fce6"
+const POSES := 0x4146524f
+const POSE_HEADER := 48
 const MOTION_BYTES := 16
 const LAUNCH_BYTES := 32
 const RUN_BYTES := 32
@@ -543,6 +547,77 @@ static func apply_paths(bytes: PackedByteArray, base: int, packet: PackedByteArr
 	bytes.encode_u32(28,PATHS)
 	return true
 
+# ORFA stores one 32-bit offset per cue after the orbits. The offsets,
+# including the older size, paint and rotation offsets, start at launch 0.
+# Validate before inserting the directory so a bad packet is atomic.
+static func apply_poses(bytes: PackedByteArray, base: int, packet: PackedByteArray) -> bool:
+	if base<131104 or base>bytes.size() or packet.is_empty(): return false
+	var format:=bytes.decode_u32(28)
+	if format not in [DIMENSIONS,SAMPLED_SIZES,SAMPLED_COLORS,ROTATION,PATHS]: return false
+	var count:=bytes.decode_u32(8)
+	if count<1 or count>512: return false
+	var orbits:=base+count*(RUN_BYTES+CURVE_BYTES+MOTION_BYTES)
+	var launches:=orbits+(count*ORBIT_BYTES if format==PATHS else 0)
+	var padding:=0 if format==PATHS else count*ORBIT_BYTES
+	if launches>bytes.size() or (bytes.size()-launches)%4: return false
+	if bytes.size()+padding+count*4+packet.size()>393216: return false
+	var directory:=PackedByteArray()
+	directory.resize(padding+count*4)
+	var previous:=-1
+	var pos:=0
+	while pos<packet.size():
+		if pos+POSE_HEADER>packet.size(): return false
+		var index:=packet.decode_u16(pos)
+		var rows:=packet[pos+2]
+		var mode:=packet[pos+3]
+		var scales:=packet.decode_u32(pos+44)
+		if index<=previous or index>=count or mode>4: return false
+		var run:=base+index*RUN_BYTES
+		var first:=bytes.decode_u16(run)
+		var number:=bytes.decode_u16(run+2)
+		var flags:=bytes.decode_u16(run+30)
+		if (flags&15) not in [5,6,13,14] or not number or launches+(first+number)*LAUNCH_BYTES>bytes.size(): return false
+		if rows:
+			if flags>>4 or (mode==0 and rows!=1) or (mode==1 and (rows<2 or rows>128)): return false
+			if mode>=2:
+				for j in range(first,first+number):
+					if bytes[launches+j*LAUNCH_BYTES+2]!=rows: return false
+		elif mode or not scales: return false
+		if scales:
+			var cue:=131104+20*index
+			if format!=PATHS or not bytes.decode_float(orbits+index*ORBIT_BYTES+12): return false
+			if scales!=1 and scales!=bytes.decode_u16(cue+2)-bytes.decode_u16(cue): return false
+		var end:=pos+POSE_HEADER+8*rows+12*scales
+		if end>packet.size(): return false
+		for k in 10:
+			var value:=packet.decode_float(pos+4+4*k)
+			if not rows and k<4 and value!=0.0: return false
+			if k<2:
+				if not (-8<=value and value<=8): return false
+			elif k<4:
+				if not (0<=value and value<=1): return false
+			elif k<7:
+				if not (-16<=value and value<=16): return false
+			elif not (0.009999999776482582<=value and value<=12): return false
+		for axis in 2:
+			var prior:=0.0
+			for j in rows:
+				var angle:=packet.decode_float(pos+POSE_HEADER+4*(axis*rows+j))
+				if not (absf(angle-prior)<=8.001): return false
+				if mode>=2: prior=angle
+		for k in range(pos+POSE_HEADER+8*rows,end,4):
+			if not (absf(packet.decode_float(k))<=128): return false
+		directory.encode_u32(padding+4*index,bytes.size()-launches+pos)
+		previous=index
+		pos=end
+	var payload:=bytes.slice(launches)
+	bytes.resize(launches)
+	bytes.append_array(directory)
+	bytes.append_array(payload)
+	bytes.append_array(packet)
+	bytes.encode_u32(28,POSES)
+	return true
+
 static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
 	if bytes.size()<131104 or bytes.decode_u32(28)!=RUBY: return false
 	var count:=bytes.decode_u32(8)
@@ -567,7 +642,7 @@ static func apply_tints(bytes: PackedByteArray, colors: String) -> bool:
 	return at==bytes.size()
 
 # The first 64 characters bind these modes to one exact compressed page.
-static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}, paths: Dictionary={}) -> bool:
+static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}, paths: Dictionary={}, poses: Dictionary={}) -> bool:
 	var modes=row.get("surface_modes",{})
 	if not modes is Dictionary: return false
 	if not modes.has(part): return true
@@ -604,7 +679,8 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 		if sizes.has(digest) and not apply_sizes(bytes,base,Marshalls.base64_to_raw(sizes[digest])): return false
 		if colors.has(digest) and not apply_colors(bytes,base,Marshalls.base64_to_raw(colors[digest])): return false
 		if rotations.has(digest) and not apply_rotation(bytes,base,Marshalls.base64_to_raw(rotations[digest])): return false
-		if paths.has(digest): return apply_paths(bytes,base,Marshalls.base64_to_raw(paths[digest]))
+		if paths.has(digest) and not apply_paths(bytes,base,Marshalls.base64_to_raw(paths[digest])): return false
+		if poses.has(digest): return apply_poses(bytes,base,Marshalls.base64_to_raw(poses[digest]))
 		return true
 	return true
 
