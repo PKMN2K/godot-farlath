@@ -1814,11 +1814,27 @@ static int sampled_pages, sampled_cues, sampled_births;
 static int paint_pages, paint_cues, paint_births, sampled_rgb, sampled_alpha;
 static int rotation_pages, rotation_cues, rotation_births, rotation_modes[5];
 static int path_pages, path_cues, path_births, velocity_cues, delta_cues, orbit_cues;
+static int mesh_pages, mesh_tracks, mesh_repeats, mesh_delays, mesh_track_bytes;
 static int uv_pages, uv_cues, uv_births, uv_offsets, uv_scales, uv_angles;
 static int cycle_pages, sheet_cues, sheet_births, angle_cues, angle_births;
 static int pose_pages, pose_cues, pose_births, plane_cues, scaled_orbits, animated_orbits;
 static int repeat_cues, repeat_births, lifetime_cues, lifetime_births;
 static void exercise_particle_clock(const MovePresentation *fx) {
+	if (fx && fx->meshed()) {
+		++mesh_pages;
+		mesh_track_bytes += fx->mesh_table()[0];
+		for (unsigned i = 0; i < fx->count; ++i) {
+			if (const MeshUV *mesh = fx->mesh_uv(i)) {
+				++mesh_tracks;
+				mesh_repeats += mesh->flags & 1;
+				mesh_delays += mesh->delay != 0;
+				const MoveCue &cue = fx->cues()[i];
+				const MoveVertex &point = fx->points()[fx->faces()[cue.first]];
+				const auto mapping = mesh->sample({ mesh->delay, .5f });
+				REQUIRE(cue.count && fabsf(mapping.x(point)) <= 200 && fabsf(mapping.y(point)) <= 200);
+			}
+		}
+	}
 	if (!fx || !fx->particles()) {
 		return;
 	}
@@ -2001,6 +2017,7 @@ static void exercise_ruby_attacks() {
 	paint_pages = paint_cues = paint_births = sampled_rgb = sampled_alpha = 0;
 	rotation_pages = rotation_cues = rotation_births = 0;
 	path_pages = path_cues = path_births = velocity_cues = delta_cues = orbit_cues = 0;
+	mesh_pages = mesh_tracks = mesh_repeats = mesh_delays = mesh_track_bytes = 0;
 	uv_pages = uv_cues = uv_births = uv_offsets = uv_scales = uv_angles = 0;
 	cycle_pages = sheet_cues = sheet_births = angle_cues = angle_births = 0;
 	pose_pages = pose_cues = pose_births = plane_cues = scaled_orbits = animated_orbits = 0;
@@ -2056,6 +2073,10 @@ static void exercise_ruby_attacks() {
 		} else {
 			REQUIRE(sized_cues == 8484 && sized_births == 178362);
 		}
+	}
+	if (mesh_pages) {
+		REQUIRE(mesh_pages == 76 && mesh_tracks == 206 && mesh_track_bytes == 36444);
+		REQUIRE(mesh_repeats == 119 && mesh_delays == 6);
 	}
 	if (uv_pages) {
 		REQUIRE(uv_pages == 70 && uv_cues == 164 && uv_births == 4627);
@@ -2291,7 +2312,8 @@ enum class MovePreview { MOTION,
 	PATHS,
 	TUMBLE,
 	CYCLES,
-	TEXTURE };
+	TEXTURE,
+	MESH };
 static void preview_motion(MovePreview preview) {
 	static const struct Trial {
 		int serial, lanes;
@@ -2312,8 +2334,10 @@ static void preview_motion(MovePreview preview) {
 	static const Trial cycles[] = { { 172, 1 }, { 47, 1 }, { 521, 1 }, { 360, 1 }, { 126, 1 }, { 57, 2 }, { 542, 2 }, { 435, 2 }, { 572, 3 } };
 	// L + X + Select covers scrolling, rotating and mirrored texture coordinates.
 	static const Trial texture[] = { { 9, 1 }, { 55, 1 }, { 160, 1 }, { 149, 1 }, { 404, 1 }, { 482, 2 }, { 59, 2 }, { 222, 2 }, { 435, 3 } };
+	// R + X + Select checks scrolling mesh surfaces and wrapped texture seams.
+	static const Trial mesh[] = { { 10, 1 }, { 8, 1 }, { 113, 1 }, { 421, 1 }, { 63, 1 }, { 239, 2 }, { 330, 2 }, { 536, 2 }, { 57, 3 } };
 	static_assert(sizeof(trials) == sizeof(sampled) && sizeof(trials) == sizeof(timed) &&
-			sizeof(trials) == sizeof(color) && sizeof(trials) == sizeof(rotation) && sizeof(trials) == sizeof(paths) && sizeof(trials) == sizeof(tumble) && sizeof(trials) == sizeof(cycles) && sizeof(trials) == sizeof(texture));
+			sizeof(trials) == sizeof(color) && sizeof(trials) == sizeof(rotation) && sizeof(trials) == sizeof(paths) && sizeof(trials) == sizeof(tumble) && sizeof(trials) == sizeof(cycles) && sizeof(trials) == sizeof(texture) && sizeof(trials) == sizeof(mesh));
 	static unsigned index;
 	static enum { BEGIN,
 		INTRO,
@@ -2324,7 +2348,7 @@ static void preview_motion(MovePreview preview) {
 	if (state == FINISHED) {
 		return;
 	}
-	const Trial *sets[] = { trials, sampled, timed, color, rotation, paths, tumble, cycles, texture };
+	const Trial *sets[] = { trials, sampled, timed, color, rotation, paths, tumble, cycles, texture, mesh };
 	const auto &test = sets[unsigned(preview)][index];
 	if (state == BEGIN) {
 		rng = 304831 + test.serial;
@@ -2367,7 +2391,9 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	static MovePreview selection;
 	int r = application_play(upper, lower, interactive ? held : 0, tx, ty);
 	if (frame > 30 && !problem && ruby_pages && !interactive && !preview && (held & KEY_SELECT)) {
-		if ((held & (KEY_L | KEY_X)) == (KEY_L | KEY_X)) {
+		if ((held & (KEY_R | KEY_X)) == (KEY_R | KEY_X)) {
+			selection = MovePreview::MESH;
+		} else if ((held & (KEY_L | KEY_X)) == (KEY_L | KEY_X)) {
 			selection = MovePreview::TEXTURE;
 		} else if ((held & (KEY_X | KEY_Y)) == (KEY_X | KEY_Y)) {
 			selection = MovePreview::CYCLES;

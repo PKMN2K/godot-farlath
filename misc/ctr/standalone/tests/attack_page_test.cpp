@@ -727,7 +727,60 @@ static void check_uv_clipping() {
 	}
 }
 
+static void check_mesh_uv() {
+	alignas(4) static uint8_t page[132000];
+	auto &fx = *reinterpret_cast<MovePresentation *>(page);
+	fx = { 0x3158464d, 3, 1, 1, 3, 0, 1, MovePresentation::RUBY | MovePresentation::MESH };
+	auto &cue = *const_cast<MoveCue *>(fx.cues());
+	cue = { 0, 3, 0, 0, 0, 3, 1, 0, 0 };
+	*const_cast<AttackTrack *>(fx.track()) = { 152, 4, 3, 33 };
+	uint32_t *table = const_cast<uint32_t *>(fx.mesh_table());
+	table[0] = 36;
+	table[1] = 8;
+	auto &track = *const_cast<MeshUV *>(fx.mesh_uv(0));
+	track = { 0, 1, 3, 10, 0, 8192, 4096, { 2048, -2048 } };
+	MeshUV::Pair pairs[] = { { 0, 0 }, { 2048, 1024 }, { 4096, 0 } };
+	memcpy(&track + 1, pairs, sizeof(pairs));
+	unsigned size = reinterpret_cast<const uint8_t *>(fx.runs()) - page;
+	assert(fx.valid(size) && !fx.particles() && fx.matches(33, false));
+	assert(!fx.valid(size - 1) && !fx.valid(size + 4) && !fx.valid(size - 36));
+	MoveVertex point = { 0, 0, 0, 255, 0, { 1, 255, 0 } };
+	auto initial = track.sample({ 0, .75f });
+	assert(initial.x(point) == 3 && initial.y(point) == -.5f);
+	auto mid = track.sample({ 1, .5f });
+	assert(mid.x(point) == 3.5f && mid.y(point) == -1.125f);
+	assert(track.sample({ 9, 0 }).u == 1);
+	track.flags = 3;
+	assert(track.sample({ 3, .5f }).u == 0 && track.sample({ 3, .5f }).v == .125f);
+	track.flags = 0;
+	for (unsigned pos : { 0u, 4u, 8u, 10u, 12u, 14u, 15u, 17u, 19u }) {
+		uint8_t &byte = reinterpret_cast<uint8_t *>(table)[pos];
+		byte ^= 255;
+		assert(!fx.valid(size));
+		byte ^= 255;
+	}
+	cue.count = 0;
+	assert(!fx.valid(size));
+	cue.count = 3;
+	assert(fx.valid(size));
+	static uint16_t atlas[256 * 256], tile[64 * 64];
+	for (unsigned j = 0; j < 256 * 256; ++j) {
+		atlas[j] = j;
+	}
+	for (unsigned grid : { 4u, 8u, 16u }) {
+		unsigned blocks = 32 / grid;
+		for (unsigned k = 0; k < grid * grid; ++k) {
+			MeshUV::copy_tile(tile, atlas, grid, k);
+			for (unsigned j = 0; j < blocks * blocks; ++j) {
+				unsigned index = ((k / grid) * blocks + j / blocks) * 32 + (k % grid) * blocks + j % blocks;
+				assert(!memcmp(tile + 64 * j, atlas + 64 * index, 128));
+			}
+		}
+	}
+}
+
 int main() {
+	check_mesh_uv();
 	check_uv_clipping();
 	test_particle_motion();
 	test_native_curves();

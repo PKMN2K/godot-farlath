@@ -34,7 +34,56 @@
 
 static C3D_Tex move_texture;
 static const MovePresentation *uploaded_move;
+// Give the sampler a single tile so a scrolling triangle can cross a
+// repeat seam without filtering in a neighboring cell. Share identical
+// tiles across instances and recipients for the current page generation.
+static struct {
+	unsigned tile, wrap;
+	C3D_Tex image;
+} mesh_images[4];
+static unsigned mesh_image_count;
+static void clear_mesh_images() {
+	while (mesh_image_count) {
+		C3D_TexDelete(&mesh_images[--mesh_image_count].image);
+	}
+}
+static C3D_Tex *mesh_image(unsigned tile, unsigned wrap) {
+	for (unsigned i = 0; i < mesh_image_count; ++i) {
+		if (mesh_images[i].tile == tile && mesh_images[i].wrap == wrap) {
+			return &mesh_images[i].image;
+		}
+	}
+	return nullptr;
+}
+static void prepare_mesh_images(const MovePresentation &fx) {
+	clear_mesh_images();
+	if (!fx.meshed()) {
+		return;
+	}
+	unsigned grid = fx.track()->grid;
+	for (unsigned i = 0; i < fx.count; ++i) {
+		const MeshUV *track = fx.mesh_uv(i);
+		unsigned tile = fx.cues()[i].tile;
+		if (!track || mesh_image(tile, track->wrap)) {
+			continue;
+		}
+		if (mesh_image_count == sizeof(mesh_images) / sizeof(*mesh_images)) {
+			break;
+		}
+		auto &entry = mesh_images[mesh_image_count];
+		if (!textureInit(&entry.image, 256 / grid, 256 / grid, 1, GPU_RGBA4)) {
+			break;
+		}
+		entry.tile = tile;
+		entry.wrap = track->wrap;
+		MeshUV::copy_tile(static_cast<uint16_t *>(entry.image.data), static_cast<const uint16_t *>(move_texture.data), grid, tile);
+		C3D_TexSetWrap(&entry.image, GPU_TEXTURE_WRAP_PARAM(entry.wrap & 3), GPU_TEXTURE_WRAP_PARAM(entry.wrap >> 2));
+		C3D_TexFlush(&entry.image);
+		++mesh_image_count;
+	}
+}
 static void release_move_texture() {
+	clear_mesh_images();
 	if (uploaded_move) {
 		C3D_TexDelete(&move_texture);
 		uploaded_move = nullptr;
@@ -92,7 +141,7 @@ static void draw_beam(Point source, Point target, float u, float v, float w, flo
 
 // A single atlas can switch blend factors many times in one sequence.
 // Submit adjacent runs together without sorting translucent particles.
-static void draw_particle_batch(int begin, unsigned mode) {
+static void draw_particle_batch(int begin, unsigned mode, C3D_Tex *image = &move_texture) {
 	if (cursor3d == begin) {
 		return;
 	}
@@ -119,7 +168,7 @@ static void draw_particle_batch(int begin, unsigned mode) {
 	// This renderer uses reversed depth. Sprites test against the opaque
 	// scene when requested but never mask later translucent layers.
 	C3D_DepthTest(true, mode & 8 ? GPU_GREATER : GPU_ALWAYS, GPU_WRITE_COLOR);
-	sendBatch(begin, &move_texture);
+	sendBatch(begin, image);
 }
 
 struct AttackAnchor {
@@ -501,6 +550,14 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 				if (cursor3d + cue.count > vertexLimit) {
 					continue;
 				}
+				const MeshUV *track = fx.mesh_uv(i);
+				C3D_Tex *image = track ? mesh_image(tile, track->wrap) : nullptr;
+				MeshUV::Mapping mapping = {};
+				if (image) {
+					draw_particle_batch(begin, mode);
+					begin = cursor3d;
+					mapping = track->sample(sample);
+				}
 				int instances = bound(cue.group & 255, 1, 6);
 				for (int instance = 0; instance < instances && cursor3d + cue.count <= vertexLimit; instance++) {
 					float angle = instance * TAU / instances, radius = instances > 1 ? .5f * unit(age / float(max2(1, cue.group >> 8))) : 0;
@@ -510,8 +567,16 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 						const MoveVertex &q = fx.points()[fx.faces()[cue.first + j]];
 						float x = (q.x * cr - q.y * sr) * rx / 116, y = (q.y * cr + q.x * sr) * ry / 116, z = q.z * rx / 116;
 						Point pos = pt(center.x + x * cy + z * sy, center.y + y, center.z + z * cy - x * sy);
-						vertex(move_offset(pos, 0, 0, .12f), u + w * q.u / 255, v + w * q.v / 255, color);
+						if (image) {
+							vertex(move_offset(pos, 0, 0, .12f), mapping.x(q), mapping.y(q), color);
+						} else {
+							vertex(move_offset(pos, 0, 0, .12f), u + w * q.u / 255, v + w * q.v / 255, color);
+						}
 					}
+				}
+				if (image) {
+					draw_particle_batch(begin, mode, image);
+					begin = cursor3d;
 				}
 				continue;
 			}
@@ -558,6 +623,7 @@ static void draw_move(const MovePresentation *fx, float u, AttackAnchor source, 
 		uploaded_generation = attack_generation;
 		prepare_move_atlas(static_cast<uint16_t *>(move_texture.data), fx);
 		C3D_TexFlush(&move_texture);
+		prepare_mesh_images(*fx);
 		uploaded_move = fx;
 	}
 	float frame = u * fx->frames;

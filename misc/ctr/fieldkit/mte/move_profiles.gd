@@ -195,6 +195,9 @@ const POSE_HEADER := 48
 const ATTACK_CYCLES := "mte-attack-cycles.json"
 const CYCLES_DIGEST := "b33b115434370ebba511806ef45a85e824ee372159ec42c5ba38c8bfd78a39ab"
 const CYCLES := 0x4246524f
+const ATTACK_MESH := "mte-attack-mesh.json"
+const MESH_DIGEST := "00d227fd1345a746ff99bb2eededc325e25befd640666ed9ca33509f5e0699a2"
+const MESH_FLAG := 0x80000000
 const ATTACK_UV := "mte-attack-uv.json"
 const UV_DIGEST := "359140e9e15e69c4ac9bc28a2568b9ac7db824f157ae2bc9a052ad6c0f179b80"
 const TEXTURE := 0x4346524f
@@ -734,8 +737,58 @@ static func apply_cycles(bytes: PackedByteArray, base: int, packet: PackedByteAr
 	bytes.encode_u32(28,TEXTURE if uv else CYCLES)
 	return true
 
+# A mesh table is independent of the particle format. Put it just after
+# the camera and cue keys, leaving all particle offsets relative to runs.
+static func apply_mesh(bytes: PackedByteArray, base: int, packet: PackedByteArray) -> bool:
+	if base<131104 or base>bytes.size() or base%4 or packet.size()<4 or bytes.decode_u32(28)&MESH_FLAG: return false
+	var count:=bytes.decode_u32(8)
+	var points:=131104+20*count
+	var vertices:=bytes.decode_u32(12)
+	var fixes:=packet.decode_u16(0)
+	var tracks:=packet.decode_u16(2)
+	var begin:=4+fixes*4
+	if not count or count>512 or points+vertices*8>base or not tracks or tracks>count or begin>packet.size(): return false
+	var size:=4+count*4+packet.size()-begin
+	if bytes.size()+size>393216: return false
+	var previous:=-1
+	for at in range(4,begin,4):
+		var j:=packet.decode_u16(at)
+		if j<=previous or j>=vertices or absi(packet.decode_s8(at+2))>16 or absi(packet.decode_s8(at+3))>16: return false
+		previous=j
+	var directory:=PackedByteArray()
+	directory.resize(4+count*4)
+	directory.encode_u32(0,size)
+	previous=-1
+	var pos:=begin
+	for n in tracks:
+		if pos+16>packet.size(): return false
+		var i:=packet.decode_u16(pos)
+		if i<=previous or i>=count: return false
+		var cue:=131104+20*i
+		if not bytes.decode_u16(cue+10) or packet.decode_u16(pos+2)>=bytes.decode_u16(cue+2)-bytes.decode_u16(cue): return false
+		var samples:=packet.decode_u16(pos+4)
+		if not samples or samples>360 or packet[pos+6]>15 or packet[pos+7]>7: return false
+		if packet.decode_s16(pos+8)<=0 or packet.decode_s16(pos+10)<=0: return false
+		directory.encode_u32(4+i*4,directory.size()+pos-begin)
+		pos+=16+4*samples
+		previous=i
+	if pos!=packet.size(): return false
+	# The two signed tile numbers restore the unwrapped UV on each
+	# affected vertex. V3 stored only the fractional part.
+	for at in range(4,begin,4):
+		var point:=points+8*packet.decode_u16(at)
+		bytes[point+5]=packet[at+2]
+		bytes[point+6]=packet[at+3]
+	var runs:=bytes.slice(base)
+	bytes.resize(base)
+	bytes.append_array(directory)
+	bytes.append_array(packet.slice(begin))
+	bytes.append_array(runs)
+	bytes.encode_u32(28,bytes.decode_u32(28)|MESH_FLAG)
+	return true
+
 # The first 64 characters bind these modes to one exact compressed page.
-static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}, paths: Dictionary={}, poses: Dictionary={}, cycles: Dictionary={}, uv_tracks: Dictionary={}) -> bool:
+static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}, paths: Dictionary={}, poses: Dictionary={}, cycles: Dictionary={}, uv_tracks: Dictionary={}, mesh_tracks: Dictionary={}) -> bool:
 	var modes=row.get("surface_modes",{})
 	if not modes is Dictionary: return false
 	if not modes.has(part): return true
@@ -758,6 +811,7 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 		if flags[i]: bytes.encode_u16(131104+i*20+18,0x4d00|flags[i])
 	var digest: String=field.left(64)
 	if tints.has(digest) and not apply_tints(bytes,tints[digest]): return false
+	var base:=bytes.size()
 	if particles.has(digest):
 		var tracks:=PackedByteArray()
 		if curves.has(digest):
@@ -767,7 +821,6 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 		if motions.has(digest):
 			motion=Marshalls.base64_to_raw(motions[digest])
 			if motion.is_empty(): return false
-		var base:=bytes.size()
 		if not append_particles(bytes,Marshalls.base64_to_raw(particles[digest]),tracks,motion): return false
 		if sizes.has(digest) and not apply_sizes(bytes,base,Marshalls.base64_to_raw(sizes[digest])): return false
 		if colors.has(digest) and not apply_colors(bytes,base,Marshalls.base64_to_raw(colors[digest])): return false
@@ -775,8 +828,8 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 		if paths.has(digest) and not apply_paths(bytes,base,Marshalls.base64_to_raw(paths[digest])): return false
 		if poses.has(digest) and not apply_poses(bytes,base,Marshalls.base64_to_raw(poses[digest])): return false
 		if cycles.has(digest) and not apply_cycles(bytes,base,Marshalls.base64_to_raw(cycles[digest])): return false
-		if uv_tracks.has(digest): return apply_cycles(bytes,base,Marshalls.base64_to_raw(uv_tracks[digest]),true)
-		return true
+		if uv_tracks.has(digest) and not apply_cycles(bytes,base,Marshalls.base64_to_raw(uv_tracks[digest]),true): return false
+	if mesh_tracks.has(digest): return apply_mesh(bytes,base,Marshalls.base64_to_raw(mesh_tracks[digest]))
 	return true
 
 # Exact transitions from the first release to the directional beam pages.

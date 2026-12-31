@@ -64,6 +64,43 @@ func _check_omega() -> void:
 		var broken:=packet.duplicate()
 		broken.encode_u16(offset,0xffff)
 		assert(not Profiles.valid_presentation(broken,33))
+	# A two-key material on one triangle. Patch one signed tile pair
+	# and keep the data following the keys unchanged.
+	var modeled:=packet.slice(0,tail)
+	modeled.encode_u32(12,1)
+	modeled.encode_u32(16,3)
+	modeled.encode_u16(131114,3)
+	modeled.resize(tail+16)
+	modeled.append_array(packet.slice(tail))
+	var mesh_start:=modeled.size()
+	modeled.append_array(PackedByteArray([7,6,5,4]))
+	var mesh_packet:=PackedByteArray()
+	mesh_packet.resize(32)
+	mesh_packet.encode_u16(0,1)
+	mesh_packet.encode_u16(2,1)
+	mesh_packet.encode_s8(6,-1)
+	mesh_packet.encode_s8(7,2)
+	mesh_packet.encode_u16(12,2)
+	mesh_packet[14]=10
+	mesh_packet[15]=1
+	mesh_packet.encode_s16(16,4096)
+	mesh_packet.encode_s16(18,8192)
+	mesh_packet.encode_s16(28,-2048)
+	var meshed:=modeled.duplicate()
+	assert(Profiles.apply_mesh(meshed,mesh_start,mesh_packet))
+	assert(meshed.decode_u32(28)==(Profiles.RUBY|Profiles.MESH_FLAG))
+	assert(meshed.decode_s8(tail+5)==-1 and meshed[tail+6]==2)
+	assert(meshed.decode_u32(mesh_start)==32 and meshed.decode_u32(mesh_start+4)==8)
+	assert(meshed.slice(mesh_start+8,mesh_start+32)==mesh_packet.slice(8))
+	assert(meshed.slice(mesh_start+32)==modeled.slice(mesh_start))
+	assert(not Profiles.apply_mesh(meshed,mesh_start,mesh_packet))
+	for offset in [0,2,4,7,8,10,12,14,15,17,19]:
+		var broken:=mesh_packet.duplicate()
+		broken[offset]^=128
+		var original:=modeled.duplicate()
+		assert(not Profiles.apply_mesh(original,mesh_start,broken) and original==modeled)
+	assert(not Profiles.apply_mesh(modeled,mesh_start,mesh_packet.slice(0,-1)))
+	assert(not Profiles.apply_mesh(packet,packet.size(),mesh_packet))
 	var path:="user://omega-import-%d.json"%OS.get_process_id()
 	var row:={"serial":33,"power":50,"presentation":Marshalls.raw_to_base64(packet.compress(FileAccess.COMPRESSION_DEFLATE))}
 	var file:=FileAccess.open(path,FileAccess.WRITE)
@@ -481,6 +518,14 @@ func _check_particle_pack(path: String) -> void:
 		assert(not cycles.is_empty() and FileAccess.get_sha256(uv_file)==Profiles.UV_DIGEST)
 		uv_tracks=JSON.parse_string(FileAccess.get_file_as_string(uv_file))
 		assert(uv_tracks.size()==70)
+	var mesh_tracks: Dictionary={}
+	var mesh_file:=OS.get_environment("MTE_CTR_HOME").path_join(Profiles.ATTACK_MESH)
+	if FileAccess.file_exists(mesh_file):
+		assert(FileAccess.get_sha256(mesh_file)==Profiles.MESH_DIGEST)
+		mesh_tracks=JSON.parse_string(FileAccess.get_file_as_string(mesh_file))
+		assert(mesh_tracks.size()==76)
+	var mesh_cues:=0
+	var mesh_bytes:=0
 	var uv_cues:=0
 	var uv_launches:=0
 	var sheet_cues:=0
@@ -521,7 +566,16 @@ func _check_particle_pack(path: String) -> void:
 			var seq:=int(part) if part.is_valid_int() else 0
 			assert(Profiles.valid_presentation(bytes,int(row.serial),part=="alternate",seq))
 			var start:=bytes.size()
-			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors,rotations,paths,poses,cycles,uv_tracks))
+			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors,rotations,paths,poses,cycles,uv_tracks,mesh_tracks))
+			assert(bool(bytes.decode_u32(28)&Profiles.MESH_FLAG)==mesh_tracks.has(text.sha256_text()))
+			if bytes.decode_u32(28)&Profiles.MESH_FLAG:
+				var packet:=Marshalls.base64_to_raw(mesh_tracks[text.sha256_text()])
+				var section:=bytes.decode_u32(start)
+				assert(section==4*bytes.decode_u32(8)+packet.size()-4*packet.decode_u16(0))
+				mesh_cues+=packet.decode_u16(2)
+				mesh_bytes+=section
+				start+=section
+				bytes.encode_u32(28,bytes.decode_u32(28)&~Profiles.MESH_FLAG)
 			var keyed:=curves.has(text.sha256_text())
 			var format:=Profiles.MOTION if not motions.is_empty() else (Profiles.CURVES if keyed else Profiles.PARTICLES)
 			var textured:=bytes.decode_u32(28)==Profiles.TEXTURE
@@ -613,6 +667,9 @@ func _check_particle_pack(path: String) -> void:
 			checked+=1
 			largest=maxi(largest,bytes.size())
 	assert(checked==643 and births==178708)
+	if not mesh_tracks.is_empty():
+		assert(mesh_cues==206 and mesh_bytes==36444)
+		print("Verified 206 mesh tracks in %d bytes." % mesh_bytes)
 	if curves.is_empty(): assert(largest==361352)
 	else:
 		if not sizes.is_empty():
@@ -638,7 +695,7 @@ func _check_particle_pack(path: String) -> void:
 					assert(uv_cues==164 and uv_launches==4627)
 					print("Verified UV tracks on 164 cues with 4627 launches.")
 				if not cycles.is_empty():
-					assert(sheet_cues==1431 and angle_cues==294 and cycle_births==50439 and largest==374432)
+					assert(sheet_cues==1431 and angle_cues==294 and cycle_births==50439 and largest==(374432 if mesh_tracks.is_empty() else 379272))
 					print("Verified 1431 texture sheets and 294 animated emitter rotations.")
 				else: assert(largest==374184)
 				assert(scaled_orbits==119 and animated_orbits==112)

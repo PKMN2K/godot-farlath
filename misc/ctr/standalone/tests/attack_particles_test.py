@@ -10,10 +10,38 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import attack_mesh as mesh
 import attack_particles as fx
 
 
 class ParticleTest(unittest.TestCase):
+    def test_mesh_material_clock(self):
+        timeline = [
+            (3, 33, 2, 0, 63, [341]),
+            (3, 3, 2, 0, 82, [342, 1]),
+            (3, 8, 2, 0, 123, [342]),
+            (5, 5, 2, 0, 137, [344, 0]),
+            (6, 8, 2, 1, 63, [343]),
+            (6, 6, 2, 1, 82, [345, 0]),
+            (9, 9, 2, 0, 137, [345, 0]),
+        ]
+        linked = mesh.bindings(timeline)
+        self.assertEqual(linked[3, 341], [[(0, 342, 1)]])
+        self.assertEqual(linked[3, 342], [[(2, 344, 0)]])
+        self.assertEqual(linked[6, 343], [[(0, 345, 0)]])
+
+    def test_mesh_surface_mapping(self):
+        surface = SimpleNamespace(uv=(0, 1, 2, 0, -0.25, 0.5), wrap=(0, 3), name="wave")
+        clip = SimpleNamespace(samples=2)
+        track = SimpleNamespace(target=21, material="wave", step=(False, True), axes=(None, (0.25, -0.75)))
+        data = mesh.encode(3, 4, 1, surface, clip, track)
+        self.assertEqual(mesh.HEADER.unpack_from(data), (3, 4, 2, 12, 5, 4096, 8192, -1024, 2048))
+        self.assertEqual(struct.unpack_from("<4h", data, 16), (-1024, 1024, -1024, -3072))
+        for value in (math.nan, math.inf, -9, 8):
+            track.axes = ((value,), None)
+            with self.assertRaises(ValueError):
+                mesh.encode(3, 4, 1, surface, clip, track)
+
     def test_uv_pairs(self):
         raw = bytearray(96)
         struct.pack_into("<13I", raw, 12, 12, 0, 0, 0, 52, 2, 2, 2, 2, 12, 4, 8, 0x101)

@@ -32,6 +32,7 @@
 #define MOVE_PRESENTATION_H
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 #include <initializer_list>
 static inline bool regular_move(int id, int routine) {
 	return (id >= 0 && (id <= 621 || (id >= 659 && id <= 694) || (id >= 704 && id <= 718) || (id >= 720 && id <= 722))) && ((routine >= 0 && routine <= 411) || routine == 419);
@@ -1054,6 +1055,52 @@ static inline unsigned elemental_sequence(int serial, int type) {
 			return 0;
 	}
 }
+// Mesh coordinates use the model clock, independent of particle launches.
+// Scale and translation are signed Q12. Offsets precede the material scale.
+struct MeshUV {
+	uint16_t cue, delay, frames;
+	uint8_t wrap, flags;
+	int16_t sx, sy;
+	struct Pair {
+		int16_t u, v;
+	};
+	Pair initial;
+	struct Mapping {
+		float sx, sy, u, v;
+		float x(const MoveVertex &point) const { return sx * (point.u / 255.f + int8_t(point.pad[0]) - u); }
+		float y(const MoveVertex &point) const { return sy * (point.v / 255.f + int8_t(point.pad[1]) - v); }
+	};
+	// 256x256 RGBA4 pages and their tiles use the same 8x8 block order.
+	static void copy_tile(uint16_t *dst, const uint16_t *atlas, unsigned grid, unsigned tile) {
+		unsigned blocks = 32 / grid;
+		for (unsigned y = 0; y < blocks; ++y) {
+			unsigned block = (tile / grid * blocks + y) * 32 + tile % grid * blocks;
+			memcpy(dst + y * blocks * 64, atlas + block * 64, blocks * 64 * sizeof(uint16_t));
+		}
+	}
+	unsigned bytes() const { return sizeof(*this) + frames * sizeof(Pair); }
+	Mapping sample(AttackSample age) const {
+		Mapping result = { sx / 4096.f, sy / 4096.f, initial.u / 4096.f, initial.v / 4096.f };
+		if (age.frame < delay) {
+			return result;
+		}
+		const Pair *keys = reinterpret_cast<const Pair *>(this + 1);
+		unsigned t = age.frame - delay;
+		// The last key is the authored endpoint. Repeating tracks start
+		// the next interval at key zero without a second endpoint hold.
+		if ((flags & 1) && frames > 1) {
+			t %= frames - 1;
+		} else if (t >= frames) {
+			t = frames - 1;
+		}
+		const Pair &a = keys[t], &b = keys[t + 1 < frames ? t + 1 : t];
+		result.u = ((flags & 2) ? a.u : age.mix(a.u, b.u)) / 4096.f;
+		result.v = ((flags & 4) ? a.v : age.mix(a.v, b.v)) / 4096.f;
+		return result;
+	}
+};
+static_assert(sizeof(MeshUV) == 16 && sizeof(MeshUV::Pair) == 4, "Mesh material layout");
+
 // Read-only, word-aligned MFX1. All arrays are bounds-checked before the
 // battle renderer or audio mixer can retain a pointer into an inline or streamed page.
 struct MovePresentation {
@@ -1070,17 +1117,20 @@ struct MovePresentation {
 	static constexpr uint32_t POSES = 0x4146524f;
 	static constexpr uint32_t CYCLES = 0x4246524f;
 	static constexpr uint32_t TEXTURE = 0x4346524f;
-	bool textured() const { return reserved == TEXTURE; }
-	bool cycled() const { return reserved == CYCLES || textured(); }
-	bool posed() const { return reserved == POSES || cycled(); }
-	bool paths() const { return reserved == PATHS || posed(); }
-	bool rotated() const { return reserved == ROTATION || paths(); }
-	bool sampled() const { return reserved == SAMPLED_SIZES || reserved == SAMPLED_COLORS || rotated(); }
-	bool dimensions() const { return reserved == DIMENSIONS || sampled(); }
-	bool moving() const { return reserved == MOTION || dimensions(); }
-	bool curved() const { return reserved == CURVES || moving(); }
-	bool particles() const { return reserved == PARTICLES || curved(); }
-	bool ruby() const { return reserved == RUBY || particles(); }
+	static constexpr uint32_t MESH = 0x80000000;
+	uint32_t format() const { return reserved & ~MESH; }
+	bool meshed() const { return reserved & MESH; }
+	bool textured() const { return format() == TEXTURE; }
+	bool cycled() const { return format() == CYCLES || textured(); }
+	bool posed() const { return format() == POSES || cycled(); }
+	bool paths() const { return format() == PATHS || posed(); }
+	bool rotated() const { return format() == ROTATION || paths(); }
+	bool sampled() const { return format() == SAMPLED_SIZES || format() == SAMPLED_COLORS || rotated(); }
+	bool dimensions() const { return format() == DIMENSIONS || sampled(); }
+	bool moving() const { return format() == MOTION || dimensions(); }
+	bool curved() const { return format() == CURVES || moving(); }
+	bool particles() const { return format() == PARTICLES || curved(); }
+	bool ruby() const { return format() == RUBY || particles(); }
 	unsigned atlas_bytes() const { return ruby() ? 131072 : 32768; }
 	const uint8_t *atlas() const { return reinterpret_cast<const uint8_t *>(this + 1); }
 	const MoveCue *cues() const { return reinterpret_cast<const MoveCue *>(atlas() + atlas_bytes()); }
@@ -1090,7 +1140,42 @@ struct MovePresentation {
 	const AttackTrack *track() const { return reinterpret_cast<const AttackTrack *>(audio() + ((samples + 3) & ~3u)); }
 	const AttackView *camera() const { return reinterpret_cast<const AttackView *>(track() + 1); }
 	const AttackKey *keys() const { return reinterpret_cast<const AttackKey *>(camera() + frames); }
-	const ParticleRun *runs() const { return reinterpret_cast<const ParticleRun *>(keys() + track()->keys); }
+	const uint32_t *mesh_table() const { return reinterpret_cast<const uint32_t *>(keys() + track()->keys); }
+	const MeshUV *mesh_uv(unsigned i) const {
+		if (!meshed() || !mesh_table()[1 + i]) {
+			return nullptr;
+		}
+		return reinterpret_cast<const MeshUV *>(reinterpret_cast<const uint8_t *>(mesh_table()) + mesh_table()[1 + i]);
+	}
+	bool valid_mesh(unsigned available) const {
+		const unsigned header = 4 + 4 * count;
+		if (available < header) {
+			return false;
+		}
+		const uint32_t *table = mesh_table();
+		unsigned size = table[0], pos = header;
+		if (size > available || size <= header) {
+			return false;
+		}
+		for (unsigned i = 0; i < count; ++i) {
+			if (!table[1 + i]) {
+				continue;
+			}
+			const MoveCue &c = cues()[i];
+			if (table[1 + i] != pos || size - pos < sizeof(MeshUV) || !c.count || c.start >= c.end) {
+				return false;
+			}
+			const MeshUV *m = mesh_uv(i);
+			if (m->cue != i || m->delay >= c.end - c.start || !m->frames || m->frames > 360 || m->wrap > 15 || m->flags > 7 || m->sx <= 0 || m->sy <= 0 || m->bytes() > size - pos) {
+				return false;
+			}
+			pos += m->bytes();
+		}
+		return pos == size;
+	}
+	const ParticleRun *runs() const {
+		return reinterpret_cast<const ParticleRun *>(mesh_table() + (meshed() ? mesh_table()[0] / 4 : 0));
+	}
 	const ParticleCurves *curves() const { return reinterpret_cast<const ParticleCurves *>(runs() + count); }
 	const ParticleBirth *births() const {
 		return curved() ? reinterpret_cast<const ParticleBirth *>(curves() + count) : reinterpret_cast<const ParticleBirth *>(runs() + count);
@@ -1163,7 +1248,7 @@ struct MovePresentation {
 			if (curved() && (curves()[i].mask & ParticleCurves::SAMPLED_SIZE) && (!sampled() || !run.sized())) {
 				return false;
 			}
-			if (curved() && (curves()[i].mask & ParticleCurves::PAINT) && ((reserved != SAMPLED_COLORS && !rotated()) || !run.sized())) {
+			if (curved() && (curves()[i].mask & ParticleCurves::PAINT) && ((format() != SAMPLED_COLORS && !rotated()) || !run.sized())) {
 				return false;
 			}
 			if (cue.count || (cue.role == 3 && cue.scale == 256)) {
@@ -1196,7 +1281,7 @@ struct MovePresentation {
 		// All launch ranges are now known. Require an exact, non-overlapping
 		// tail in cue order before any series can reach the renderer.
 		unsigned at = next * stride;
-		if (reserved == PATHS ? !has_path : at == bytes) {
+		if (format() == PATHS ? !has_path : at == bytes) {
 			return false;
 		}
 		for (unsigned i = 0; i < count; ++i) {
@@ -1215,7 +1300,7 @@ struct MovePresentation {
 			}
 			at += track.count * sizeof(ParticleSize);
 		}
-		if (reserved == SAMPLED_COLORS || rotated()) {
+		if (format() == SAMPLED_COLORS || rotated()) {
 			// Each cue contributes opacity before RGB. No aliasing or gaps.
 			const unsigned begin = at;
 			for (unsigned i = 0; i < count; ++i) {
@@ -1227,7 +1312,7 @@ struct MovePresentation {
 					return false;
 				}
 			}
-			if (reserved == SAMPLED_COLORS && at == begin) {
+			if (format() == SAMPLED_COLORS && at == begin) {
 				return false;
 			}
 		}
@@ -1255,7 +1340,7 @@ struct MovePresentation {
 				}
 				at += turn->count * sizeof(float);
 			}
-			if (reserved == ROTATION && at == begin) {
+			if (format() == ROTATION && at == begin) {
 				return false;
 			}
 		}
@@ -1282,7 +1367,7 @@ struct MovePresentation {
 				}
 				at += p->bytes();
 			}
-			if (reserved == POSES && at == begin) {
+			if (format() == POSES && at == begin) {
 				return false;
 			}
 		}
@@ -1302,7 +1387,7 @@ struct MovePresentation {
 				}
 				at += c->bytes();
 			}
-			if (reserved == CYCLES && at == begin) {
+			if (format() == CYCLES && at == begin) {
 				return false;
 			}
 		}
@@ -1419,6 +1504,12 @@ struct MovePresentation {
 				return false;
 			}
 			unsigned extra = size - payload - h.keys * sizeof(AttackKey);
+			if (meshed()) {
+				if (!valid_mesh(extra)) {
+					return false;
+				}
+				extra -= mesh_table()[0];
+			}
 			if (particles() ? !valid_particles(extra) : extra != 0) {
 				return false;
 			}

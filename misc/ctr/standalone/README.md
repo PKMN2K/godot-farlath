@@ -630,8 +630,59 @@ screen. Check Thunder Punch, Water Gun, Conversion, Psywave and
 X-Scissor in singles, Sludge Wave, Blizzard and Magnitude in doubles,
 and Discharge in triples. In a trainer battle, check the individual
 lightning bolts in Thunder Punch. These checks cover sprite tracks.
-Retail random sequences, material wrap modes and mesh texture
-animation need separate verification.
+Retail random sequences and particle wrap modes need separate
+verification. Mesh material checks are described below.
+
+### Animated textures on attack meshes
+
+Install `mte-attack-mesh.json`, the matching editor scripts and both
+`MTE-OR-MESH/1` programs from the protected move pack. Rebuild both
+CIA modes. Matching version 3 projects keep their existing animations
+and move data. The mesh table is optional and independent of the
+particle tables. Removing it before a rebuild restores static meshes.
+
+To regenerate the table, use NumPy and the `oras_bch` directory from
+the `oras-bch` branch of Blender ORAS. Point the first argument at the
+private pack directory containing `Source` and `MTE`.
+
+```sh
+python3 tools/attack_mesh.py /path/to/pack \
+    --reader /path/to/scripts/startup/bl_operators/oras_bch \
+    --out "$MTE_CTR_HOME/mte-attack-mesh.json"
+```
+
+The converter matches each material to the model, start frame, command
+group, lane and ordered triangle coordinates. Regular and grouped
+models keep separate clocks. Each unit-zero translation uses the source
+scale, wrap settings and sampled material curve. A delayed track uses
+the starting offset until its cue fires. Repeating tracks wrap at the
+final key. Other tracks hold the last sample. A surface without a
+matching track retains its original coordinates.
+
+Bit 31 of the page format marks a mesh section between the cue keys
+and particle runs. Particle offsets keep their previous origin. The
+section starts with its byte length followed by one 32-bit offset per
+cue relative to the section. Zero skips that cue. Each record stores
+the 16-bit cue, delay and sample count, a wrap byte, a flags byte and
+four signed Q12 values for scale and initial offset. Each sample adds
+a pair of signed Q12 offsets. Flags 0, 1 and 2 select repeat, stepped U
+and stepped V. Vertex bytes 5 and 6 store signed tile offsets to recover
+coordinates that crossed a cell boundary.
+
+Animated surfaces share up to four isolated RGBA4 tiles per page.
+Filtering stays inside the selected tile, including on repeating and
+mirrored axes. If a tile cannot be allocated the original atlas is
+still usable. The Rev 2 pack needs at most four tiles on any one page.
+The table adds 36,444 bytes across 206 surfaces on 76 pages for 74
+moves. The largest page occupies 379,272 of 393,216 bytes.
+
+In Azahar, hold R and X and press Select at the diagnostic results
+screen. Watch Scratch, Ice Punch, Light Screen, Shadow Claw and Hyper
+Beam in singles, Twister, Muddy Water and Leaf Tornado in doubles,
+then Surf in triples. Check that the ice highlight scrolls separately
+from the ice and that the screen layers start after the mesh appears.
+These checks cover the unit-zero offsets on the existing geometry.
+Other material channels and skeletal animation require separate checks.
 
 ### Animated attack attachments
 
