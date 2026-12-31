@@ -155,7 +155,9 @@ def bake(page, timelines, clip, surfaces, report):
                 shift = tuple(map(int, pair))
                 if shifts.setdefault(vertex, shift) != shift:
                     raise ValueError("Incompatible UV seams on shared vertices")
-            report.append((sequence, i, model, surface.name, tile, number, delay, animation.samples, loop, *surface.wrap[:2]))
+            report.append(
+                (sequence, i, model, surface.name, tile, number, delay, animation.samples, loop, *surface.wrap[:2])
+            )
             break
     if not records:
         return b""
