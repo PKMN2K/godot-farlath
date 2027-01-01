@@ -465,6 +465,41 @@ struct ParticleFrame {
 	}
 };
 
+// A rolled sprite is symmetric about its center. Project two offsets
+// and negate them for the opposite corners, before adding the center.
+// Keep the original addition order so clipping and depth stay stable.
+struct ParticleDiagonals {
+	ParticleVector offset[2];
+
+	ParticleDiagonals(float rx, float ry, float ca, float sa) {
+		float xc = rx * ca, xs = rx * sa, yc = ry * ca, ys = ry * sa;
+		offset[0] = { ys - xc, -xs - yc, 0 };
+		offset[1] = { xc + ys, xs - yc, 0 };
+	}
+
+	template <typename Point>
+	void billboard(Point (&out)[4], Point center, float right, float sn, float elevation, float cs, float bias) const {
+		float bx = sn * cs * bias, by = elevation * bias, bz = right * cs * bias;
+		for (unsigned n = 0; n < 2; ++n) {
+			float x = offset[n].x, y = offset[n].y;
+			float xx = right * x, zx = sn * x;
+			float xy = sn * elevation * y, yy = cs * y, zy = right * elevation * y;
+			out[n] = { center.x + xx - xy + bx, center.y + yy + by, center.z - zx - zy + bz };
+			out[n + 2] = { center.x - xx + xy + bx, center.y - yy + by, center.z + zx + zy + bz };
+		}
+	}
+
+	template <typename Point>
+	void tilted(Point (&out)[4], Point center, const ParticleFrame &plane, const ParticleFrame &instance, float sn, float cs) const {
+		for (unsigned n = 0; n < 2; ++n) {
+			ParticleVector d = instance.apply(plane.apply(offset[n]));
+			float xx = cs * d.x, xz = sn * d.z, zx = sn * d.x, zz = cs * d.z;
+			out[n] = { center.x + xx + xz, center.y + d.y, center.z - zx + zz };
+			out[n + 2] = { center.x - xx - xz, center.y - d.y, center.z + zx - zz };
+		}
+	}
+};
+
 // ORFA appends pitch and yaw tracks and optional XYZ instance scales.
 // The two angle tracks share a particle clock. Scale uses the cue clock.
 struct ParticlePose {

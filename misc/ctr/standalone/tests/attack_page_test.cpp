@@ -35,6 +35,37 @@
 #include <cstring>
 #include <initializer_list>
 
+static void test_particle_diagonals() {
+	// Project all four corners independently as a reference. Test an
+	// off-axis camera and a non-square sprite with both depth modes.
+	const float right = .96f, sn = -.28f, elevation = .6f, cs = .8f;
+	const ParticleFrame plane = ParticleFrame::rotation({ .37f, -1.29f, .08f });
+	const ParticleFrame instance = ParticleFrame::rotation({ -.57f, 1.61f, .73f });
+	const ParticleVector center = { 1.137f, .095f, -.43f };
+	auto check = [](ParticleVector a, ParticleVector b) {
+		assert(a.x == b.x && a.y == b.y && a.z == b.z);
+	};
+	for (float roll : { 0.f, .6f, -1.5707963f, 3.14f }) {
+		const float ca = cosf(roll), sa = sinf(roll);
+		for (float rx : { .0001f, .43f, 4.71f }) {
+			const float ry = .253f;
+			const ParticleDiagonals quad(rx, ry, ca, sa);
+			ParticleVector flat[4], tilted[4];
+			quad.tilted(tilted, center, plane, instance, sn, right);
+			for (float bias : { 0.f, .025f }) {
+				quad.billboard(flat, center, right, sn, elevation, cs, bias);
+				for (int n = 0; n < 4; ++n) {
+					float x = n == 1 || n == 2 ? rx : -rx, y = n < 2 ? -ry : ry;
+					float dx = x * ca - y * sa, dy = x * sa + y * ca;
+					check(flat[n], { center.x + right * dx - sn * elevation * dy + sn * cs * bias, center.y + cs * dy + elevation * bias, center.z - sn * dx - right * elevation * dy + right * cs * bias });
+					ParticleVector d = instance.apply(plane.apply({ dx, dy, 0 }));
+					check(tilted[n], { center.x + right * d.x + sn * d.z, center.y + d.y, center.z - sn * d.x + right * d.z });
+				}
+			}
+		}
+	}
+}
+
 static void test_particle_windows() {
 	auto check = [](auto &particles) {
 		ParticleWindow window;
@@ -1476,6 +1507,7 @@ int main() {
 	test_native_curves();
 	test_particle_pages();
 	test_attack_sockets();
+	test_particle_diagonals();
 	test_particle_windows();
 	test_particle_quads();
 	test_particle_paths();

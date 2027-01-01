@@ -545,26 +545,19 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		Point corners[4];
 		float bias = depth_test ? .025f : 0.f;
 		float far_depth = depth - bias;
+		const ParticleDiagonals quad(rx, ry, ca, sa);
 		if (tilted) {
-			// Roll in the particle plane, tilt in emitter space and finally
-			// turn with the attack. Each corner has its own depth.
-			ParticleFrame plane = pose->plane(age, run.first + j);
-			Point center = move_offset(p, 0, 0, bias);
-			for (int n = 0; n < 4; ++n) {
-				float x = n == 1 || n == 2 ? rx : -rx, y = n < 2 ? -ry : ry;
-				ParticleVector d = current_frame.apply(plane.apply({ x * ca - y * sa, x * sa + y * ca, 0 }));
-				Point corner = pt(center.x + cs * d.x + sn * d.z, center.y + d.y, center.z - sn * d.x + cs * d.z);
-				corners[n] = corner;
+			// Rotate offsets in the particle plane before the emitter and
+			// attack transforms. All four corners still need their own depth.
+			quad.tilted(corners, move_offset(p, 0, 0, bias), pose->plane(age, run.first + j), current_frame, sn, cs);
+			for (const Point &corner : corners) {
 				far_depth = fmaxf(far_depth, view_depth(corner.x, corner.y, corner.z));
 			}
 			if (far_depth <= CAMERA_NEAR) {
 				continue;
 			}
 		} else {
-			for (int n = 0; n < 4; ++n) {
-				float x = n == 1 || n == 2 ? rx : -rx, y = n < 2 ? -ry : ry;
-				corners[n] = move_offset(p, x * ca - y * sa, x * sa + y * ca, bias);
-			}
+			quad.billboard(corners, p, camRight, camSin, camElev, camCos, bias);
 		}
 		// Let the GPU clip a partially visible plane. Only the first
 		// three blend modes use source alpha.

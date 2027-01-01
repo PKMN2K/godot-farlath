@@ -172,6 +172,12 @@ Particles that face their direction of travel share the attachment and
 drag samples for each burst. Each particle still uses its own launch
 vector to compute its position and heading.
 
+The renderer rotates two offsets for each rectangular particle. The
+opposite offsets have the same length and point the other way. Both
+standalone builds apply this symmetry before adding the center position
+and depth bias. Tilted sprites still test all four corner depths, and
+texture clipping and mirroring still use the original corner order.
+
 The 3DS renderer writes the four corners of each plain particle once.
 An index buffer draws the same two triangles in the original order.
 Batches of up to 2,048 sprites share a 24 KiB table, with a new vertex
