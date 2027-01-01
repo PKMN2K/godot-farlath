@@ -102,17 +102,14 @@ static StreamBank *open_bank(unsigned index) {
 	return b;
 }
 
-static bool stream_read(uint64_t at, void *dst, unsigned size) {
+// A speculative read may be abandoned. Only a failed required read
+// should interrupt the game and report missing content.
+static bool try_stream_read(uint64_t at, void *dst, unsigned size) {
 	if (at > stream_size || size > stream_size - at) {
-		stream_error = true;
 		return false;
 	}
 	if (inline_file) {
-		if (!read_all(inline_file, inline_base + (unsigned)at, dst, size)) {
-			stream_error = true;
-			return false;
-		}
-		return true;
+		return read_all(inline_file, inline_base + (unsigned)at, dst, size);
 	}
 	while (size) {
 		unsigned offset = at % BANK_BYTES;
@@ -122,12 +119,18 @@ static bool stream_read(uint64_t at, void *dst, unsigned size) {
 		}
 		StreamBank *b = open_bank(1 + at / BANK_BYTES);
 		if (!b || !read_all(b->handle, b->base + offset, dst, take_bytes)) {
-			stream_error = true;
 			return false;
 		}
 		dst = (uint8_t *)dst + take_bytes;
 		at += take_bytes;
 		size -= take_bytes;
+	}
+	return true;
+}
+static bool stream_read(uint64_t at, void *dst, unsigned size) {
+	if (!try_stream_read(at, dst, size)) {
+		stream_error = true;
+		return false;
 	}
 	return true;
 }

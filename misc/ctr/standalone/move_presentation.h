@@ -1840,15 +1840,27 @@ static_assert(sizeof(MovePresentation) == 32 && sizeof(MoveCue) == 20 && sizeof(
 struct AttackPage {
 	uint64_t offset;
 	uint32_t length;
+
+	bool matches(AttackPage other) const {
+		return length && length == other.length && offset == other.offset;
+	}
 };
 
 struct AttackCache {
 	AttackPage slots[2];
 	unsigned recent;
+	// An unvalidated prefix lives opposite the current page. It is
+	// deliberately invisible to find(), even when fully transferred.
+	AttackPage pending;
+	unsigned received;
+
+	static uint8_t *address(uint8_t *buffer, unsigned slot, unsigned length) {
+		return buffer + (slot ? MovePresentation::LINKED_LIMIT - length : 0);
+	}
 
 	int find(AttackPage page) {
 		for (unsigned i = 0; i < 2; ++i) {
-			if (page.length && slots[i].offset == page.offset && slots[i].length == page.length) {
+			if (slots[i].matches(page)) {
 				recent = i;
 				return i;
 			}
@@ -1858,12 +1870,38 @@ struct AttackCache {
 	// Invalidate overlapping bytes before I/O. A failed read or validation
 	// must never leave a partially overwritten page available for reuse.
 	unsigned reserve(unsigned length) {
+		pending = {};
+		received = 0;
 		unsigned index = recent ^ 1;
 		slots[index] = {};
 		if (slots[recent].length > MovePresentation::LINKED_LIMIT - length) {
 			slots[recent] = {};
 		}
 		return index;
+	}
+	// Stream at most one short block per available scene. Never evict
+	// the live audio or animation, or promote a speculative page.
+	template <class Read>
+	void prefetch(uint8_t *buffer, const void *active, AttackPage page, Read read) {
+		const AttackPage &live = slots[recent];
+		if (!live.length || !page.length || page.length > MovePresentation::LINKED_LIMIT - live.length ||
+				active != address(buffer, recent, live.length) || live.matches(page) || slots[recent ^ 1].matches(page)) {
+			return;
+		}
+		if (!pending.matches(page)) {
+			reserve(page.length);
+			pending = page;
+		}
+		if (received == page.length) {
+			return;
+		}
+		constexpr unsigned block = 6 * 1024;
+		unsigned left = page.length - received;
+		unsigned n = left < block ? left : block;
+		uint8_t *dst = address(buffer, recent ^ 1, page.length);
+		if (read(page.offset + received, dst + received, n)) {
+			received += n;
+		}
 	}
 	void commit(unsigned index, AttackPage page) {
 		slots[index] = page;

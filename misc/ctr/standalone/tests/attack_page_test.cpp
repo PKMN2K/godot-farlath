@@ -755,6 +755,60 @@ static void check_attack_cache() {
 	assert(cache.find(full) < 0);
 }
 
+static void check_attack_prefetch() {
+	// The two directions put the pending page at opposite buffer ends.
+	static uint8_t bytes[MovePresentation::LINKED_LIMIT];
+	const AttackPage surf{ 32, 236800 }, scratch{ (uint64_t(1) << 32) + 8, 151424 };
+	for (unsigned slot : { 0u, 1u }) {
+		AttackCache cache = {};
+		cache.commit(slot, surf);
+		auto *live = AttackCache::address(bytes, slot, surf.length);
+		auto *dst = AttackCache::address(bytes, slot ^ 1, scratch.length);
+		memset(live, 0x55, surf.length);
+		memset(dst, 0, scratch.length);
+		unsigned copied = 0;
+		auto read = [&](uint64_t at, uint8_t *to, unsigned count) {
+			assert(at == scratch.offset + copied && to == dst + copied);
+			assert(count && count <= 6144 && copied + count <= scratch.length);
+			memset(to, 0x33, count);
+			copied += count;
+			return true;
+		};
+		// Neither the current page nor an unrelated live pointer is eligible.
+		cache.prefetch(bytes, live, surf, read);
+		cache.prefetch(bytes, dst, scratch, read);
+		cache.prefetch(bytes, live, { 4, MovePresentation::LINKED_LIMIT - surf.length + 4 }, read);
+		assert(!copied && !cache.pending.length);
+		cache.prefetch(bytes, live, scratch, read);
+		assert(copied && copied < scratch.length);
+		// An interrupted transfer can only resume from successful reads.
+		cache.prefetch(bytes, live, scratch, [](uint64_t, uint8_t *to, unsigned) {
+			*to = 0x99;
+			return false;
+		});
+		assert(cache.received == copied && cache.find(scratch) < 0);
+		for (unsigned i = 0; i < 40; ++i) {
+			cache.prefetch(bytes, live, scratch, read);
+		}
+		assert(copied == scratch.length && cache.received == copied);
+		assert(cache.pending.matches(scratch) && !cache.pending.matches({ scratch.offset, scratch.length - 4 }));
+		assert(cache.find(scratch) < 0 && cache.find(surf) == int(slot));
+		for (unsigned k = 0; k < surf.length; ++k) {
+			assert(live[k] == 0x55);
+		}
+		for (unsigned k = 0; k < scratch.length; ++k) {
+			assert(dst[k] == 0x33);
+		}
+		// Reserving a different move discards the hint before any write.
+		assert(cache.reserve(131136) == (slot ^ 1));
+		assert(!cache.pending.length && !cache.received);
+		cache.commit(slot ^ 1, scratch);
+		cache.prefetch(bytes, dst, surf, read);
+		assert(cache.recent == (slot ^ 1) && !cache.pending.length);
+		assert(cache.find(surf) == int(slot));
+	}
+}
+
 static void check_pose_reads() {
 	// The first hit has no idle pose to carry over. Even five targets
 	// reacting together need only the interpolation pair per rig.
@@ -1153,6 +1207,7 @@ int main() {
 	check_attack_skeleton();
 	check_attack_clock();
 	check_attack_cache();
+	check_attack_prefetch();
 	check_pose_reads();
 	check_attack_plates();
 	check_pose_corners();

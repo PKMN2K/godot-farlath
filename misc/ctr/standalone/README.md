@@ -765,6 +765,18 @@ The loader invalidates overlapping entries before reading and checks
 the move, charge and variant on every use. Replaying a cached page
 still starts a new strike, including its sound and damage display.
 
+While one move plays, the runtime can use the other end of the same
+buffer for the next queued strike. It reads at most 6 KiB after a
+scene that reused its HP overlay and took under 13 ms to render.
+It avoids launch, impact and the final two source frames. Charging
+moves, variant pages and pairs too large to share the buffer keep
+the normal loading path.
+
+The transfer is a hint. Battle logic still selects the move and
+applies effects on the attacker's turn. Only a matching offset and
+length can reuse the bytes. The loader reads any missing tail and
+checks the complete page before exposing it to the renderer or mixer.
+
 Each play and repeated strike starts a new 30 Hz clock after the move
 loads. Initial pose and texture preparation can use at most one frame
 of playback time. The integer frame drives effects, results and camera.
@@ -844,6 +856,22 @@ It rejects ambiguous counts, missing frames, mistimed results and any
 single image held for over two refreshes on frames 58 through 61.
 The touch screen must stay out of the hash because the progress bar
 could change while the upper image is stationary.
+
+In a separate release recording, check the first transition from
+Surf to Scratch after launching the game. Include both moves in full.
+Use the same upper-screen hash command. START is the first Surf
+refresh, SWITCH the first Scratch refresh and STOP the first refresh
+after Scratch. Check the message and the progress bar on the lower
+screen to find all three boundaries.
+
+```sh
+python3 tests/surf_capture.py upper.md5 START SWITCH --scratch-end STOP
+```
+
+This check allows two refreshes of timing variation around the 200
+and 108 refresh windows. It rejects an unchanged upper image across
+the switch or a hold over two refreshes anywhere in either move.
+Repeat for later transitions to check reuse of the same two pages.
 
 ### Skeletal motion for attack models
 

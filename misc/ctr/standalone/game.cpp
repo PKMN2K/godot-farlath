@@ -528,11 +528,12 @@ static const MovePresentation *load_attack(int id, bool charge, unsigned sequenc
 	}
 	int slot = attack_cache.find(page);
 	bool read = slot < 0;
+	unsigned prefix = attack_cache.pending.matches(page) ? attack_cache.received : 0;
 	if (read) {
 		slot = attack_cache.reserve(page.length);
 	}
-	uint8_t *dst = attack_buffer + (slot ? sizeof attack_buffer - page.length : 0);
-	if (read && !stream_read(page.offset, dst, page.length)) {
+	uint8_t *dst = AttackCache::address(attack_buffer, slot, page.length);
+	if (read && prefix < page.length && !stream_read(page.offset + prefix, dst + prefix, page.length - prefix)) {
 		return nullptr;
 	}
 	const MovePresentation *fx = reinterpret_cast<const MovePresentation *>(dst);
@@ -3047,6 +3048,9 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		}
 	}
 	end_scene(upper);
+	if (mode == BATTLE && arena_active && reuse_plates && playing_attack()) {
+		prefetch_next_attack();
+	}
 	if (door_busy()) {
 		present_door(upper, lower);
 	}

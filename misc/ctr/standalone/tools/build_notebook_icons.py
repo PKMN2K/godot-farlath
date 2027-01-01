@@ -17,14 +17,14 @@ def build(patch, tools):
     if hashlib.sha256(original).hexdigest() != PATCH_SHA:
         raise ValueError("Expected the approved Runtime/field.patch from KC-Notebook-Layout.")
     text = original.decode("utf-8")
-    # The layout predates the single-door transition. Preserve the two new
-    # calls as unchanged context in the private patch.
+    # Keep the door preparation in the context. Anchor the palette
+    # reset on end_scene so post-render work can change independently.
     text = text.replace(
         " \t\tfield();\n-\t\tnav();",
         " \t\tif (door_busy()) {\n \t\t\tprepare_door();\n \t\t}\n \t\tfield();\n-\t\tnav();",
     ).replace(
         " \tend_scene(upper);\n \treturn 0;\n }",
-        " \tend_scene(upper);\n \tif (door_busy()) {\n \t\tpresent_door(upper, lower);\n \t}\n \treturn 0;\n }",
+        " \tend_scene(upper);",
     )
     # Keep the shared move clock intact. The notebook only changes the
     # ordinary ACT delay and the palette immediately before battle().
