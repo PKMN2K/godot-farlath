@@ -161,6 +161,17 @@ bytes for its timing, scale, rotation and three positions. The largest
 page in the private pack uses 361,352 bytes of the 393,216-byte buffer.
 The added data takes 4,577,856 bytes in the stream.
 
+Both standalone builds track the first surviving particle and the next
+unborn particle for each cue. All targets share those bounds, including
+at fractional frames. If lifetimes put expiry times out of order, the
+renderer also checks each particle inside the range. Rewinding a cue or
+loading a page resets the range. Original launch indices preserve the
+random samples and attachment points.
+
+Particles that face their direction of travel share the attachment and
+drag samples for each burst. Each particle still uses its own launch
+vector to compute its position and heading.
+
 The 3DS renderer writes the four corners of each plain particle once.
 An index buffer draws the same two triangles in the original order.
 Batches of up to 2,048 sprites share a 24 KiB table, with a new vertex

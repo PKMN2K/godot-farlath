@@ -35,6 +35,46 @@
 #include <cstring>
 #include <initializer_list>
 
+static void test_particle_windows() {
+	auto check = [](auto &particles) {
+		ParticleWindow window;
+		window.seek(particles, 0, 1);
+		assert(!window.first && !window.end);
+		// A launch before the cue, a burst and a gap before the final
+		// launch. A second recipient samples the same fractional tick.
+		const int starts[] = { -2, 0, 0, 3, 12 };
+		const int lives[] = { 3, 4, 4, 6, 1 };
+		for (unsigned j = 0; j < 5; ++j) {
+			particles[j].born = starts[j];
+			particles[j].life = lives[j];
+		}
+		for (int pass = 0; pass < 2; ++pass) {
+			window = {};
+			if (pass) {
+				// Reuse the page address and let one of the burst particles
+				// expire before its older neighbor. Keep the original IDs.
+				particles[2].life = 2;
+			}
+			for (int tick : { 0, 0, 1, 2, 3, 4, 8, 9, 12, 13, 359, 2, 8, 1, 0, 12 }) {
+				for (float fraction : { 0.f, .5f, .999f }) {
+					float time = tick + fraction;
+					window.seek(particles, 5, int(time));
+					assert(window.first <= window.end && window.end <= 5);
+					assert(window.ordered == (pass == 0));
+					for (unsigned j = 0; j < 5; ++j) {
+						bool included = j >= window.first && j < window.end;
+						assert((included && (window.ordered || particles[j].live(time))) == particles[j].live(time));
+					}
+				}
+			}
+		}
+	};
+	ParticleBirth births[5] = {};
+	ParticleLaunch launches[5] = {};
+	check(births);
+	check(launches);
+}
+
 static void test_particle_quads() {
 	ParticleQuads table;
 	table.init();
@@ -1436,6 +1476,7 @@ int main() {
 	test_native_curves();
 	test_particle_pages();
 	test_attack_sockets();
+	test_particle_windows();
 	test_particle_quads();
 	test_particle_paths();
 	test_trails();
