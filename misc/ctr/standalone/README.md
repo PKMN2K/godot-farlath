@@ -682,7 +682,60 @@ Beam in singles, Twister, Muddy Water and Leaf Tornado in doubles,
 then Surf in triples. Check that the ice highlight scrolls separately
 from the ice and that the screen layers start after the mesh appears.
 These checks cover the unit-zero offsets on the existing geometry.
-Other material channels and skeletal animation require separate checks.
+Other material channels require separate checks. See below for joints.
+
+### Skeletal motion for attack models
+
+Install `mte-attack-skeleton.json` with the matching editor scripts and
+both `MTE-OR-SKELETON/1` ARM programs from the protected attack pack.
+Rebuild Standard and Large. Existing V3 projects can keep their moves.
+The optional joint table works with or without mesh texture motion.
+Removing the joint table and rebuilding restores the fixed geometry.
+
+Use NumPy and the same Blender ORAS reader as the mesh converter.
+Run the following commands from the standalone directory with your
+private version 3 attack pack.
+
+```sh
+python3 tools/attack_skeleton.py /path/to/pack \
+    --reader /path/to/scripts/startup/bl_operators/oras_bch \
+    --out "$MTE_CTR_HOME/mte-attack-skeleton.json" --report Skeleton.csv
+python3 tests/attack_skeleton_test.py
+```
+
+The converter binds model commands and motion changes within their
+own group and lane. It matches surfaces by ordered triangle UVs, checks
+the vertex positions and keeps the original material order for repeated
+layers. It samples GF1 at half-frame intervals, composes the hierarchy
+and applies inverse bind transforms only to weighted models. The five
+frame turn in Horn Drill provides a check for the conversion from
+tangents per second to frame units. A delayed cue holds its first pose.
+A new motion on a live model takes over on its own start frame, as in
+Ice Burn. Loops use the final key as the end of the interval.
+
+Bit 23 marks the skeletal section after the optional UV section and
+before the particle runs. A byte length and a relative 32-bit offset
+per cue precede the records. A zero offset skips a cue. Each record
+stores four 16-bit counts or indices (cue, corners, half frames, poses)
+and four bytes (joint count, blend count, fractional bits, zero).
+Multiple joints use a byte per triangle corner, padded to a word.
+Weighted corners select a blend of four joint indices and four integer
+percentages. A 16-bit pose index for each half frame selects a palette
+of signed 3 by 4 fixed-point matrices. The renderer transforms local
+vertices before applying the existing attack placement and materials.
+It samples by cue age so trails and spread targets can seek independently.
+
+The table adds 888,804 bytes across 145 cues for 58 moves. Hyperspace
+Fury uses 458,004 bytes with both tables. The shared attack buffer is
+448 KiB. Pages without skeletal data retain the 384 KiB limit.
+
+On the diagnostic results screen hold R and Y and press Select. Check
+Bite, Guillotine, Swords Dance, Horn Drill and Frenzy Plant in singles.
+Check Muddy Water, Earthquake and Magnitude in doubles, then Surf in
+triples. Both screens should remain visible. This checks motion on
+the existing effect meshes. Timing against retail footage, particle
+attachment to moving joints and other material channels still need
+separate checks.
 
 ### Animated attack attachments
 

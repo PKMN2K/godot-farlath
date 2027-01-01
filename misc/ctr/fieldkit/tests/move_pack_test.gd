@@ -101,6 +101,33 @@ func _check_omega() -> void:
 		assert(not Profiles.apply_mesh(original,mesh_start,broken) and original==modeled)
 	assert(not Profiles.apply_mesh(modeled,mesh_start,mesh_packet.slice(0,-1)))
 	assert(not Profiles.apply_mesh(packet,packet.size(),mesh_packet))
+	# One weighted triangle and four half-frame samples after a UV section.
+	var joint_packet:=PackedByteArray()
+	joint_packet.resize(88)
+	joint_packet.encode_u32(0,88)
+	joint_packet.encode_u32(4,8)
+	joint_packet.encode_u16(10,3)
+	joint_packet.encode_u16(12,4)
+	joint_packet.encode_u16(14,1)
+	joint_packet[16]=2
+	joint_packet[17]=1
+	joint_packet[18]=14
+	joint_packet[25]=1
+	joint_packet[28]=60
+	joint_packet[29]=40
+	var rig_start:=mesh_start+32
+	var rigged:=meshed.duplicate()
+	assert(Profiles.apply_skeleton(rigged,rig_start,joint_packet))
+	assert(rigged.decode_u32(28)==(Profiles.RUBY|Profiles.MESH_FLAG|Profiles.SKELETON_FLAG))
+	assert(rigged.slice(rig_start,rig_start+88)==joint_packet)
+	assert(rigged.slice(rig_start+88)==modeled.slice(mesh_start))
+	assert(not Profiles.apply_skeleton(rigged,rig_start,joint_packet))
+	assert(not Profiles.apply_skeleton(meshed,rig_start,joint_packet.slice(0,-1)))
+	for offset in [0,4,8,10,12,14,16,17,18,19,20,24,28,32,38]:
+		var broken:=joint_packet.duplicate()
+		broken[offset]^=128
+		var original:=meshed.duplicate()
+		assert(not Profiles.apply_skeleton(original,rig_start,broken) and original==meshed)
 	var path:="user://omega-import-%d.json"%OS.get_process_id()
 	var row:={"serial":33,"power":50,"presentation":Marshalls.raw_to_base64(packet.compress(FileAccess.COMPRESSION_DEFLATE))}
 	var file:=FileAccess.open(path,FileAccess.WRITE)
@@ -524,6 +551,14 @@ func _check_particle_pack(path: String) -> void:
 		assert(FileAccess.get_sha256(mesh_file)==Profiles.MESH_DIGEST)
 		mesh_tracks=JSON.parse_string(FileAccess.get_file_as_string(mesh_file))
 		assert(mesh_tracks.size()==76)
+	var skeletons: Dictionary={}
+	var joint_file:=OS.get_environment("MTE_CTR_HOME").path_join(Profiles.ATTACK_SKELETON)
+	if FileAccess.file_exists(joint_file):
+		assert(FileAccess.get_sha256(joint_file)==Profiles.SKELETON_DIGEST)
+		skeletons=JSON.parse_string(FileAccess.get_file_as_string(joint_file))
+		assert(skeletons.size()==58)
+	var joint_cues:=0
+	var joint_bytes:=0
 	var mesh_cues:=0
 	var mesh_bytes:=0
 	var uv_cues:=0
@@ -566,7 +601,7 @@ func _check_particle_pack(path: String) -> void:
 			var seq:=int(part) if part.is_valid_int() else 0
 			assert(Profiles.valid_presentation(bytes,int(row.serial),part=="alternate",seq))
 			var start:=bytes.size()
-			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors,rotations,paths,poses,cycles,uv_tracks,mesh_tracks))
+			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors,rotations,paths,poses,cycles,uv_tracks,mesh_tracks,skeletons))
 			assert(bool(bytes.decode_u32(28)&Profiles.MESH_FLAG)==mesh_tracks.has(text.sha256_text()))
 			if bytes.decode_u32(28)&Profiles.MESH_FLAG:
 				var packet:=Marshalls.base64_to_raw(mesh_tracks[text.sha256_text()])
@@ -576,6 +611,15 @@ func _check_particle_pack(path: String) -> void:
 				mesh_bytes+=section
 				start+=section
 				bytes.encode_u32(28,bytes.decode_u32(28)&~Profiles.MESH_FLAG)
+			assert(bool(bytes.decode_u32(28)&Profiles.SKELETON_FLAG)==skeletons.has(text.sha256_text()))
+			if bytes.decode_u32(28)&Profiles.SKELETON_FLAG:
+				var rig:=Marshalls.base64_to_raw(skeletons[text.sha256_text()])
+				assert(bytes.slice(start,start+rig.size())==rig)
+				for i in bytes.decode_u32(8):
+					if rig.decode_u32(4+4*i): joint_cues+=1
+				joint_bytes+=rig.size()
+				start+=rig.size()
+				bytes.encode_u32(28,bytes.decode_u32(28)&~Profiles.SKELETON_FLAG)
 			var keyed:=curves.has(text.sha256_text())
 			var format:=Profiles.MOTION if not motions.is_empty() else (Profiles.CURVES if keyed else Profiles.PARTICLES)
 			var textured:=bytes.decode_u32(28)==Profiles.TEXTURE
@@ -667,6 +711,9 @@ func _check_particle_pack(path: String) -> void:
 			checked+=1
 			largest=maxi(largest,bytes.size())
 	assert(checked==643 and births==178708)
+	if not skeletons.is_empty():
+		assert(joint_cues==145 and joint_bytes==888804)
+		print("Verified 145 skeletal cues in %d bytes." % joint_bytes)
 	if not mesh_tracks.is_empty():
 		assert(mesh_cues==206 and mesh_bytes==36444)
 		print("Verified 206 mesh tracks in %d bytes." % mesh_bytes)
@@ -695,7 +742,10 @@ func _check_particle_pack(path: String) -> void:
 					assert(uv_cues==164 and uv_launches==4627)
 					print("Verified UV tracks on 164 cues with 4627 launches.")
 				if not cycles.is_empty():
-					assert(sheet_cues==1431 and angle_cues==294 and cycle_births==50439 and largest==(374432 if mesh_tracks.is_empty() else 379272))
+					assert(sheet_cues==1431 and angle_cues==294 and cycle_births==50439)
+					var expected:=374432 if mesh_tracks.is_empty() else 379272
+					if not skeletons.is_empty(): expected+=78732
+					assert(largest==expected and largest<=Profiles.SKELETAL_LIMIT)
 					print("Verified 1431 texture sheets and 294 animated emitter rotations.")
 				else: assert(largest==374184)
 				assert(scaled_orbits==119 and animated_orbits==112)

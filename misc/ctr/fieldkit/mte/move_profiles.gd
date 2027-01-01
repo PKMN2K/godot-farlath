@@ -198,6 +198,10 @@ const CYCLES := 0x4246524f
 const ATTACK_MESH := "mte-attack-mesh.json"
 const MESH_DIGEST := "00d227fd1345a746ff99bb2eededc325e25befd640666ed9ca33509f5e0699a2"
 const MESH_FLAG := 0x80000000
+const ATTACK_SKELETON := "mte-attack-skeleton.json"
+const SKELETON_DIGEST := "4399d8f37a93cb77493d3ee5bce0bb52626fc22befda905514140e1aafb8766a"
+const SKELETON_FLAG := 0x00800000
+const SKELETAL_LIMIT := 448*1024
 const ATTACK_UV := "mte-attack-uv.json"
 const UV_DIGEST := "359140e9e15e69c4ac9bc28a2568b9ac7db824f157ae2bc9a052ad6c0f179b80"
 const TEXTURE := 0x4346524f
@@ -787,8 +791,55 @@ static func apply_mesh(bytes: PackedByteArray, base: int, packet: PackedByteArra
 	bytes.encode_u32(28,bytes.decode_u32(28)|MESH_FLAG)
 	return true
 
+# Attack joints follow the optional UV section. Validate the complete
+# directory before moving the particle data or setting the format bit.
+static func apply_skeleton(bytes: PackedByteArray, base: int, packet: PackedByteArray) -> bool:
+	if base<131104 or base>bytes.size() or base%4 or bytes.decode_u32(28)&SKELETON_FLAG: return false
+	var count:=bytes.decode_u32(8)
+	if count<1 or count>512 or base<131104+20*count or bytes.size()+packet.size()>SKELETAL_LIMIT: return false
+	var pos:=4+4*count
+	if pos>=packet.size() or packet.decode_u32(0)!=packet.size(): return false
+	for i in count:
+		var offset:=packet.decode_u32(4+4*i)
+		if not offset: continue
+		if offset!=pos or pos+12>packet.size() or packet.decode_u16(pos)!=i: return false
+		var cue:=131104+20*i
+		var corners:=packet.decode_u16(pos+2)
+		var ticks:=packet.decode_u16(pos+4)
+		var poses:=packet.decode_u16(pos+6)
+		var joints:=packet[pos+8]
+		var blends:=packet[pos+9]
+		if corners==0 or corners!=bytes.decode_u16(cue+10): return false
+		if ticks!=2*(bytes.decode_u16(cue+2)-bytes.decode_u16(cue)) or ticks>720 or not poses or poses>ticks: return false
+		if joints<1 or joints>32 or blends>64 or packet[pos+10]<5 or packet[pos+10]>14 or packet[pos+11]: return false
+		pos+=12
+		if blends or joints>1:
+			if pos+corners>packet.size(): return false
+			var limit:=blends if blends else joints
+			for j in corners:
+				if packet[pos+j]>=limit: return false
+			pos+=(corners+3)&~3
+		if pos+8*blends+ticks*2+24*joints*poses>packet.size(): return false
+		for j in blends:
+			var total:=0
+			for k in 4:
+				if packet[pos+k]>=joints: return false
+				total+=packet[pos+4+k]
+			if total!=100: return false
+			pos+=8
+		for j in ticks:
+			if packet.decode_u16(pos+2*j)>=poses: return false
+		pos+=ticks*2+24*joints*poses
+	if pos!=packet.size(): return false
+	var runs:=bytes.slice(base)
+	bytes.resize(base)
+	bytes.append_array(packet)
+	bytes.append_array(runs)
+	bytes.encode_u32(28,bytes.decode_u32(28)|SKELETON_FLAG)
+	return true
+
 # The first 64 characters bind these modes to one exact compressed page.
-static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}, paths: Dictionary={}, poses: Dictionary={}, cycles: Dictionary={}, uv_tracks: Dictionary={}, mesh_tracks: Dictionary={}) -> bool:
+static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}, paths: Dictionary={}, poses: Dictionary={}, cycles: Dictionary={}, uv_tracks: Dictionary={}, mesh_tracks: Dictionary={}, skeletons: Dictionary={}) -> bool:
 	var modes=row.get("surface_modes",{})
 	if not modes is Dictionary: return false
 	if not modes.has(part): return true
@@ -829,7 +880,10 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 		if poses.has(digest) and not apply_poses(bytes,base,Marshalls.base64_to_raw(poses[digest])): return false
 		if cycles.has(digest) and not apply_cycles(bytes,base,Marshalls.base64_to_raw(cycles[digest])): return false
 		if uv_tracks.has(digest) and not apply_cycles(bytes,base,Marshalls.base64_to_raw(uv_tracks[digest]),true): return false
-	if mesh_tracks.has(digest): return apply_mesh(bytes,base,Marshalls.base64_to_raw(mesh_tracks[digest]))
+	if mesh_tracks.has(digest):
+		if not apply_mesh(bytes,base,Marshalls.base64_to_raw(mesh_tracks[digest])): return false
+		base+=bytes.decode_u32(base)
+	if skeletons.has(digest): return apply_skeleton(bytes,base,Marshalls.base64_to_raw(skeletons[digest]))
 	return true
 
 # Exact transitions from the first release to the directional beam pages.

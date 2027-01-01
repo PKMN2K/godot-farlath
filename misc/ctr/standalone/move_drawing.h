@@ -550,6 +550,11 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 				if (cursor3d + cue.count > vertexLimit) {
 					continue;
 				}
+				const AttackSkeleton *skeleton = fx.skeleton(i);
+				AttackPose pose;
+				if (skeleton) {
+					pose.sample(*skeleton, sample);
+				}
 				const MeshUV *track = fx.mesh_uv(i);
 				C3D_Tex *image = track ? mesh_image(tile, track->wrap) : nullptr;
 				MeshUV::Mapping mapping = {};
@@ -565,7 +570,11 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 					float yaw = sample.rotation(key.yaw, next.yaw) + heading + angle, cy = cosf(yaw), sy = sinf(yaw), cr = cosf(roll), sr = sinf(roll);
 					for (unsigned j = 0; j < cue.count; ++j) {
 						const MoveVertex &q = fx.points()[fx.faces()[cue.first + j]];
-						float x = (q.x * cr - q.y * sr) * rx / 116, y = (q.y * cr + q.x * sr) * ry / 116, z = q.z * rx / 116;
+						AttackPose::Position posed = { float(q.x), float(q.y), float(q.z) };
+						if (skeleton) {
+							posed = pose.apply(*skeleton, j, q);
+						}
+						float x = (posed.x * cr - posed.y * sr) * rx / 116, y = (posed.y * cr + posed.x * sr) * ry / 116, z = posed.z * rx / 116;
 						Point pos = pt(center.x + x * cy + z * sy, center.y + y, center.z + z * cy - x * sy);
 						if (image) {
 							vertex(move_offset(pos, 0, 0, .12f), mapping.x(q), mapping.y(q), color);

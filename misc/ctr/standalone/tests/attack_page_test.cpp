@@ -779,7 +779,54 @@ static void check_mesh_uv() {
 	}
 }
 
+static void check_attack_skeleton() {
+	alignas(4) static uint8_t page[132000];
+	auto &fx = *reinterpret_cast<MovePresentation *>(page);
+	fx = { 0x3158464d, 2, 1, 1, 3, 0, 1, MovePresentation::RUBY | MovePresentation::SKELETON };
+	auto &cue = *const_cast<MoveCue *>(fx.cues());
+	cue = { 0, 2, 0, 0, 0, 3, 1, 0, 0 };
+	*const_cast<AttackTrack *>(fx.track()) = { 152, 4, 2, 33 };
+	uint32_t *table = const_cast<uint32_t *>(fx.skeleton_table());
+	table[1] = 8;
+	auto &s = *const_cast<AttackSkeleton *>(fx.skeleton(0));
+	s = { 0, 3, 4, 2, 2, 1, 12, 0 };
+	table[0] = 8 + s.bytes();
+	auto &w = *const_cast<AttackSkeleton::Weight *>(s.weights());
+	w = { { 0, 1, 0, 0 }, { 25, 75, 0, 0 } };
+	auto *clock = const_cast<uint16_t *>(s.clock());
+	clock[1] = clock[3] = 1;
+	auto *keys = const_cast<AttackSkeleton::Matrix *>(s.matrices());
+	for (unsigned i = 0; i < 4; ++i) {
+		keys[i].value[0] = keys[i].value[5] = keys[i].value[10] = 4096;
+	}
+	keys[3].value[3] = 4096;
+	unsigned size = reinterpret_cast<const uint8_t *>(fx.runs()) - page;
+	assert(fx.valid(size) && !fx.particles() && !fx.meshed());
+	assert(!fx.valid(size - 1) && !fx.valid(size + 4));
+	AttackPose pose;
+	MoveVertex point = { 1, 2, 3, 0, 0, {} };
+	for (int tick = 7; tick >= 0; --tick) {
+		pose.sample(s, { unsigned(tick / 4), (tick % 4) * .25f });
+		auto p = pose.apply(s, 0, point);
+		float t = tick == 7 || tick % 4 == 2 ? 1.f : (tick % 2) * .5f;
+		assert(p.x == 1 + 87 * t && p.y == 2 && p.z == 3);
+	}
+	for (unsigned pos : { 0u, 4u, 8u, 10u, 12u, 14u, 16u, 17u, 18u, 19u, 20u, 24u, 28u, 32u, 38u }) {
+		uint8_t &byte = reinterpret_cast<uint8_t *>(table)[pos];
+		byte ^= 128;
+		assert(!fx.valid(size));
+		byte ^= 128;
+	}
+	s.blends = 0;
+	table[0] = 8 + s.bytes();
+	memset(const_cast<uint16_t *>(s.clock()), 0, 8);
+	assert(fx.valid(size - 8));
+	const_cast<uint8_t *>(s.indices())[1] = 2;
+	assert(!fx.valid(size - 8));
+}
+
 int main() {
+	check_attack_skeleton();
 	check_mesh_uv();
 	check_uv_clipping();
 	test_particle_motion();

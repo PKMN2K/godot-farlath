@@ -1101,6 +1101,112 @@ struct MeshUV {
 };
 static_assert(sizeof(MeshUV) == 16 && sizeof(MeshUV::Pair) == 4, "Mesh material layout");
 
+// GF1 poses are sampled twice per source frame. The clock indexes
+// distinct palettes so loops and long holds need no repeated matrices.
+struct AttackSkeleton {
+	uint16_t cue, corners, ticks, poses;
+	uint8_t joints, blends, precision, reserved;
+	struct Weight {
+		uint8_t bone[4], percent[4];
+	};
+	struct Matrix {
+		int16_t value[12];
+	};
+	unsigned ids() const { return blends || joints > 1 ? (unsigned(corners) + 3) & ~3u : 0; }
+	const uint8_t *indices() const { return reinterpret_cast<const uint8_t *>(this + 1); }
+	const Weight *weights() const { return reinterpret_cast<const Weight *>(indices() + ids()); }
+	const uint16_t *clock() const { return reinterpret_cast<const uint16_t *>(weights() + blends); }
+	const Matrix *matrices() const { return reinterpret_cast<const Matrix *>(clock() + ticks); }
+	unsigned bytes() const {
+		return sizeof(*this) + ids() + blends * sizeof(Weight) + ticks * 2 + poses * joints * sizeof(Matrix);
+	}
+	bool valid(unsigned available, unsigned index, const MoveCue &c) const {
+		if (cue != index || !corners || corners != c.count || c.start >= c.end || ticks != 2 * (c.end - c.start) || ticks > 720) {
+			return false;
+		}
+		if (!poses || poses > ticks || !joints || joints > 32 || blends > 64 || precision < 5 || precision > 14 || reserved || bytes() > available) {
+			return false;
+		}
+		if (ids()) {
+			for (unsigned i = 0; i < corners; ++i) {
+				if (indices()[i] >= (blends ? blends : joints)) {
+					return false;
+				}
+			}
+		}
+		for (unsigned i = 0; i < blends; ++i) {
+			const Weight &w = weights()[i];
+			unsigned sum = 0;
+			for (unsigned j = 0; j < 4; ++j) {
+				if (w.bone[j] >= joints) {
+					return false;
+				}
+				sum += w.percent[j];
+			}
+			if (sum != 100) {
+				return false;
+			}
+		}
+		for (unsigned i = 0; i < ticks; ++i) {
+			if (clock()[i] >= poses) {
+				return false;
+			}
+		}
+		return true;
+	}
+};
+static_assert(sizeof(AttackSkeleton) == 12 && sizeof(AttackSkeleton::Matrix) == 24, "Attack joint layout");
+
+struct AttackPose {
+	struct Position {
+		float x, y, z;
+	};
+	struct Transform {
+		float m[12];
+		float row(const MoveVertex &v, unsigned k) const {
+			return m[k] * v.x + m[k + 1] * v.y + m[k + 2] * v.z + m[k + 3] * 116.f;
+		}
+		Position apply(const MoveVertex &v) const { return { row(v, 0), row(v, 4), row(v, 8) }; }
+	};
+	Transform palette[32];
+	// Stateless sampling also works for trails, rewinds and spread targets.
+	void sample(const AttackSkeleton &s, AttackSample age) {
+		unsigned tick = age.frame * 2 + (age.fraction >= .5f);
+		float fraction = age.fraction * 2 - (age.fraction >= .5f);
+		if (tick >= unsigned(s.ticks - 1)) {
+			tick = s.ticks - 1;
+			fraction = 0;
+		}
+		const AttackSkeleton::Matrix *a = s.matrices() + s.clock()[tick] * s.joints;
+		const AttackSkeleton::Matrix *b = fraction ? s.matrices() + s.clock()[tick + 1] * s.joints : a;
+		float scale = 1.f / (1u << s.precision);
+		for (unsigned i = 0; i < s.joints; ++i) {
+			for (unsigned k = 0; k < 12; ++k) {
+				int first = a[i].value[k];
+				palette[i].m[k] = (first + fraction * (b[i].value[k] - first)) * scale;
+			}
+		}
+	}
+	Position apply(const AttackSkeleton &s, unsigned corner, const MoveVertex &v) const {
+		unsigned id = s.ids() ? s.indices()[corner] : 0;
+		if (!s.blends) {
+			return palette[id].apply(v);
+		}
+		const AttackSkeleton::Weight &w = s.weights()[id];
+		Position p = {};
+		for (unsigned j = 0; j < 4; ++j) {
+			if (w.percent[j]) {
+				Position q = palette[w.bone[j]].apply(v);
+				float weight = .01f * w.percent[j];
+				p.x += weight * q.x;
+				p.y += weight * q.y;
+				p.z += weight * q.z;
+			}
+		}
+		return p;
+	}
+};
+
 // Read-only, word-aligned MFX1. All arrays are bounds-checked before the
 // battle renderer or audio mixer can retain a pointer into an inline or streamed page.
 struct MovePresentation {
@@ -1118,7 +1224,12 @@ struct MovePresentation {
 	static constexpr uint32_t CYCLES = 0x4246524f;
 	static constexpr uint32_t TEXTURE = 0x4346524f;
 	static constexpr uint32_t MESH = 0x80000000;
-	uint32_t format() const { return reserved & ~MESH; }
+	// Only compiled skeletal pages use the extra 64 KiB. Keep the
+	// original 384 KiB boundary for all other presentation formats.
+	static constexpr unsigned SKELETAL_LIMIT = 448 * 1024;
+	static constexpr uint32_t SKELETON = 0x00800000;
+	uint32_t format() const { return reserved & ~(MESH | SKELETON); }
+	bool skeletal() const { return reserved & SKELETON; }
 	bool meshed() const { return reserved & MESH; }
 	bool textured() const { return format() == TEXTURE; }
 	bool cycled() const { return format() == CYCLES || textured(); }
@@ -1173,8 +1284,40 @@ struct MovePresentation {
 		}
 		return pos == size;
 	}
+	const uint32_t *skeleton_table() const { return mesh_table() + (meshed() ? mesh_table()[0] / 4 : 0); }
+	const AttackSkeleton *skeleton(unsigned i) const {
+		if (!skeletal() || !skeleton_table()[i + 1]) {
+			return nullptr;
+		}
+		return reinterpret_cast<const AttackSkeleton *>(reinterpret_cast<const uint8_t *>(skeleton_table()) + skeleton_table()[i + 1]);
+	}
+	bool valid_skeleton(unsigned available) const {
+		unsigned pos = 4 + 4 * count;
+		if (available < pos) {
+			return false;
+		}
+		const uint32_t *table = skeleton_table();
+		unsigned size = table[0];
+		if (size > available || size <= pos) {
+			return false;
+		}
+		for (unsigned i = 0; i < count; ++i) {
+			if (!table[i + 1]) {
+				continue;
+			}
+			if (table[i + 1] != pos || size - pos < sizeof(AttackSkeleton)) {
+				return false;
+			}
+			const AttackSkeleton *s = skeleton(i);
+			if (!s->valid(size - pos, i, cues()[i])) {
+				return false;
+			}
+			pos += s->bytes();
+		}
+		return pos == size;
+	}
 	const ParticleRun *runs() const {
-		return reinterpret_cast<const ParticleRun *>(mesh_table() + (meshed() ? mesh_table()[0] / 4 : 0));
+		return reinterpret_cast<const ParticleRun *>(skeleton_table() + (skeletal() ? skeleton_table()[0] / 4 : 0));
 	}
 	const ParticleCurves *curves() const { return reinterpret_cast<const ParticleCurves *>(runs() + count); }
 	const ParticleBirth *births() const {
@@ -1489,7 +1632,7 @@ struct MovePresentation {
 		return mesh == data + FIELD_BYTES;
 	}
 	bool valid(unsigned size) const {
-		if (size < 32800 || size > 393216 || magic != 0x3158464d || frames < 2 || frames > 360 || (!count && !ruby()) || count > 512 || vertices > 65535 || indices > 65535 || samples > ATTACK_SAMPLE_LIMIT || !impact || impact >= frames || (reserved && reserved != FIELD && !ruby())) {
+		if (size < 32800 || size > (skeletal() ? SKELETAL_LIMIT : 393216) || magic != 0x3158464d || frames < 2 || frames > 360 || (!count && !ruby()) || count > 512 || vertices > 65535 || indices > 65535 || samples > ATTACK_SAMPLE_LIMIT || !impact || impact >= frames || (reserved && reserved != FIELD && !ruby())) {
 			return false;
 		}
 		unsigned payload = 32 + atlas_bytes() + count * 20 + vertices * 8 + ((indices * 2 + 3) & ~3u) + ((samples + 3) & ~3u);
@@ -1509,6 +1652,12 @@ struct MovePresentation {
 					return false;
 				}
 				extra -= mesh_table()[0];
+			}
+			if (skeletal()) {
+				if (!valid_skeleton(extra)) {
+					return false;
+				}
+				extra -= skeleton_table()[0];
 			}
 			if (particles() ? !valid_particles(extra) : extra != 0) {
 				return false;
