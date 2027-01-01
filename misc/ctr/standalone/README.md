@@ -842,6 +842,22 @@ visibility. This log excludes held updates. Compare it to a recording
 to measure display timing. The separate half-frame checks exercise
 all 56,589 source frames across 660 pages.
 
+For the center-lane triple trials, hold L, R and Start on the same
+results screen and press Select. The opponent in the middle uses Surf,
+Fire Blast, Synchronoise, Bulldoze, Eruption, Earthquake, Psystrike,
+Water Spout and Judgment in separate battles. For Synchronoise the
+diagnostic gives the player's team a shared type with the user so
+all five nearby battlers qualify. This only affects that trial.
+
+```sh
+python3 tests/center_frames.py mte-center-frames.csv
+```
+
+The check requires 1,044 ordered source frames, three lanes per side
+and a visible result starting at the specified impact frame of each
+move. These are submissions. Measure display holds separately using
+the lossless capture procedure below.
+
 For a playback comparison, use the same project, emulator clock and
 camera settings for both builds. Count unique source frame numbers
 within each sequence. Count a repeated sample only once, even if the
@@ -904,11 +920,14 @@ bar resets. STOP is the first refresh after the last move.
 python3 tests/surf_capture.py upper.md5 SURF1 BULL1 --surf-reset SURF2 SURF3 --bulldoze-end BULL2 BULL3 STOP
 ```
 
-Use `--eruption-end` in the same way for Eruption. The check allows
-two refreshes of variation per move around 200 for Surf, 108 for Scratch,
-170 for Bulldoze and 220 for Earthquake or Eruption. It rejects a hold
-over two refreshes anywhere in the turn, including a repeated upper
-image across a move boundary even if the lower message changes.
+Use `--eruption-end`, `--fire-blast-end` or `--synchronoise-end` in the
+same way. For Fire Blast use three confirmed hits. For Synchronoise
+the targets must share a type with the attacker. The check allows two
+refreshes of variation per move around 200 for Surf, 108 for Scratch,
+170 for Bulldoze or Synchronoise, 220 for Earthquake or Eruption and
+260 for Fire Blast. It rejects a hold over two refreshes anywhere in
+the turn, including a repeated upper image across a move boundary
+even if the lower message changes.
 
 When the last attack returns to the command menu, also check its final
 image up to the first refresh of the next turn. The Fight button now

@@ -144,6 +144,23 @@ static void test_trails() {
 	assert(AttackTrail::for_cue(cue).count == 1);
 }
 
+static void test_particle_rolls() {
+	static ParticleRollCache rolls;
+	float c, s;
+	rolls.sample(0, 0, c, s);
+	assert(c == 1 && s == 0);
+	// Reuse, a changed cue angle, a different page occupying the same
+	// slot and a backwards seek must all reproduce the exact axes.
+	for (float angle : { 1.25f, 1.25f, -3.75f, 0.f, .5f, 1.25f }) {
+		rolls.sample(17, angle, c, s);
+		assert(c == cosf(angle) && s == sinf(angle));
+	}
+	rolls.sample(17 + ParticleRollCache::SLOTS, 6.f, c, s);
+	assert(c == cosf(6.f) && s == sinf(6.f));
+	rolls.sample(17, 1.25f, c, s);
+	assert(c == cosf(1.25f) && s == sinf(1.25f));
+}
+
 static void test_particle_motion() {
 	// Independent per-tick reference. No dropped render frame or other
 	// particle in the run should change the result, even at zero drag.
@@ -452,15 +469,20 @@ static void test_particle_motion() {
 	assert(!fx.valid(cycled - 1) && !fx.valid(cycled + 1));
 	assert(cycle->orientation(6).y == 17 && cycle->orientation(4).y == 11);
 	assert(cycle->orientation(.5f).y == 0 && cycle->orientation(0).y == -1);
+	assert(!cycle->per_launch());
 	assert(cycle->tile(0, 9, 0) == 10 && cycle->tile(3, 9, 0) == 7 && cycle->tile(6, 9, 0) == 8);
 	cycle->clock = ParticleClock::AGE;
+	assert(!cycle->per_launch());
 	assert(cycle->tile(1.9f, 9, 0) == 7 && cycle->tile(8, 9, 0) == 8);
 	cycle->clock = 6;
+	assert(!cycle->per_launch());
 	assert(cycle->tile(6, 9, 0) == 10 && cycle->tile(2, 9, 0) == 7);
 	for (unsigned j = 0; j < 32; ++j) {
 		cycle->clock = ParticleClock::AGE + 6;
+		assert(cycle->per_launch());
 		assert(cycle->tile(0, 9, j) == cycle->tile(6, 9, j));
 		cycle->clock = ParticleClock::PALETTE;
+		assert(cycle->per_launch());
 		assert(cycle->tile(0, 9, j) == cycle->tile(3.5f, 9, j));
 	}
 	++cycle_offset;
@@ -1339,6 +1361,7 @@ int main() {
 	check_pose_corners();
 	check_mesh_uv();
 	check_uv_clipping();
+	test_particle_rolls();
 	test_particle_motion();
 	test_native_curves();
 	test_particle_pages();

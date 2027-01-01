@@ -5,7 +5,15 @@ import csv
 from itertools import groupby
 from pathlib import Path
 
-WINDOWS = {"Surf": 200, "Scratch": 108, "Earthquake": 220, "Bulldoze": 170, "Eruption": 220}
+WINDOWS = {
+    "Surf": 200,
+    "Scratch": 108,
+    "Earthquake": 220,
+    "Bulldoze": 170,
+    "Eruption": 220,
+    "Fire Blast": 260,
+    "Synchronoise": 170,
+}
 
 
 def image_holds(hashes, start, end):
@@ -31,6 +39,7 @@ def check_turn(hashes, start, actions):
         if abs(count - expected) > 2:
             raise ValueError(f"{name} lasted {count} refreshes. Expected about {expected}.")
         longest = 0
+        images = 0
         while position < end:
             duration = next(holds)
             if position + duration > end:
@@ -38,8 +47,9 @@ def check_turn(hashes, start, actions):
             if duration > 2:
                 raise ValueError(f"{name} held one image for {duration} refreshes at recording index {position}.")
             longest = max(longest, duration)
+            images += 1
             position += duration
-        print(f"{name} lasted {count} refreshes. Longest hold was {longest}.")
+        print(f"{name} showed {images} upper images in {count} refreshes. Longest hold was {longest}.")
 
 
 def check(log, hashes, start, end):
@@ -77,12 +87,15 @@ if __name__ == "__main__":
     for move in WINDOWS:
         if move != "Surf":
             group.add_argument(
-                f"--{move.lower()}-end", type=int, nargs="+", metavar="STOP", help=f"First refresh after each {move}"
+                f"--{move.lower().replace(' ', '-')}-end",
+                dest=move,
+                type=int,
+                nargs="+",
+                metavar="STOP",
+                help=f"First refresh after each {move}",
             )
     args = parser.parse_args()
-    following = [
-        (move, end) for move in WINDOWS if move != "Surf" for end in getattr(args, move.lower() + "_end") or []
-    ]
+    following = [(move, end) for move in WINDOWS if move != "Surf" for end in vars(args)[move] or []]
     if (args.log is None and not following) or (args.log is not None and (following or args.surf_reset)):
         parser.error("Supply either the fixed-hit log or the end of each following move in a trainer battle.")
     try:

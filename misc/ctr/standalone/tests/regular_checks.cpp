@@ -2456,7 +2456,11 @@ enum class MovePreview { MOTION,
 	SKELETON,
 	LINKS,
 	MATERIAL,
-	COMBINERS };
+	COMBINERS,
+	CENTER };
+static bool log_frame_timing(MovePreview preview) {
+	return preview == MovePreview::COMBINERS || preview == MovePreview::CENTER;
+}
 static void preview_motion(MovePreview preview) {
 	static const struct Trial {
 		int serial, lanes;
@@ -2487,6 +2491,9 @@ static void preview_motion(MovePreview preview) {
 	static const Trial material[] = { { 136, 1 }, { 621, 1 }, { 8, 1 }, { 421, 1 }, { 136, 2 }, { 621, 2 }, { 330, 2 }, { 136, 3 }, { 621, 3 } };
 	// L + R + X + Select compares texture combinations and hit timing.
 	static const Trial combiners[] = { { 10, 1 }, { 302, 1 }, { 63, 1 }, { 8, 1 }, { 113, 2 }, { 524, 2 }, { 330, 2 }, { 421, 3 }, { 57, 3 } };
+	// L + R + Start + Select tests dense effects from the middle lane.
+	static const Trial center[] = { { 57, 3 }, { 126, 3 }, { 485, 3 }, { 523, 3 }, { 284, 3 }, { 89, 3 }, { 540, 3 }, { 323, 3 }, { 449, 3 } };
+	static_assert(sizeof(trials) == sizeof(center));
 	static_assert(sizeof(trials) == sizeof(sampled) && sizeof(trials) == sizeof(timed) &&
 			sizeof(trials) == sizeof(color) && sizeof(trials) == sizeof(rotation) && sizeof(trials) == sizeof(paths) && sizeof(trials) == sizeof(tumble) && sizeof(trials) == sizeof(cycles) && sizeof(trials) == sizeof(texture) && sizeof(trials) == sizeof(mesh) && sizeof(trials) == sizeof(skeleton) && sizeof(trials) == sizeof(links) && sizeof(trials) == sizeof(material) && sizeof(trials) == sizeof(combiners));
 	static unsigned index;
@@ -2499,7 +2506,7 @@ static void preview_motion(MovePreview preview) {
 	if (state == FINISHED) {
 		return;
 	}
-	const Trial *sets[] = { trials, sampled, timed, color, rotation, paths, tumble, cycles, texture, mesh, skeleton, links, material, combiners };
+	const Trial *sets[] = { trials, sampled, timed, color, rotation, paths, tumble, cycles, texture, mesh, skeleton, links, material, combiners, center };
 	const auto &test = sets[unsigned(preview)][index];
 	if (state == BEGIN) {
 		rng = 304831 + test.serial;
@@ -2514,17 +2521,25 @@ static void preview_motion(MovePreview preview) {
 			return;
 		}
 		// Do not leave a gap before the preview move on a short learnset.
-		Partner &attacker = unit_at(FOES)->p;
+		const int lane = preview == MovePreview::CENTER ? 1 : 0;
+		const int actor = FOES + lane;
+		Partner &attacker = unit_at(actor)->p;
+		if (preview == MovePreview::CENTER && test.serial == 485) {
+			// Synchronoise only hits partners that share a type with the user.
+			for (int i = 0; i < FOES; ++i) {
+				mix_type(unit_at(i), type_at(&attacker, 0));
+			}
+		}
 		int slot = min2(3, slots(&attacker));
 		teach(&attacker, slot, serial_index(test.serial));
 		fight.post = false;
 		fight.total = fight.current = 0;
-		unit_at(FOES)->done = false;
+		unit_at(actor)->done = false;
 		// Use a repeatable hit so the material preview includes the impact.
-		if (preview == MovePreview::COMBINERS || (preview == MovePreview::MATERIAL && test.serial == 136)) {
+		if (log_frame_timing(preview) || (preview == MovePreview::MATERIAL && test.serial == 136)) {
 			rng = 5;
 		}
-		queue_action(Choice{ .actor = FOES, .kind = STRIKE, .slot = slot, .target = 0 });
+		queue_action(Choice{ .actor = actor, .kind = STRIKE, .slot = slot, .target = lane });
 		arena_next();
 		state = PLAYING;
 	} else if (state == PLAYING && phase != AFTER_MOVE) {
@@ -2533,7 +2548,8 @@ static void preview_motion(MovePreview preview) {
 	} else if (state == BETWEEN && clock_ms - since >= 650) {
 		if (++index == sizeof(trials) / sizeof(*trials)) {
 			state = FINISHED;
-			if (preview == MovePreview::COMBINERS && !export_results("/mte-attack-frames.csv")) {
+			const char *path = preview == MovePreview::CENTER ? "/mte-center-frames.csv" : "/mte-attack-frames.csv";
+			if (log_frame_timing(preview) && !export_results(path)) {
 				say("Motion checks", "Frame log failed.", FIELD);
 				return;
 			}
@@ -2550,8 +2566,8 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	static MovePreview selection;
 	int r = application_play(upper, lower, interactive ? held : 0, tx, ty);
 	if (frame > 30 && !problem && ruby_pages && !interactive && !preview && (held & KEY_SELECT)) {
-		if ((held & (KEY_L | KEY_R | KEY_X)) == (KEY_L | KEY_R | KEY_X)) {
-			selection = MovePreview::COMBINERS;
+		if ((held & (KEY_L | KEY_R)) == (KEY_L | KEY_R) && (held & (KEY_START | KEY_X))) {
+			selection = held & KEY_START ? MovePreview::CENTER : MovePreview::COMBINERS;
 			log_size = snprintf(result_log, sizeof result_log, "Refresh,Sequence,Lanes,Frame,Impact,Visible\n");
 		} else if ((held & (KEY_L | KEY_R | KEY_Y)) == (KEY_L | KEY_R | KEY_Y)) {
 			selection = MovePreview::MATERIAL;
@@ -2580,7 +2596,7 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		preview = true;
 	}
 	if (preview) {
-		if (selection == MovePreview::COMBINERS && r != PLAY_HOLD && mode == BATTLE && playing_attack()) {
+		if (log_frame_timing(selection) && r != PLAY_HOLD && mode == BATTLE && playing_attack()) {
 			const auto &page = *active_presentation;
 			int len = snprintf(result_log + log_size, sizeof result_log - log_size, "%u,%u,%d,%u,%u,%d\n",
 					unsigned(frame), unsigned(page.track()->sequence), fight.foes, attack_clock.frame, unsigned(page.impact), int(attack_result_visible()));

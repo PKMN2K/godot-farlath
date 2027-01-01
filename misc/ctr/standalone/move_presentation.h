@@ -364,6 +364,31 @@ struct ParticleRotation {
 };
 static_assert(sizeof(ParticleRotation) == 12, "ORF8 rotation header");
 
+// A fixed random starting angle can persist for dozens of frames.
+// Index by launch for locality, but compare the final angle so a new
+// page, an animated emitter or a collision cannot reuse the wrong axes.
+struct ParticleRollCache {
+	static constexpr unsigned SLOTS = 2048;
+	struct Entry {
+		float angle, cosine, sine;
+	};
+	Entry entries[SLOTS] = {};
+
+	void sample(unsigned launch, float angle, float &cosine, float &sine) {
+		if (angle == 0.f) {
+			cosine = 1.f;
+			sine = 0.f;
+			return;
+		}
+		Entry &entry = entries[launch % SLOTS];
+		if (entry.angle != angle) {
+			entry = { angle, cosf(angle), sinf(angle) };
+		}
+		cosine = entry.cosine;
+		sine = entry.sine;
+	}
+};
+
 // Axes of the local frame after X, Y and Z rotations, matching the converter.
 struct ParticleFrame {
 	ParticleVector right, up, forward;
@@ -637,6 +662,7 @@ struct ParticleCycle {
 		}
 		return true;
 	}
+	bool per_launch() const { return clock > ParticleClock::AGE; }
 	unsigned tile(float age, unsigned life, unsigned launch) const {
 		// Multiply first to keep exact lifetime boundaries on their tick.
 		float t = clock == ParticleClock::LIFE ? age * (count - 1) / life : ParticleClock::row(clock, count, age, 0, launch);

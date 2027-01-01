@@ -244,6 +244,9 @@ static Point emitter_pivot(const MovePresentation &fx, const ParticleLink &link,
 	return transform.apply(116.f * v.x, 116.f * v.y, 116.f * v.z);
 }
 
+// One 24 KiB table for both particle formats. Drawing is serial.
+static ParticleRollCache particle_rolls;
+
 // The stream is sorted by birth within a cue. The trajectory and the
 // sprite's envelope have separate clocks from the move camera and audio.
 template <typename Particle>
@@ -279,6 +282,9 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	const ParticleUV *texture = fx.uv(i);
 	const ParticleCycle *cycle = fx.cycle(i);
 	const bool animated = cycle && cycle->keys;
+	const bool cycling = cycle && cycle->count;
+	const bool individual_tile = cycling && cycle->per_launch();
+	const bool fixed_roll = turn && turn->mode == ParticleRotation::FIXED && turn->values()[0] == 0.f;
 	const ParticlePose *pose = fx.pose(i);
 	const bool tilted = pose && pose->count;
 	const bool scaled = pose && pose->scales;
@@ -347,6 +353,11 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	Placement origin = placement(stamp, time);
 	ParticleEnvelope envelope = {};
 	ParticleWeights weights = {};
+	float u = 0, v = 0;
+	auto select_tile = [&](unsigned tile) {
+		u = (tile % grid) * side + .5f / 256;
+		v = (tile / grid) * side + .5f / 256;
+	};
 	particles += run.first;
 	for (unsigned j = 0; j < run.count && cursor3d + 6 <= vertexLimit; ++j) {
 		const Particle &particle = particles[j];
@@ -367,6 +378,11 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 			const AttackKey &key = keys[sample.frame];
 			const AttackKey &next = sample.frame + 1 < length ? keys[sample.frame + 1] : key;
 			envelope.update(particle.born, particle.life, time, sample.tint(key.rgba, next.rgba), run, curves, launches);
+			// Age and lifetime clocks agree throughout the burst. Palette
+			// choices and random start offsets still need the launch index.
+			if (!individual_tile) {
+				select_tile(cycling ? cycle->tile(envelope.age, particle.life, run.first + j) : key.yaw);
+			}
 			if constexpr (std::is_same_v<Particle, ParticleLaunch>) {
 				weights = steps.at(envelope.age, trajectory->drag);
 			}
@@ -459,7 +475,9 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 			if (!tilted) {
 				a += animated ? angles.z : sample.rotation(key.roll, next.roll);
 			}
-			if (a == 0.f) {
+			if (fixed_roll) {
+				particle_rolls.sample(run.first + j, a, ca, sa);
+			} else if (a == 0.f) {
 				ca = 1.f;
 				sa = 0.f;
 			} else {
@@ -467,8 +485,9 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 				sa = sinf(a);
 			}
 		}
-		unsigned tile = cycle && cycle->count ? cycle->tile(age, particle.life, run.first + j) : key.yaw;
-		float u = (tile % grid) * side + .5f / 256, v = (tile / grid) * side + .5f / 256;
+		if (individual_tile) {
+			select_tile(cycle->tile(age, particle.life, run.first + j));
+		}
 		Point corners[4];
 		float bias = depth_test ? .025f : 0.f;
 		float far_depth = depth - bias;
