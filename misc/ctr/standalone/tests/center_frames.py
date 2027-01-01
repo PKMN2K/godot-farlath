@@ -19,10 +19,13 @@ TRIALS = [
 ]
 
 
-def check(log):
+def check(log, hashes=None, windows=()):
+    if (hashes is None and windows) or (hashes is not None and len(windows) != len(TRIALS)):
+        raise ValueError("Supply upper-screen hashes and one --window START END per trial, or omit both.")
+    last_end = 0
     groups = groupby(csv.DictReader(log), key=lambda row: int(row["Sequence"]))
     previous = -1
-    for name, sequence, length, impact in TRIALS:
+    for index, (name, sequence, length, impact) in enumerate(TRIALS):
         actual, rows = next(groups, (None, ()))
         if actual != sequence:
             raise ValueError(f"Expected {name} (sequence {sequence}), got {actual}.")
@@ -40,6 +43,20 @@ def check(log):
         if [frame for frame, _ in groupby(frames)] != list(range(length)):
             raise ValueError(f"Expected every {name} frame from 0 through {length - 1} in order.")
         print(f"{name} submitted {length} source frames in {len(frames)} scenes. Result on frame {impact}.")
+        if hashes is not None:
+            from surf_capture import image_holds
+
+            start, end = windows[index]
+            if start < last_end or abs(end - start - 2 * length) > 2:
+                raise ValueError(f"Unexpected or overlapping display window for {name} at {start} through {end - 1}.")
+            last_end = end
+            holds = image_holds(hashes, start, end)
+            if len(holds) != len(frames):
+                raise ValueError(f"Cannot align {len(holds)} upper images with {len(frames)} submissions for {name}.")
+            for frame, hold in zip(frames, holds):
+                if hold > 2:
+                    raise ValueError(f"{name} frame {frame} held one image for {hold} display refreshes.")
+            print(f"{name} lasted {end - start} refreshes. Longest hold was {max(holds)}.")
     if next(groups, None) is not None:
         raise ValueError("Unexpected attack after Judgment.")
 
@@ -47,9 +64,20 @@ def check(log):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path, help="mte-center-frames.csv from the SD card")
+    parser.add_argument("--hashes", type=Path, help="FFmpeg framemd5 of the upper screen at 60 Hz")
+    parser.add_argument(
+        "--window",
+        action="append",
+        nargs=2,
+        type=int,
+        default=[],
+        metavar=("START", "END"),
+        help="First and exclusive end refresh of a move message. Repeat in trial order.",
+    )
     args = parser.parse_args()
     try:
+        hashes = args.hashes.read_text(encoding="utf-8").splitlines() if args.hashes else None
         with args.log.open(newline="", encoding="utf-8-sig") as log:
-            check(log)
+            check(log, hashes, args.window)
     except (KeyError, OSError, TypeError, ValueError) as error:
         parser.error(str(error))

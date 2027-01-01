@@ -33,6 +33,7 @@
 #include <type_traits>
 
 static C3D_Tex move_texture;
+static ParticleQuads *particle_quads;
 static const MovePresentation *uploaded_move;
 // Give the sampler a single tile so a scrolling triangle can cross a
 // repeat seam without filtering in a neighboring cell. Share identical
@@ -83,6 +84,10 @@ static void prepare_mesh_images(const MovePresentation &fx) {
 	}
 }
 static void release_move_texture() {
+	if (particle_quads) {
+		linearFree(particle_quads);
+		particle_quads = nullptr;
+	}
 	clear_mesh_images();
 	if (uploaded_move) {
 		C3D_TexDelete(&move_texture);
@@ -171,7 +176,7 @@ static void attack_combiner(const AttackCombiner *program) {
 }
 
 // Submit adjacent runs together without sorting translucent particles.
-static void draw_particle_batch(int begin, unsigned mode, C3D_Tex *image = &move_texture) {
+static void draw_particle_batch(int begin, unsigned mode, bool indexed, C3D_Tex *image = &move_texture) {
 	if (cursor3d == begin) {
 		return;
 	}
@@ -198,7 +203,22 @@ static void draw_particle_batch(int begin, unsigned mode, C3D_Tex *image = &move
 	// This renderer uses reversed depth. Sprites test against the opaque
 	// scene when requested but never mask later translucent layers.
 	C3D_DepthTest(true, mode & 8 ? GPU_GREATER : GPU_ALWAYS, GPU_WRITE_COLOR);
-	sendBatch(begin, image);
+	if (!indexed) {
+		sendBatch(begin, image);
+		return;
+	}
+	C3D_TexBind(0, image);
+	while (begin < cursor3d) {
+		int quads = ParticleQuads::batch(cursor3d - begin);
+		C3D_BufInfo buffers;
+		BufInfo_Init(&buffers);
+		BufInfo_Add(&buffers, stream + begin, sizeof(WorldVertex), 3, 0x210);
+		BufInfo_Add(&buffers, &stream[begin].rgba, sizeof(WorldVertex), 1, 3);
+		C3D_SetBufInfo(&buffers);
+		C3D_DrawElements(GPU_TRIANGLES, quads * 6, C3D_UNSIGNED_SHORT, particle_quads->indices);
+		begin += quads * 4;
+	}
+	C3D_SetBufInfo(&default_stream);
 }
 
 struct AttackAnchor {
@@ -251,7 +271,7 @@ static ParticleRollCache particle_rolls;
 // sprite's envelope have separate clocks from the move camera and audio.
 template <typename Particle>
 static void draw_emitter(const Particle *particles, const MovePresentation &fx, unsigned i, AttackSample now, const AttackKey *keys,
-		AttackAnchor source, AttackAnchor target, float heading, float sn, float cs) {
+		AttackAnchor source, AttackAnchor target, float heading, float sn, float cs, bool indexed) {
 	const MoveCue &cue = fx.cues()[i];
 	const ParticleRun &run = fx.runs()[i];
 	const ParticleCurves *curves = fx.curved() ? fx.curves() + i : nullptr;
@@ -359,7 +379,7 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		v = (tile / grid) * side + .5f / 256;
 	};
 	particles += run.first;
-	for (unsigned j = 0; j < run.count && cursor3d + 6 <= vertexLimit; ++j) {
+	for (unsigned j = 0; j < run.count && cursor3d + (indexed ? 4 : 6) <= vertexLimit; ++j) {
 		const Particle &particle = particles[j];
 		if (particle.born > time) {
 			break;
@@ -546,8 +566,10 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		vertex(corners[0], left, top, color);
 		vertex(corners[1], right, top, color);
 		vertex(corners[2], right, bottom, color);
-		vertex(corners[0], left, top, color);
-		vertex(corners[2], right, bottom, color);
+		if (!indexed) {
+			vertex(corners[0], left, top, color);
+			vertex(corners[2], right, bottom, color);
+		}
 		vertex(corners[3], left, bottom, color);
 	}
 }
@@ -558,6 +580,15 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 	unsigned frame = now.frame;
 	int begin = cursor3d;
 	unsigned mode = 0;
+	bool indexed = false;
+	auto select_batch = [&](unsigned material, bool quads) {
+		if (material != mode || indexed != quads) {
+			draw_particle_batch(begin, mode, indexed);
+			begin = cursor3d;
+			mode = material;
+			indexed = quads;
+		}
+	};
 	float heading = atan2f(target.center.x - source.center.x, target.center.z - source.center.z);
 	float sn = sinf(heading), cs = cosf(heading);
 	unsigned grid = fx.track()->grid;
@@ -574,15 +605,12 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 			continue;
 		}
 		if (fx.particles() && fx.runs()[i].enabled) {
-			if (mode != cue.material()) {
-				draw_particle_batch(begin, mode);
-				begin = cursor3d;
-				mode = cue.material();
-			}
+			// A UV transform may split a sprite into clipped polygons.
+			select_batch(cue.material(), particle_quads && !fx.uv(i));
 			if (fx.moving()) {
-				draw_emitter(fx.launches(), fx, i, now, base, source, target, heading, sn, cs);
+				draw_emitter(fx.launches(), fx, i, now, base, source, target, heading, sn, cs, indexed);
 			} else {
-				draw_emitter(fx.births(), fx, i, now, base, source, target, heading, sn, cs);
+				draw_emitter(fx.births(), fx, i, now, base, source, target, heading, sn, cs, indexed);
 			}
 			continue;
 		}
@@ -607,11 +635,7 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 				continue;
 			}
 			float u = (tile % grid) * side + .5f / 256, v = (tile / grid) * side + .5f / 256, w = side - 1.f / 256;
-			if (mode != cue.material()) {
-				draw_particle_batch(begin, mode);
-				begin = cursor3d;
-				mode = cue.material();
-			}
+			select_batch(cue.material(), false);
 			uint32_t color = (ink(rgba) & 0xffffff) | (rgba & 0xff000000);
 			float link = unit(sample.mix(key.link, next.link) / 4096.f);
 			Point from = (mode & 8) ? source.surface : source.center;
@@ -654,7 +678,7 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 				MeshUV::Mapping mapping = {};
 				const AttackCombiner *program = track ? track->combiner() : nullptr;
 				if (image || program) {
-					draw_particle_batch(begin, mode);
+					draw_particle_batch(begin, mode, indexed);
 					begin = cursor3d;
 					mapping = track->sample(sample);
 				}
@@ -688,7 +712,7 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 					if (program) {
 						attack_combiner(program);
 					}
-					draw_particle_batch(begin, mode, image ? image : &move_texture);
+					draw_particle_batch(begin, mode, indexed, image ? image : &move_texture);
 					if (program) {
 						attack_combiner(nullptr);
 					}
@@ -723,7 +747,7 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 			}
 		}
 	}
-	draw_particle_batch(begin, mode);
+	draw_particle_batch(begin, mode, indexed);
 }
 
 static void draw_move(const MovePresentation *fx, float u, AttackAnchor source, AttackAnchor target, bool first) {
@@ -741,6 +765,15 @@ static void draw_move(const MovePresentation *fx, float u, AttackAnchor source, 
 		prepare_move_atlas(static_cast<uint16_t *>(move_texture.data), fx);
 		C3D_TexFlush(&move_texture);
 		prepare_mesh_images(*fx);
+		// Keep the same reserve as indexed battlers. If memory is tight,
+		// emit the original six triangle vertices instead.
+		if (fx->ruby() && fx->particles() && !particle_quads && linearSpaceFree() >= (2u << 20) + sizeof(ParticleQuads)) {
+			particle_quads = static_cast<ParticleQuads *>(linearAlloc(sizeof(ParticleQuads)));
+			if (particle_quads) {
+				particle_quads->init();
+				GSPGPU_FlushDataCache(particle_quads, sizeof(ParticleQuads));
+			}
+		}
 		uploaded_move = fx;
 	}
 	float frame = u * fx->frames;

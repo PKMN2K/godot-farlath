@@ -161,6 +161,13 @@ bytes for its timing, scale, rotation and three positions. The largest
 page in the private pack uses 361,352 bytes of the 393,216-byte buffer.
 The added data takes 4,577,856 bytes in the stream.
 
+The 3DS renderer writes the four corners of each plain particle once.
+An index buffer draws the same two triangles in the original order.
+Batches of up to 2,048 sprites share a 24 KiB table, with a new vertex
+base for each batch. Clipped texture polygons, meshes and beam strips
+keep their triangle lists. If allocating the table would dip into the
+2 MiB reserve, the renderer keeps the six-vertex path for plain sprites.
+
 The offline converter samples the emitter volume, burst cadence and
 particle lifetime from the private bank. Child particles start at the
 parent position when the trigger fires. Field effects use the arena
@@ -890,6 +897,15 @@ It rejects ambiguous counts, missing frames, mistimed results and any
 single image held for over two refreshes on frames 58 through 61.
 The touch screen must stay out of the hash because the progress bar
 could change while the upper image is stationary.
+
+For the center-lane recording, use the same FFmpeg command. Add
+`--hashes upper.md5` to the center_frames.py command, followed by nine
+`--window START END` pairs in the trial order above. Each window starts
+on the first refresh with that move message and ends just after its
+last refresh. Include all gaps between battles in the recording.
+The check matches upper-screen changes to submissions, allows two
+refreshes of variation in total move duration and rejects any image
+that lasts more than two refreshes. Use the unedited 60 Hz capture.
 
 In a separate release recording, check the first transition from
 Surf to Scratch after launching the game. Include both moves in full.

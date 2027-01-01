@@ -364,6 +364,28 @@ struct ParticleRotation {
 };
 static_assert(sizeof(ParticleRotation) == 12, "ORF8 rotation header");
 
+// A plain sprite has four unique corners. Rebase each draw on the
+// first vertex of its batch, even when the scene stream exceeds 64K.
+struct ParticleQuads {
+	static constexpr int COUNT = 2048;
+	uint16_t indices[COUNT * 6];
+
+	void init() {
+		for (int i = 0; i < COUNT; ++i) {
+			uint16_t *q = indices + i * 6;
+			q[0] = q[3] = i * 4;
+			q[1] = i * 4 + 1;
+			q[2] = q[4] = i * 4 + 2;
+			q[5] = i * 4 + 3;
+		}
+	}
+
+	static int batch(int vertices) {
+		return vertices > COUNT * 4 ? COUNT : vertices / 4;
+	}
+};
+static_assert(ParticleQuads::COUNT * 4 <= 65536, "Particle index overflow");
+
 // A fixed random starting angle can persist for dozens of frames.
 // Index by launch for locality, but compare the final angle so a new
 // page, an animated emitter or a collision cannot reuse the wrong axes.

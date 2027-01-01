@@ -35,6 +35,30 @@
 #include <cstring>
 #include <initializer_list>
 
+static void test_particle_quads() {
+	ParticleQuads table;
+	table.init();
+	const int limit = ParticleQuads::COUNT;
+	const int corners[] = { 0, 1, 2, 0, 2, 3 };
+	for (int count : { 0, 1, limit - 1, limit, limit + 1, 2 * limit, 3 * limit + 5 }) {
+		// A previous mesh can put the base beyond 16-bit absolute indices.
+		const int base = 70001;
+		int first = base, end = base + 4 * count, expanded = 0;
+		while (first < end) {
+			int batch = ParticleQuads::batch(end - first);
+			assert(batch > 0 && batch <= limit && first + 4 * batch <= end);
+			for (int i = 0; i < 6 * batch; ++i) {
+				int vertex = first + table.indices[i];
+				assert(vertex == base + 4 * (expanded / 6) + corners[expanded % 6]);
+				++expanded;
+			}
+			first += 4 * batch;
+		}
+		assert(expanded == count * 6);
+	}
+	assert(ParticleQuads::batch(0) == 0);
+}
+
 static void test_particle_paths() {
 	float c = 1, s = 0;
 	const ParticleVector toward_eye = { 0, 0, 1 };
@@ -1366,6 +1390,7 @@ int main() {
 	test_native_curves();
 	test_particle_pages();
 	test_attack_sockets();
+	test_particle_quads();
 	test_particle_paths();
 	test_trails();
 	alignas(4) static uint8_t data[393216];
