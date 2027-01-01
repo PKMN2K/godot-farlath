@@ -24,7 +24,9 @@ def check(log, hashes, start, end):
         raise ValueError("The capture ended before the requested interval.")
     holds = [sum(1 for _ in group) for _, group in groupby(images[start:end])]
     if len(holds) != len(rows):
-        raise ValueError(f"Cannot align {len(holds)} upper images with {len(rows)} submissions. Check the capture bounds.")
+        raise ValueError(
+            f"Cannot align {len(holds)} upper images with {len(rows)} submissions. Check the capture bounds."
+        )
     impact = frames.index(60)
     print(f"Triple Surf, 100 frames in {end - start} refreshes. Pre-impact image held {holds[impact - 1]} refreshes.")
     # A stall must not simply move to the preceding pose or first reaction.

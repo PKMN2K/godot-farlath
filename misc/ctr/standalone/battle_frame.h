@@ -141,7 +141,9 @@ static inline void pack_hud(uint16_t *dst, const uint16_t *src) {
 // The area below the move name is blank until impact. Each back buffer
 // can add the result once without repainting the portrait and banner.
 struct AttackPanel {
-	enum Draw { FULL, ADD_RESULT, PROGRESS };
+	enum Draw { FULL,
+		ADD_RESULT,
+		PROGRESS };
 	struct Buffer {
 		const uint16_t *lcd;
 		bool result;
