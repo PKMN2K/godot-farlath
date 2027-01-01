@@ -5,6 +5,8 @@ import csv
 from itertools import groupby
 from pathlib import Path
 
+WINDOWS = {"Surf": 200, "Scratch": 108, "Earthquake": 220, "Bulldoze": 170, "Eruption": 220}
+
 
 def image_holds(hashes, start, end):
     if not 0 <= start < end:
@@ -15,32 +17,29 @@ def image_holds(hashes, start, end):
     return [sum(1 for _ in group) for _, group in groupby(images[start:end])]
 
 
-def check_transition(hashes, start, switch, end, next_move="Scratch"):
-    """The release build has no SD log. Use the two move messages to mark the boundary."""
-    expected_next = {"Scratch": 108, "Earthquake": 220}[next_move]
-    if not start < switch < end:
-        raise ValueError(f"Expected Surf, {next_move} and the first refresh after {next_move} in order.")
-    # Group across the boundary as well. A changing message alone must
-    # not turn a repeated upper image into two apparently short holds.
-    holds = image_holds(hashes, start, end)
+def check_turn(hashes, start, actions):
+    """Each action gives the move and the exclusive end from the lower screen."""
+    if not actions or any(a[1] >= b[1] for a, b in zip(actions, actions[1:])):
+        raise ValueError("Supply move boundaries in increasing order.")
+    # Group the entire turn first. A message change or progress bar reset
+    # must never split one frozen upper image into two short holds.
     position = start
-    for index, duration in enumerate(holds):
-        if position < switch < position + duration:
-            raise ValueError(f"The upper image did not change when {next_move} started.")
-        if position == switch:
-            print(
-                f"Last Surf image held {holds[index - 1]} refreshes. First {next_move} image held {duration} refreshes."
-            )
-        position += duration
-    for name, count, expected in (("Surf", switch - start, 200), (next_move, end - switch, expected_next)):
+    holds = iter(image_holds(hashes, start, actions[-1][1]))
+    for name, end in actions:
+        expected = WINDOWS[name]
+        count = end - position
         if abs(count - expected) > 2:
             raise ValueError(f"{name} lasted {count} refreshes. Expected about {expected}.")
-    position = start
-    for duration in holds:
-        if duration > 2:
-            name = "Surf" if position < switch else next_move
-            raise ValueError(f"{name} held one image for {duration} refreshes at recording index {position}.")
-        position += duration
+        longest = 0
+        while position < end:
+            duration = next(holds)
+            if position + duration > end:
+                raise ValueError(f"The upper image did not change after {name} at recording index {end}.")
+            if duration > 2:
+                raise ValueError(f"{name} held one image for {duration} refreshes at recording index {position}.")
+            longest = max(longest, duration)
+            position += duration
+        print(f"{name} lasted {count} refreshes. Longest hold was {longest}.")
 
 
 def check(log, hashes, start, end):
@@ -73,18 +72,24 @@ if __name__ == "__main__":
     parser.add_argument("hashes", type=Path, help="FFmpeg framemd5 of the upper screen only")
     parser.add_argument("start", type=int, help="First refresh with the Surf message, zero-based")
     parser.add_argument("end", type=int, help="First refresh after the message disappears")
+    parser.add_argument("--surf-reset", type=int, nargs="+", default=[], help="First refresh of each additional Surf")
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--scratch-end", type=int, help="For a trainer battle, first refresh after Scratch")
-    group.add_argument("--earthquake-end", type=int, help="For a trainer battle, first refresh after Earthquake")
+    for move in WINDOWS:
+        if move != "Surf":
+            group.add_argument(
+                f"--{move.lower()}-end", type=int, nargs="+", metavar="STOP", help=f"First refresh after each {move}"
+            )
     args = parser.parse_args()
-    if (args.log is None) == (args.scratch_end is None and args.earthquake_end is None):
-        parser.error("Supply the fixed-hit log or one of --scratch-end and --earthquake-end for a trainer battle.")
+    following = [
+        (move, end) for move in WINDOWS if move != "Surf" for end in getattr(args, move.lower() + "_end") or []
+    ]
+    if (args.log is None and not following) or (args.log is not None and (following or args.surf_reset)):
+        parser.error("Supply either the fixed-hit log or the end of each following move in a trainer battle.")
     try:
         with args.hashes.open(encoding="utf-8") as hashes:
-            if args.earthquake_end is not None:
-                check_transition(hashes, args.start, args.end, args.earthquake_end, "Earthquake")
-            elif args.scratch_end is not None:
-                check_transition(hashes, args.start, args.end, args.scratch_end)
+            if following:
+                surfs = [("Surf", end) for end in [*args.surf_reset, args.end]]
+                check_turn(hashes, args.start, surfs + following)
             else:
                 with args.log.open(newline="", encoding="utf-8-sig") as log:
                     check(log, hashes, args.start, args.end)

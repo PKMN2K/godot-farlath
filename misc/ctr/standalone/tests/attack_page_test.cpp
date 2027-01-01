@@ -273,9 +273,15 @@ static void test_particle_motion() {
 	assert(curve.sampled_tint(0x70ffffff, b, 4, .5f, 0) == 0x70800080);
 	assert(curve.sampled_tint(0x70ffffff, b, 4, 1, 0) == 0x700000ff);
 	curve.rgb.clock = ParticleClock::PALETTE;
+	ParticleEnvelope burst = {};
+	// A one-tick sampled track uses the actual age, even when several
+	// particles share it. A launch-specific palette stays outside the burst.
+	burst.update(0, 1, .25f, 0x70ffffff, run, &curve, b);
+	assert(burst.alpha == 56 && burst.width == 16 && burst.height == 24);
+	assert(burst.rgba == 0x70ffffff);
 	unsigned seen = 0;
 	for (unsigned j = 0; j < 24; ++j) {
-		uint32_t tint = curve.sampled_tint(0x70000000, b, 0, 0, j);
+		uint32_t tint = curve.sampled_tint(burst.rgba, b, burst.age, burst.phase, j);
 		assert(tint == curve.sampled_tint(0x70ffffff, b, 9, .95f, j));
 		assert(tint == 0x70ff0000 || tint == 0x700000ff);
 		seen |= tint;
@@ -617,6 +623,20 @@ static void test_native_curves() {
 	assert(tracks.size.sample(.5f, 0) == 10 && tracks.size.sample(.25f, 1) == -1);
 	assert(tracks.tint(0x38ffffff, .25f) == 0x38ff8000);
 	assert(tracks.tint(0x38ffffff, 1.f) == 0x3800ff00);
+	ParticleEnvelope burst = {};
+	assert(!burst.matches(0, 16));
+	burst.update(-2, 16, 2, 0x38ffffff, run, &tracks, nullptr);
+	assert(burst.matches(-2, 16) && !burst.matches(-2, 8) && !burst.matches(-1, 16));
+	assert(burst.age == 4 && burst.phase == .25f && burst.width == 160 && burst.height == -32);
+	assert(burst.rgba == 0x38ff8000 && !burst.alpha);
+	burst.update(0, 16, .125f, 0x38ffffff, run, &tracks, nullptr);
+	assert(burst.alpha == 28);
+	ParticleRun legacy = {};
+	legacy.alpha[3] = 200;
+	legacy.sx[4] = 64;
+	legacy.sy[3] = 16;
+	burst.update(0, 1, 0, 0xffffffff, legacy, nullptr, nullptr);
+	assert(burst.width == 32 && burst.height == 8 && burst.alpha == 100);
 	for (unsigned rate : { 30u, 40u, 60u }) {
 		float t = (rate * 2 / 5) * 30.f / rate;
 		assert(tracks.tint(0x38ffffff, (t - b->born) / b->life) == 0x38ff8000);

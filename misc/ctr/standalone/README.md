@@ -894,11 +894,21 @@ SWITCH and the first refresh after Earthquake as STOP.
 python3 tests/surf_capture.py upper.md5 START SWITCH --earthquake-end STOP
 ```
 
-The checks allow two refreshes of variation around the nominal windows
-of 200 for Surf, 108 for Scratch and 220 for Earthquake. They reject
-an unchanged upper image across the switch or a hold over two refreshes
-anywhere in either move. Repeat for later transitions to check reuse
-of the same two pages.
+Stress the particle renderer with three consecutive Surfs followed by
+three Bulldozes. In a private trainer test, let the three opponents
+survive the waves and act second. Mark the start of each additional
+Surf and each following move on the first refresh when the progress
+bar resets. STOP is the first refresh after the last move.
+
+```sh
+python3 tests/surf_capture.py upper.md5 SURF1 BULL1 --surf-reset SURF2 SURF3 --bulldoze-end BULL2 BULL3 STOP
+```
+
+Use `--eruption-end` in the same way for Eruption. The check allows
+two refreshes of variation per move around 200 for Surf, 108 for Scratch,
+170 for Bulldoze and 220 for Earthquake or Eruption. It rejects a hold
+over two refreshes anywhere in the turn, including a repeated upper
+image across a move boundary even if the lower message changes.
 
 When the last attack returns to the command menu, also check its final
 image up to the first refresh of the next turn. The Fight button now

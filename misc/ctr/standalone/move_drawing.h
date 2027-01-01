@@ -252,12 +252,9 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	const MoveCue &cue = fx.cues()[i];
 	const ParticleRun &run = fx.runs()[i];
 	const ParticleCurves *curves = fx.curved() ? fx.curves() + i : nullptr;
-	const ParticleRotation *turn = run.rotating() ? run.turn(fx.launches()) : nullptr;
-	const bool sampled_alpha = curves && (curves->mask & ParticleCurves::SAMPLED_ALPHA);
+	const ParticleLaunch *launches = fx.moving() ? fx.launches() : nullptr;
+	const ParticleRotation *turn = run.rotating() ? run.turn(launches) : nullptr;
 	const bool sampled_rgb = curves && (curves->mask & ParticleCurves::SAMPLED_RGB);
-	const bool keyed_alpha = curves && (curves->mask & ParticleCurves::ALPHA);
-	const bool keyed_size = curves && (curves->mask & ParticleCurves::SIZE);
-	const bool sampled_size = curves && (curves->mask & ParticleCurves::SAMPLED_SIZE);
 	unsigned length = cue.end - cue.start;
 	float time = now.frame - cue.start + now.fraction;
 	unsigned grid = fx.track()->grid;
@@ -322,28 +319,34 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	const ParticleLink *link = fx.link(i);
 	// Placement follows the absolute command clock, independent of each
 	// particle's age. Command 56 releases back to the ordinary cue path.
-	auto attached = [&](float tick) {
-		return link && tick >= 0 && tick < link->end - cue.start;
+	struct Placement {
+		Point anchor;
+		ParticleVector shift;
 	};
-	Point pivot = {};
-	if (attached(time)) {
-		pivot = emitter_pivot(fx, *link, cue.start + time, source, target, heading, sn, cs);
-	}
-	auto place = [&](AttackSample s, ParticleVector offset, float tick) {
-		if (attached(tick)) {
-			Point p = tick == time ? pivot : emitter_pivot(fx, *link, cue.start + tick, source, target, heading, sn, cs);
-			return pt(p.x + cs * offset.x + sn * offset.z, p.y + offset.y, p.z - sn * offset.x + cs * offset.z);
+	auto placement = [&](AttackSample s, float tick) -> Placement {
+		if (link && tick >= 0 && tick < link->end - cue.start) {
+			return { emitter_pivot(fx, *link, cue.start + tick, source, target, heading, sn, cs), {} };
 		}
 		const AttackKey &k = keys[s.frame];
 		const AttackKey &l = s.frame + 1 < length ? keys[s.frame + 1] : k;
-		Point anchor = between(from, to, unit(s.mix(k.link, l.link) / 4096.f));
-		float dx = s.mix(k.x, l.x) * .001f + offset.x;
-		float dy = s.mix(k.y, l.y) * .001f + offset.y;
-		float dz = s.mix(k.z, l.z) * .001f + offset.z;
+		return { between(from, to, unit(s.mix(k.link, l.link) / 4096.f)),
+			{ s.mix(k.x, l.x) * .001f, s.mix(k.y, l.y) * .001f, s.mix(k.z, l.z) * .001f } };
+	};
+	auto place = [&](const Placement &origin, ParticleVector offset) {
+		const Point &anchor = origin.anchor;
+		float dx = origin.shift.x + offset.x, dy = origin.shift.y + offset.y, dz = origin.shift.z + offset.z;
 		return pt(anchor.x + cs * dx + sn * dz, anchor.y + dy, anchor.z - sn * dx + cs * dz);
 	};
 	// The trajectory parameters are shared by every launch in a run.
 	const ParticleMotion *trajectory = fx.moving() ? (scaled ? &local_motion : fx.motions() + i) : nullptr;
+	const AttackSample stamp = AttackSample::at(time, length);
+	const AttackKey &k = keys[stamp.frame];
+	const AttackKey &l = stamp.frame + 1 < length ? keys[stamp.frame + 1] : k;
+	float local = time;
+	AttackSample sample = stamp;
+	Placement origin = placement(stamp, time);
+	ParticleEnvelope envelope = {};
+	ParticleWeights weights = {};
 	particles += run.first;
 	for (unsigned j = 0; j < run.count && cursor3d + 6 <= vertexLimit; ++j) {
 		const Particle &particle = particles[j];
@@ -353,41 +356,30 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		if (!particle.live(time)) {
 			continue;
 		}
-		float age = time - particle.born;
-		float phase = age / particle.life;
-		// Keep the midpoint for legacy one-frame envelopes. Sample tables have their own clocks.
-		float t = particle.life == 1 ? .5f : phase;
-		float opacity = sampled_alpha ? 255.f * curves->sampled_opacity(fx.launches(), age, phase)
-				: keyed_alpha		  ? 255.f * ParticleCurves::clamp_channel(curves->opacity.sample(t))
-									  : ParticleRun::sample(run.alpha, t);
-		float width, height;
-		if (sampled_size) {
-			const ParticleSize size = curves->series.sample(fx.launches(), age, phase);
-			width = 32.f * size.x;
-			height = 32.f * size.y;
-		} else {
-			width = keyed_size ? 32.f * curves->size.sample(t, 0) : ParticleRun::sample(run.sx, t);
-			height = keyed_size ? 32.f * curves->size.sample(t, 1) : ParticleRun::sample(run.sy, t);
+		if (!envelope.matches(particle.born, particle.life)) {
+			// Projectile keys advance from the first birth, while instance
+			// dimensions and attachments stay on the command clock.
+			if (cue.role == 3) {
+				local = time - particle.born + particles[0].born;
+				sample = AttackSample::at(local, length);
+				origin = placement(sample, time);
+			}
+			const AttackKey &key = keys[sample.frame];
+			const AttackKey &next = sample.frame + 1 < length ? keys[sample.frame + 1] : key;
+			envelope.update(particle.born, particle.life, time, sample.tint(key.rgba, next.rgba), run, curves, launches);
+			if constexpr (std::is_same_v<Particle, ParticleLaunch>) {
+				weights = steps.at(envelope.age, trajectory->drag);
+			}
 		}
-		if (!opacity || !width || !height) {
-			continue;
-		}
-		// A moving emitter follows its recorded path. Subsequent births
-		// advance from launch without moving the leading edge backwards.
-		float local = cue.role == 3 ? age + particles[0].born : time;
-		AttackSample sample = AttackSample::at(local, length);
 		const AttackKey &key = keys[sample.frame];
 		const AttackKey &next = sample.frame + 1 < length ? keys[sample.frame + 1] : key;
-		uint32_t rgba = sample.tint(key.rgba, next.rgba);
-		if (sampled_rgb) {
-			rgba = curves->sampled_tint(rgba, fx.launches(), age, phase, run.first + j);
-		} else if (curves) {
-			rgba = curves->tint(rgba, t);
-		}
-		unsigned alpha = unsigned(((rgba >> 24) * opacity) / 255.f + .5f);
-		if (!alpha || key.yaw >= grid * grid) {
+		unsigned alpha = envelope.alpha;
+		float width = envelope.width, height = envelope.height;
+		if (!alpha || !width || !height || key.yaw >= grid * grid) {
 			continue;
 		}
+		const float age = envelope.age, phase = envelope.phase;
+		const uint32_t rgba = sampled_rgb ? curves->sampled_tint(envelope.rgba, launches, age, phase, run.first + j) : envelope.rgba;
 		Point p, direction = {};
 		if constexpr (std::is_same_v<Particle, ParticleLaunch>) {
 			const ParticleMotion &motion = *trajectory;
@@ -398,18 +390,17 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 				local_launch = { particle.born, particle.life, particle.scale, 0, 0, { a.x, a.y, a.z }, { v.x, v.y, v.z } };
 			}
 			const ParticleLaunch &launch = scaled ? local_launch : particle;
-			auto position = [&](float at, AttackSample stamp) {
-				const ParticleWeights weights = steps.at(at, motion.drag);
-				ParticleVector offset = orbit ? orbit_steps.position(at, *orbit, launch, motion, weights)
-											  : ParticleVector{ particle.position(0, weights, motion), particle.position(1, weights, motion), particle.position(2, weights, motion) };
+			auto position = [&](float at, const Placement &at_origin, ParticleWeights at_weights) {
+				ParticleVector offset = orbit ? orbit_steps.position(at, *orbit, launch, motion, at_weights)
+											  : ParticleVector{ particle.position(0, at_weights, motion), particle.position(1, at_weights, motion), particle.position(2, at_weights, motion) };
 				if (scaled) {
 					offset = pose->transform(instance, offset, time + (at - age));
 				}
-				return place(stamp, oriented(offset, time + (at - age)), time + (at - age));
+				return place(at_origin, oriented(offset, time + (at - age)));
 			};
-			p = position(age, sample);
+			p = position(age, origin, weights);
 			if (run.facing() == ParticleRun::VELOCITY) {
-				ParticleVector v = ParticleVector::velocity(launch, motion, steps.at(age, motion.drag));
+				ParticleVector v = ParticleVector::velocity(launch, motion, weights);
 				if (scaled) {
 					v = pose->transform(instance, v, time);
 				}
@@ -418,22 +409,20 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 			} else if (run.facing() == ParticleRun::DISPLACEMENT) {
 				// Sample both endpoints in this camera and attachment frame. Birth
 				// uses the first segment, never a point before the particle existed.
-				auto prior = [&](float at) { return position(at, AttackSample::at(local + (at - age), length)); };
+				auto prior = [&](float at) {
+					const AttackSample s = AttackSample::at(local + (at - age), length);
+					return position(at, placement(s, time + (at - age)), steps.at(at, motion.drag));
+				};
 				Point last = prior(age < 1 ? 0 : age - 1);
 				Point current = age < 1 ? prior(1) : p;
 				direction = pt(current.x - last.x, current.y - last.y, current.z - last.z);
 			}
 		} else {
-			p = place(sample, { particle.position(0, phase), particle.position(1, phase), particle.position(2, phase) }, time);
+			p = place(origin, { particle.position(0, phase), particle.position(1, phase), particle.position(2, phase) });
 		}
 		float depth = view_depth(p.x, p.y, p.z);
 		float rx, ry;
 		if (run.sized()) {
-			// Position follows the projectile clock. Instance scale follows
-			// the command timeline even for particles emitted later.
-			AttackSample stamp = AttackSample::at(time, length);
-			const AttackKey &k = keys[stamp.frame];
-			const AttackKey &l = stamp.frame + 1 < length ? keys[stamp.frame + 1] : k;
 			rx = ParticleRun::radius(stamp, k.sx, l.sx, particle.scale, width);
 			ry = ParticleRun::radius(stamp, k.sy, l.sy, particle.scale, height);
 			if (!rx || !ry) {
@@ -470,8 +459,13 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 			if (!tilted) {
 				a += animated ? angles.z : sample.rotation(key.roll, next.roll);
 			}
-			ca = cosf(a);
-			sa = sinf(a);
+			if (a == 0.f) {
+				ca = 1.f;
+				sa = 0.f;
+			} else {
+				ca = cosf(a);
+				sa = sinf(a);
+			}
 		}
 		unsigned tile = cycle && cycle->count ? cycle->tile(age, particle.life, run.first + j) : key.yaw;
 		float u = (tile % grid) * side + .5f / 256, v = (tile / grid) * side + .5f / 256;
@@ -528,12 +522,14 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 			});
 			continue;
 		}
-		static const int order[] = { 0, 1, 2, 0, 2, 3 };
-		for (int n : order) {
-			bool right = (n == 1 || n == 2) != (width < 0);
-			bool bottom = (n >= 2) != (height < 0);
-			vertex(corners[n], u + (right ? w : 0), v + (bottom ? w : 0), color);
-		}
+		const float left = width < 0 ? u + w : u, right = width < 0 ? u : u + w;
+		const float top = height < 0 ? v + w : v, bottom = height < 0 ? v : v + w;
+		vertex(corners[0], left, top, color);
+		vertex(corners[1], right, top, color);
+		vertex(corners[2], right, bottom, color);
+		vertex(corners[0], left, top, color);
+		vertex(corners[2], right, bottom, color);
+		vertex(corners[3], left, bottom, color);
 	}
 }
 

@@ -939,6 +939,47 @@ struct ParticleCurves {
 };
 static_assert(sizeof(ParticleCurves) == 148, "ORF3 curve layout");
 
+// Consecutive launches in a burst often share both clocks. Keep just
+// the last envelope, local to this emitter and this draw. Per-launch
+// palette, orientation, scale and motion remain independent.
+struct ParticleEnvelope {
+	int born = 0;
+	unsigned life = 0;
+	float age, phase, width, height;
+	uint32_t rgba;
+	unsigned alpha;
+
+	bool matches(int birth, unsigned lifetime) const {
+		return life == lifetime && born == birth;
+	}
+	void update(int birth, unsigned lifetime, float time, uint32_t tint, const ParticleRun &run,
+			const ParticleCurves *curves, const ParticleLaunch *launches) {
+		born = birth;
+		life = lifetime;
+		age = time - born;
+		phase = age / life;
+		// Legacy one-frame envelopes use the midpoint. Sampled tracks have their own clocks.
+		const float t = life == 1 ? .5f : phase;
+		const unsigned mask = curves ? curves->mask : 0;
+		const float opacity = mask & ParticleCurves::SAMPLED_ALPHA ? 255.f * curves->sampled_opacity(launches, age, phase)
+				: mask & ParticleCurves::ALPHA					   ? 255.f * ParticleCurves::clamp_channel(curves->opacity.sample(t))
+																   : ParticleRun::sample(run.alpha, t);
+		if (mask & ParticleCurves::SAMPLED_SIZE) {
+			const ParticleSize size = curves->series.sample(launches, age, phase);
+			width = 32.f * size.x;
+			height = 32.f * size.y;
+		} else if (mask & ParticleCurves::SIZE) {
+			width = 32.f * curves->size.sample(t, 0);
+			height = 32.f * curves->size.sample(t, 1);
+		} else {
+			width = ParticleRun::sample(run.sx, t);
+			height = ParticleRun::sample(run.sy, t);
+		}
+		rgba = mask & ParticleCurves::COLOR ? curves->tint(tint, t) : tint;
+		alpha = unsigned(((rgba >> 24) * opacity) / 255.f + .5f);
+	}
+};
+
 // Sample the history of a travelling sprite on the same 30 Hz clock
 // as its head. The packed group gives density and lifetime. Spread at
 // most seven samples over the visible run to keep the same vertex budget.
