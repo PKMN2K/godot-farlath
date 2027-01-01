@@ -710,7 +710,8 @@ static void draw_move(const MovePresentation *fx, float u, AttackAnchor source, 
 	static unsigned uploaded_generation;
 	if (fx != uploaded_move || (fx->ruby() && uploaded_generation != attack_generation)) {
 		unsigned side = fx->ruby() ? 256 : 128;
-		if (uploaded_move && uploaded_move->ruby() != fx->ruby()) {
+		// The old page may have been evicted or partly overwritten.
+		if (uploaded_move && move_texture.width != side) {
 			release_move_texture();
 		}
 		if (!uploaded_move && !textureInit(&move_texture, side, side, 1, GPU_RGBA4)) {

@@ -484,10 +484,7 @@ static bool read_defaults();
 // Both CIA layouts keep the attack directory resident. The mixer and
 // renderer share one immutable page for the duration of AFTER_MOVE.
 // turns.h releases both references before the next combatant acts.
-struct AttackPage {
-	uint64_t offset;
-	uint32_t length;
-};
+static AttackCache attack_cache;
 static AttackPage attack_pages[MAX_MOVES][2];
 // Only metadata is resident. All phases reuse the same decode buffer.
 struct AttackVariant {
@@ -526,19 +523,32 @@ static const MovePresentation *load_attack(int id, bool charge, unsigned sequenc
 		}
 		page = { entry->offset, entry->length };
 	}
-	if (!page.length || !stream_read(page.offset, attack_buffer, page.length)) {
+	if (!page.length || stream_error) {
 		return nullptr;
 	}
-	const MovePresentation *fx = reinterpret_cast<const MovePresentation *>(attack_buffer);
-	if (!fx->valid(page.length) || !fx->ruby() || !fx->matches(moves[id].serial, charge, sequence)) {
+	int slot = attack_cache.find(page);
+	bool read = slot < 0;
+	if (read) {
+		slot = attack_cache.reserve(page.length);
+	}
+	uint8_t *dst = attack_buffer + (slot ? sizeof attack_buffer - page.length : 0);
+	if (read && !stream_read(page.offset, dst, page.length)) {
+		return nullptr;
+	}
+	const MovePresentation *fx = reinterpret_cast<const MovePresentation *>(dst);
+	if ((read && !fx->valid(page.length)) || !fx->ruby() || !fx->matches(moves[id].serial, charge, sequence)) {
 		stream_error = true;
 		return nullptr;
 	}
-	++attack_generation;
+	if (read) {
+		attack_cache.commit(slot, page);
+		++attack_generation;
+	}
 	return fx;
 }
 
 static int load_world(void) {
+	attack_cache = {};
 	uint32_t format = open_world() ? word() : 0;
 	paged_world = format == ZONE_MAGIC;
 	large_build = paged_world || format == LARGE_MAGIC;
@@ -3000,6 +3010,9 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	} else if (mode == BATTLE) {
 		battle();
 		if (playing_attack()) {
+			if (!attack_clock.limit) {
+				attack_clock.first_scene(svcGetSystemTick() * 30, SYSCLOCK_ARM11);
+			}
 			attack_clock.presented(*active_presentation);
 		}
 	} else {

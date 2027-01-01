@@ -71,10 +71,10 @@ static const float *pose_window(int id, int slot, int first) {
 	w->clip = NULL;
 	w->first = first;
 	int frames = min2(WINDOW, WINDOW_JOINTS / rig->bones);
-	// Spread moves can start several reactions on the same tick. Avoid
-	// reading a full 48 KiB window per rig while the attack clock runs.
-	// Carry the validated last sample across sequential refills.
-	if (mode == BATTLE && playing_attack()) {
+	// Spread moves can start several reactions together, then return
+	// the whole field to idle on the first scene after the final pose.
+	// Keep both transitions bounded and carry the validated overlap.
+	if (mode == BATTLE) {
 		frames = min2(frames, 3);
 	}
 	w->end = min2(clip->samples, first + frames);

@@ -728,7 +728,48 @@ static void check_uv_clipping() {
 	}
 }
 
+static void check_attack_cache() {
+	AttackCache cache = {};
+	// Two different moves, including a bank offset beyond 4 GiB.
+	const AttackPage a{ 4, 236800 }, b{ (uint64_t(1) << 32) + 4, 151424 };
+	assert(cache.find(a) < 0 && cache.find({}) < 0);
+	unsigned i = cache.reserve(a.length);
+	cache.commit(i, a);
+	assert(cache.find(a) == int(i) && cache.find({ a.offset, a.length - 4 }) < 0);
+	const unsigned j = cache.reserve(b.length);
+	assert(i != j);
+	cache.commit(j, b);
+	assert(cache.find(b) == int(j) && cache.find(a) == int(i));
+	// Protect the last hit, even if the replacement fails validation.
+	const AttackPage fit{ 17, MovePresentation::LINKED_LIMIT - a.length };
+	assert(cache.reserve(fit.length) == j);
+	assert(cache.find(b) < 0 && cache.find(fit) < 0 && cache.find(a) == int(i));
+	cache.commit(j, fit);
+	assert(cache.find(fit) == int(j) && cache.find(a) == int(i));
+	assert(cache.reserve(fit.length + 4) == j);
+	assert(cache.find(a) < 0 && cache.find(fit) < 0);
+	const AttackPage full{ 0, MovePresentation::LINKED_LIMIT };
+	cache.commit(cache.reserve(full.length), full);
+	assert(cache.find(full) >= 0);
+	cache.reserve(a.length);
+	assert(cache.find(full) < 0);
+}
+
 static void check_attack_plates() {
+	AttackPanel panel = {};
+	uint16_t lcd[3] = {};
+	for (uint64_t strike : { 12u, 14u }) {
+		for (bool impact : { false, true }) {
+			assert(!panel.reuse(lcd, strike, impact));
+			assert(!panel.reuse(lcd + 1, strike, impact));
+			assert(panel.reuse(lcd, strike, impact));
+			assert(panel.reuse(lcd + 1, strike, impact));
+		}
+	}
+	// A fresh buffer must get the portrait and the full result.
+	assert(!panel.reuse(lcd + 2, 14, true));
+	assert(panel.reuse(lcd + 2, 14, true));
+	assert(!panel.reuse(lcd, 14, true));
 	AttackPlates<8> plates = {};
 	int health[8] = { 72, 30, -1, 41, 18, -1, -1, -1 };
 	assert(!plates.reuse(9, false, health));
@@ -763,7 +804,7 @@ static void check_attack_plates() {
 				reference[j] = rgba5551(src[i]);
 			}
 		}
-		pack_attack_plates(texture, src);
+		pack_hud(texture, src);
 		assert(!memcmp(texture, reference, sizeof(texture)));
 	}
 }
@@ -814,6 +855,22 @@ static void check_attack_clock() {
 	const_cast<AttackView *>(fx.camera())[12].focus = 2;
 	AttackClock clock = {};
 	const uint64_t origin = (uint64_t(1) << 48) + 17;
+	// Slow first draws can consume at most one source frame. A normal
+	// first draw keeps subframe timing and a held input stays on zero.
+	for (unsigned setup : { 2u, 4u, 23u }) {
+		clock.restart(origin);
+		assert(!clock.advance(origin + setup, 4, fx.frames) && clock.frame == 0);
+		clock.first_scene(origin + setup, 4);
+		assert(clock.origin == origin);
+		clock.presented(fx);
+		assert(!clock.advance(origin + setup, 4, fx.frames));
+		assert(clock.frame == (setup >= 4 ? 1u : 0u));
+		assert(clock.fraction == (setup >= 4 ? 0.f : .5f));
+		clock.presented(fx);
+		clock.first_scene(origin + 100, 4);
+		assert(!clock.advance(origin + setup + 2, 4, fx.frames));
+		assert(clock.frame == 1 && clock.fraction == (setup >= 4 ? .5f : 0.f));
+	}
 	for (unsigned rate : { 30u, 40u, 60u }) {
 		clock.restart(origin);
 		for (unsigned i = 0; i < 54 * rate / 30; ++i) {
@@ -1065,6 +1122,7 @@ int main() {
 	check_particle_links();
 	check_attack_skeleton();
 	check_attack_clock();
+	check_attack_cache();
 	check_attack_plates();
 	check_pose_corners();
 	check_mesh_uv();

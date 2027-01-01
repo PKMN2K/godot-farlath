@@ -1834,22 +1834,67 @@ struct MovePresentation {
 };
 static_assert(sizeof(MovePresentation) == 32 && sizeof(MoveCue) == 20 && sizeof(MoveVertex) == 8, "MFX1 layout");
 
+// Keep the last two validated pages at opposite ends of the same
+// decode buffer when they fit. A large page can still use the full
+// allocation. Offsets and lengths come from the immutable directory.
+struct AttackPage {
+	uint64_t offset;
+	uint32_t length;
+};
+
+struct AttackCache {
+	AttackPage slots[2];
+	unsigned recent;
+
+	int find(AttackPage page) {
+		for (unsigned i = 0; i < 2; ++i) {
+			if (page.length && slots[i].offset == page.offset && slots[i].length == page.length) {
+				recent = i;
+				return i;
+			}
+		}
+		return -1;
+	}
+	// Invalidate overlapping bytes before I/O. A failed read or validation
+	// must never leave a partially overwritten page available for reuse.
+	unsigned reserve(unsigned length) {
+		unsigned index = recent ^ 1;
+		slots[index] = {};
+		if (slots[recent].length > MovePresentation::LINKED_LIMIT - length) {
+			slots[recent] = {};
+		}
+		return index;
+	}
+	void commit(unsigned index, AttackPage page) {
+		slots[index] = page;
+		recent = index;
+	}
+};
+
 // motion_clock counts hardware ticks multiplied by the source rate (30).
 // Each submitted scene releases one more source frame. Input-only refreshes
 // cannot spend that credit. A late draw uses the spare interpolated updates
 // to catch up without dropping a pose, a camera key or a particle sample.
 struct AttackClock {
-	uint64_t origin;
+	uint64_t origin, timeline;
 	unsigned frame, limit;
 	float fraction, limit_fraction;
 
 	void restart(uint64_t now) {
-		origin = now;
+		origin = timeline = now;
 		frame = limit = 0;
 		fraction = limit_fraction = 0;
 	}
+	// Initial pose reads and atlas uploads can take longer than a
+	// whole source frame. Do not spend that excess before frame zero
+	// is submitted. Keep the strike identifier stable for both LCDs.
+	void first_scene(uint64_t now, unsigned ticks) {
+		if (!limit && now > origin && now - origin > ticks) {
+			timeline = now - ticks;
+		}
+	}
 	bool advance(uint64_t now, unsigned ticks, unsigned length) {
-		uint64_t elapsed = now > origin ? now - origin : 0;
+		uint64_t elapsed = now > timeline ? now - timeline : 0;
 		uint64_t due = elapsed / ticks;
 		if (due > limit) {
 			frame = limit;

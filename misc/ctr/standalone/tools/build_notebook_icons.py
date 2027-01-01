@@ -33,7 +33,14 @@ def build(patch, tools):
         " \tif (playing_attack()) {\n",
     ).replace(
         " \t\tbattle();\n \t} else {",
-        " \t\tbattle();\n \t\tif (playing_attack()) {\n \t\t\tattack_clock.presented(*active_presentation);\n \t\t}\n \t} else {",
+        " \t\tbattle();\n"
+        " \t\tif (playing_attack()) {\n"
+        " \t\t\tif (!attack_clock.limit) {\n"
+        " \t\t\t\tattack_clock.first_scene(svcGetSystemTick() * 30, SYSCLOCK_ARM11);\n"
+        " \t\t\t}\n"
+        " \t\t\tattack_clock.presented(*active_presentation);\n"
+        " \t\t}\n"
+        " \t} else {",
     )
     # Keep the notebook mute option on the shared mixer. Its original hunk
     # used a fixed block size and a function-local queue index.

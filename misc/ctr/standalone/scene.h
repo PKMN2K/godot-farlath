@@ -396,15 +396,7 @@ static void end_scene(Pixel *lcd) {
 		vertexLimit = CAPACITY;
 		if (!reuse_plates) {
 			u16 *dst = static_cast<u16 *>(overlay.data);
-			if (attack_plates.valid) {
-				pack_attack_plates(dst, hud);
-			} else {
-				for (int x = 0; x < 400; x++) {
-					for (int y = 0; y < 240; y++) {
-						dst[tileOffset(x, 255 - y, 512)] = rgba5551(hud[lcd_index(x, y)]);
-					}
-				}
-			}
+			pack_hud(dst, hud);
 			C3D_TexFlush(&overlay);
 		}
 		flatCamera();

@@ -758,8 +758,16 @@ renderer uses the existing RGBA4 atlas. It substitutes vertex color
 for the white diffuse lighting input on barrier surfaces. This pass
 does not reproduce the entire lighting pipeline of the original game.
 
+The runtime keeps the two most recent validated attack pages at opposite
+ends of the existing 452 KiB buffer when they fit. For example, Surf and
+Scratch share the buffer. A larger move can still use the full space.
+The loader invalidates overlapping entries before reading and checks
+the move, charge and variant on every use. Replaying a cached page
+still starts a new strike, including its sound and damage display.
+
 Each play and repeated strike starts a new 30 Hz clock after the move
-loads. The integer frame drives the effect, hit display and camera.
+loads. Initial pose and texture preparation can use at most one frame
+of playback time. The integer frame drives effects, results and camera.
 Fractional ticks interpolate poses within that interval. Each submitted
 scene lets the clock advance by at most one source frame, including
 the fractional part of the sample. A held refresh still polls input
@@ -770,9 +778,12 @@ frame still gets a scene, including the impact and final pose.
 
 During attacks, the upper screen can reuse its HP and status overlay
 until the displayed HP, occupied lanes or result visibility change.
-Each new strike and each scene change invalidates the overlay. The
-texture converter clears old coverage before writing occupied tiles.
-The touch screen and move effects still update on each submitted scene.
+Each new strike and each scene change invalidates the overlay. All HUD
+uploads use the same tiled converter, including the return to commands.
+It clears old coverage before writing occupied tiles. The touch screen
+draws the full attack panel once per back buffer and redraws each when
+the result becomes visible. The progress bar and move effects update
+on every submitted scene.
 
 For animated battlers the runtime can allocate a two-byte lookup per
 triangle corner. With two more bytes per corner in GPU memory it can
@@ -783,11 +794,11 @@ without enough free GPU memory use expanded triangles. They still reuse
 skinning calculations when the first lookup fits. If neither table
 fits, the renderer poses each corner independently.
 
-Streamed clips use the existing 48 KiB per lane. While an attack plays,
+Streamed clips use the existing 48 KiB per lane. Throughout battle,
 each refill reads at most three samples and reuses the last validated
-sample where the windows overlap. This limits the read cost when
-several targets start reacting together. Outside attacks a window
-can still hold up to 16 samples, depending on the rig.
+sample where the windows overlap. This limits reads when several
+targets react and when they return to idle together. Outside battle
+a window can still hold up to 16 samples, depending on the rig.
 
 On the regular-checks results screen hold L, R and X and press Select.
 The diagnostic runs Scratch, Needle Arm, Hyper Beam and Ice Punch in
@@ -807,6 +818,14 @@ interpolated pose changes. Require a consecutive sequence
 from zero through the last frame. Check the result at impact. Time
 the attack message separately in the dual-screen recording. A higher
 sample count alone does not establish the correct playback speed.
+
+At 60 Hz, the nominal window for Surf is 200 refreshes. Check all 100
+frames, the first visible result on frame 60 and how long the final
+image stays up. For a release check, repeat Surf in a trainer triple
+battle with another move between uses. Compare the same team and inputs
+in both builds. When two consecutive messages are identical, separate
+the moves at the progress bar reset. Include the time spent waiting for
+the next scene in the measured window.
 
 ### Skeletal motion for attack models
 
@@ -1051,7 +1070,7 @@ The standard compiler reads the active project's six data tables and referenced 
 
 Both CIA modes use the little-endian MTEZ header. Its 36 bytes contain the magic, eight-byte build ID, 64-bit stream and audio lengths, 32-bit resident length and 32-bit storage mode. Mode 0 appends the stream to world.bin in a single RomFS, up to 1.5 GiB including 1 GiB of IMA audio. Mode 1 uses secondary NCCHs and PCM. The runtime also recognizes earlier unpaged worlds and MTEL.
 
-The resident prefix includes battle tables, map metadata, event kinds and references, evolution rules and indexes. The stream contains audio, partners, field art, map pages and trainer weights and poses, in order. The ARM reader checks the final offset and validates page contents when fetched. The three-page cache keeps the current map and the first two unique outgoing warp targets. The renderer keeps current terrain and actor meshes, reuses shared resources on transitions, and reads at most eight pose samples per window.
+The resident prefix includes battle tables, map metadata, event kinds and references, evolution rules and indexes. The stream contains audio, partners, field art, map pages and trainer weights and poses, in order. The ARM reader checks the final offset and validates page contents when fetched. The three-page cache keeps the current map and the first two unique outgoing warp targets. The renderer keeps current terrain and actor meshes, reuses shared resources on transitions, and reads at most three pose samples per window in battle or up to 16 outside battle.
 
 **Build → Memory Usage Monitor…** measures the same compiler output without rendering audio or packaging a CIA. The CLI prints the report as JSON on the last line. Page sizes exclude allocator overhead. Texture estimates include power-of-two rounding and exclude the engine's fixed buffers.
 

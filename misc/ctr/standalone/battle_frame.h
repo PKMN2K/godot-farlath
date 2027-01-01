@@ -103,7 +103,7 @@ static inline uint16_t rgba5551(uint16_t c) {
 // The LCD stores columns from bottom to top. Row zero in memory maps
 // to row 16 in the padded texture. Walk one column of each 8x8 tile at
 // a time, clearing old coverage even when an entire HP bar disappears.
-static inline void pack_attack_plates(uint16_t *dst, const uint16_t *src) {
+static inline void pack_hud(uint16_t *dst, const uint16_t *src) {
 	static constexpr unsigned rows[] = { 0, 2, 8, 10, 32, 34, 40, 42 };
 	memset(dst, 0, 512 * 256 * sizeof(uint16_t));
 	for (unsigned x = 0; x < 400; ++x) {
@@ -119,6 +119,29 @@ static inline void pack_attack_plates(uint16_t *dst, const uint16_t *src) {
 		}
 	}
 }
+
+// During a strike only the progress bar moves on the lower screen.
+// Each LCD back buffer needs its own complete draw, including the
+// first time the result becomes visible. A new strike has a new origin.
+struct AttackPanel {
+	const uint16_t *buffers[2];
+	uint64_t origin;
+	bool result;
+
+	bool reuse(const uint16_t *lcd, uint64_t start, bool visible) {
+		if (origin != start || result != visible) {
+			buffers[0] = buffers[1] = nullptr;
+			origin = start;
+			result = visible;
+		}
+		if (lcd == buffers[0] || lcd == buffers[1]) {
+			return true;
+		}
+		buffers[1] = buffers[0];
+		buffers[0] = lcd;
+		return false;
+	}
+};
 
 // Only the displayed HP, the occupied lanes and the result can change
 // within an attack beat. Every strike restarts the clock. Other scenes

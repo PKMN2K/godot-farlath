@@ -253,6 +253,10 @@ static void field_pages(void) {
 static bool attack_result_visible() {
 	return !playing_attack() || (fight.strike + 1 >= move_hits && attack_clock.frame >= active_presentation->impact);
 }
+static void combat_progress() {
+	rect(bottom, 18, 207, 284, 2, INK);
+	rect(bottom, 18, 207, (int)(284 * progress()), 2, MINT);
+}
 static void combat_hud(void) {
 	if (phase == REGISTER && attempt.first) {
 		dex_page(enemy.id, true);
@@ -287,8 +291,7 @@ static void combat_hud(void) {
 			meter(bottom, 62, 185, 196, p->xp, growth(p));
 		}
 	}
-	rect(bottom, 18, 207, 284, 2, INK);
-	rect(bottom, 18, 207, (int)(284 * progress()), 2, MINT);
+	combat_progress();
 	if (!playing_attack()) {
 		center(bottom, 160, 221, "A or tap to advance", 1, CYAN, 44);
 	}
@@ -428,8 +431,13 @@ static void command_art(void) {
 	}
 }
 static void battle(void) {
+	static AttackPanel panel_cache;
 	duel_scene();
-	rect(bottom, 0, 0, 320, 240, NIGHT);
+	const bool attack = arena_active && playing_attack() && !arrival_samples;
+	const bool reuse = attack && panel_cache.reuse(bottom, attack_clock.origin, attack_result_visible());
+	if (!reuse) {
+		rect(bottom, 0, 0, 320, 240, NIGHT);
+	}
 	if (arrival_samples) {
 		center(bottom, 160, 80, trainer_id < 0 ? "Wild encounter" : trainers[trainer_id].name, 2, GOLD, 24);
 		center(bottom, 160, 114, "Get ready!", 2, WHITE, 24);
@@ -445,6 +453,10 @@ static void battle(void) {
 		if (phase != ARRIVE_FOE && (lead.hp || phase == ACT || phase == RESIDUAL)) {
 			battle_stats(&lead, 216, 179, true);
 		}
+	}
+	if (reuse) {
+		combat_progress();
+		return;
 	}
 	char s[100];
 	if (menu == COMMAND && !phase) {
