@@ -32,6 +32,7 @@
 #define SUMMARY_VIEW_H
 
 #include <math.h>
+#include <stdint.h>
 
 // Fit the first posed mesh in the space between the party strip and the
 // nameplate. Keep this projection fixed through both idles and page changes.
@@ -41,11 +42,11 @@ struct SummaryView {
 	int top, foot_x, foot_y, radius;
 
 	template <typename Vertex>
-	void fit(const Vertex *vertices, int count, int strip_bottom) {
+	void fit(const Vertex *vertices, int count, int strip_bottom, const uint16_t *indices = nullptr) {
 		const float s = sinf(yaw), c = cosf(yaw), e = sinf(pitch), h = cosf(pitch);
 		float left = 1e6f, right = -1e6f, low = 1e6f, high = -1e6f;
 		for (int i = 0; i < count; ++i) {
-			const auto &p = vertices[i].p;
+			const auto &p = vertices[indices ? indices[i] : i].p;
 			const float z = s * p.x + c * p.z;
 			const float w = distance - h * z - e * p.y;
 			const float x = (c * p.x - s * p.z) / w;
@@ -67,7 +68,7 @@ struct SummaryView {
 		// A long tail can put the feet well away from the bounding-box center.
 		float min_x = right, max_x = left;
 		for (int i = 0; i < count; ++i) {
-			const auto &p = vertices[i].p;
+			const auto &p = vertices[indices ? indices[i] : i].p;
 			const float z = s * p.x + c * p.z;
 			const float w = distance - h * z - e * p.y;
 			if ((h * p.y - e * z) / w > low + .055f * (high - low)) {

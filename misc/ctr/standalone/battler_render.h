@@ -391,16 +391,24 @@ static bool render(int id, int start, unsigned slot, float sample, bool shiny,
 				uniform(locPaint, 0, 0, 1.f / 255, 0);
 			}
 			const bool mapped = !hull && (s.flags & BIND_NORMAL);
-			surface_light(!hull && !effect && (meshes[id].normals || mapped), mapped);
-			if (mapped && meshes[id].normals && start != meshes[id].start) {
-				// Match each deformed corner with its original extrusion.
-				// Keep both sources read-only so opposite lanes can share a pose.
+			const Mesh &mesh = meshes[id];
+			surface_light(!hull && !effect && (mesh.normals || mapped), mapped);
+			if (mesh.indices || (mapped && mesh.normals && start != mesh.start)) {
+				// Keep each deformed corner paired with its bind normal.
+				// Indices are relative to the whole pose, even for a
+				// surface that starts partway through the triangle list.
+				int base_corner = mesh.indices ? 0 : first - start;
 				C3D_BufInfo pair;
 				BufInfo_Init(&pair);
-				BufInfo_Add(&pair, stream + first, sizeof(WorldVertex), 3, 0x210);
-				BufInfo_Add(&pair, &stream[meshes[id].start + (first - start)].rgba, sizeof(WorldVertex), 1, 3);
+				BufInfo_Add(&pair, stream + start + base_corner, sizeof(WorldVertex), 3, 0x210);
+				BufInfo_Add(&pair, &stream[mesh.start + base_corner].rgba, sizeof(WorldVertex), 1, 3);
 				C3D_SetBufInfo(&pair);
-				draw(0, s.count, maps[0]);
+				if (mesh.indices) {
+					C3D_TexBind(0, maps[0]);
+					C3D_DrawElements(GPU_TRIANGLES, s.count, C3D_UNSIGNED_SHORT, mesh.indices + (first - start));
+				} else {
+					draw(0, s.count, maps[0]);
+				}
 				C3D_SetBufInfo(&default_stream);
 			} else if (core && s.alpha == 0x3361 && !s.unit[1].image) {
 				float time = haze ? -(frame % 48) / 48.f : offset[3 * i].u;

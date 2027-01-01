@@ -72,7 +72,7 @@ static AttackAnchor attack_contact(int id, BattlePose pose, float size, float x,
 			const Point &rest = stream[mesh.start + j].p;
 			front = fmaxf(front, rest.z - fabsf(rest.x) * .5f);
 		}
-		const Point &p = stream[start + j].p;
+		const Point &p = stream[start + mesh.corner(j)].p;
 		sum.x += p.x;
 		sum.y += p.y;
 		sum.z += p.z;
@@ -93,7 +93,7 @@ static AttackAnchor attack_contact(int id, BattlePose pose, float size, float x,
 		for (int j = 0; j < mesh.n; j += stride) {
 			const Point &rest = stream[mesh.start + j].p;
 			if (rest.z - fabsf(rest.x) * .5f >= front - .08f) {
-				const Point &p = stream[start + j].p;
+				const Point &p = stream[start + mesh.corner(j)].p;
 				tip.x += p.x;
 				tip.y += p.y;
 				tip.z += p.z;

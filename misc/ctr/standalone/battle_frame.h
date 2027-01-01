@@ -57,6 +57,45 @@ static void index_pose_corners(uint16_t *source, const Vertex *rest, const Weigh
 	}
 }
 
+// Build the GPU triangle list once for an animated partner. Indices
+// refer to original corners so the second attribute stream can still
+// read the matching bind normal. The scratch links become the compact
+// list of corners the CPU must pose. Preserve every UV and color seam.
+template <class Vertex, class Weights>
+static int index_battler(uint16_t *indices, uint16_t *work, const Vertex *rest, const Weights *skin, int count) {
+	uint16_t buckets[4096];
+	memset(buckets, 0xff, sizeof(buckets));
+	for (int i = 0; i < count; ++i) {
+		const auto &p = rest[i].p;
+		uint32_t x = int(p.x * 1024), y = int(p.y * 1024), z = int(p.z * 1024);
+		unsigned bucket = ((x * 73856093u) ^ (y * 19349663u) ^ (z * 83492791u) ^ (rest[i].rgba * 2654435761u)) >> 20;
+		unsigned j = buckets[bucket];
+		// Bound lookup cost on meshes with many seams at one point.
+		for (int probe = 0; j != UINT16_MAX; ++probe) {
+			if (probe == 16) {
+				j = UINT16_MAX;
+				break;
+			}
+			if (!memcmp(rest + i, rest + j, sizeof(Vertex)) && !memcmp(skin + i, skin + j, sizeof(Weights))) {
+				break;
+			}
+			j = work[j];
+		}
+		if (j == UINT16_MAX) {
+			work[i] = buckets[bucket];
+			buckets[bucket] = j = i;
+		}
+		indices[i] = j;
+	}
+	int n = 0;
+	for (int i = 0; i < count; ++i) {
+		if (indices[i] == i) {
+			work[n++] = i;
+		}
+	}
+	return n;
+}
+
 static inline uint16_t rgba5551(uint16_t c) {
 	return c ? ((c & 0xffc0) | ((c & 31) << 1) | 1) : 0;
 }

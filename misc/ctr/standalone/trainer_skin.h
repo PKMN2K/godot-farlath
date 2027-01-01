@@ -56,10 +56,14 @@ static const float *pose_window(int id, int slot, int first) {
 		return NULL;
 	}
 	int second = min2(clip->samples - 1, first + 1);
+	const float *overlap = nullptr;
 	for (int i = 0; i < LANES; i++) {
 		const Window *w = windows + i;
-		if (w->clip == clip && first >= w->first && second < w->end) {
-			return w->values + (first - w->first) * stride;
+		if (w->clip == clip && first >= w->first && first < w->end) {
+			overlap = w->values + (first - w->first) * stride;
+			if (second < w->end) {
+				return overlap;
+			}
 		}
 	}
 	Window *w = windows + next;
@@ -67,13 +71,24 @@ static const float *pose_window(int id, int slot, int first) {
 	w->clip = NULL;
 	w->first = first;
 	int frames = min2(WINDOW, WINDOW_JOINTS / rig->bones);
+	// Spread moves can start several reactions on the same tick. Avoid
+	// reading a full 48 KiB window per rig while the attack clock runs.
+	// Carry the validated last sample across sequential refills.
+	if (mode == BATTLE && playing_attack()) {
+		frames = min2(frames, 3);
+	}
 	w->end = min2(clip->samples, first + frames);
-	int n = (w->end - first) * stride;
-	if (!stream_read(partner_data[id].clip[slot] + first * stride * sizeof(float), w->values, n * sizeof(float))) {
+	if (overlap) {
+		memmove(w->values, overlap, stride * sizeof(float));
+	}
+	int from = first + (overlap != nullptr);
+	float *dst = w->values + (from - first) * stride;
+	int n = (w->end - from) * stride;
+	if (!stream_read(partner_data[id].clip[slot] + from * stride * sizeof(float), dst, n * sizeof(float))) {
 		return NULL;
 	}
 	for (int i = 0; i < n; i++) {
-		if (!(w->values[i] >= -100000 && w->values[i] <= 100000)) {
+		if (!(dst[i] >= -100000 && dst[i] <= 100000)) {
 			stream_error = true;
 			return NULL;
 		}
@@ -84,10 +99,10 @@ static const float *pose_window(int id, int slot, int first) {
 
 // Resolve while the exact interpolated palette and corners are both live.
 // Cache in model space so two lanes sharing a pose keep their own transforms.
-static Point posed_socket(const AttackSocket &socket, const WorldVertex *vertices, const float *palette) {
+static Point posed_socket(const AttackSocket &socket, const WorldVertex *vertices, const float *palette, const Mesh *mesh = nullptr) {
 	if (socket.second != AttackSocket::JOINT) {
-		const Point &a = vertices[socket.first].p;
-		const Point &b = vertices[socket.second].p;
+		const Point &a = vertices[mesh ? mesh->corner(socket.first) : socket.first].p;
+		const Point &b = vertices[mesh ? mesh->corner(socket.second) : socket.second].p;
 		return pt((a.x + b.x) * .5f, (a.y + b.y) * .5f, (a.z + b.z) * .5f);
 	}
 	const float *m = palette + 12 * socket.first;
@@ -135,9 +150,11 @@ static int skin_vertices(int id, int slot, float sample) {
 	const WorldVertex *rest = stream + mesh->start;
 	WorldVertex *out = stream + start;
 	const uint16_t *source = mesh->pose_source;
-	for (int i = 0; i < mesh->n; i++) {
+	int count = mesh->indices ? mesh->unique : mesh->n;
+	for (int k = 0; k < count; k++) {
+		int i = mesh->indices ? source[k] : k;
 		const WorldVertex *src = rest + i;
-		if (source && source[i] != i) {
+		if (!mesh->indices && source && source[i] != i) {
 			const WorldVertex &posed = out[source[i]];
 			// Keep UVs and unlit face colors per corner. Material effect
 			// colors are applied to the expanded range below, as usual.
@@ -194,10 +211,10 @@ static int skin_vertices(int id, int slot, float sample) {
 		SkinRange &range = frame_skins[skin_count++];
 		range = { clip, sample, start, {}, {} };
 		if (rig->mouth) {
-			range.mouth = posed_socket(*rig->mouth, stream + start, palette);
+			range.mouth = posed_socket(*rig->mouth, stream + start, palette, mesh);
 		}
 		if (rig->contact) {
-			range.contact = posed_socket(*rig->contact, stream + start, palette);
+			range.contact = posed_socket(*rig->contact, stream + start, palette, mesh);
 		}
 	}
 	return start;

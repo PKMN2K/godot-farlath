@@ -187,7 +187,7 @@ static const Mesh *idle_bounds(int art_id) {
 			break;
 		}
 		for (int i = 0; i < m->n; ++i) {
-			Point p = stream[start + i].p;
+			Point p = stream[start + m->corner(i)].p;
 			low = fminf(low, p.y);
 			high = fmaxf(high, p.y);
 			r2 = fmaxf(r2, p.x * p.x + p.z * p.z);
@@ -277,7 +277,7 @@ static LandingBounds landing_bounds(bool group, bool player_side, int id, float 
 	}
 	LandingBounds shape = { 0 };
 	for (int i = 0; i < meshes[art_id].n; i++) {
-		Point v = stream[start + i].p;
+		Point v = stream[start + meshes[art_id].corner(i)].p;
 		shape.low = fminf(shape.low, v.y);
 		shape.high = fmaxf(shape.high, v.y);
 		shape.radius = fmaxf(shape.radius, v.x * v.x + v.z * v.z);
@@ -420,7 +420,7 @@ static void fit_attack(float u) {
 		// Bound the projection cost independently of triangle count.
 		int n = meshes[art_id].n, stride = (n + 511) / 512;
 		for (int j = 0; j < n; j += stride) {
-			const Point &p = stream[start + j].p;
+			const Point &p = stream[start + meshes[art_id].corner(j)].p;
 			float x = origin.x - camX + c * p.x + s * p.z;
 			float y = origin.y - camY + size * p.y;
 			float z = origin.z - camZ + c * p.z - s * p.x;

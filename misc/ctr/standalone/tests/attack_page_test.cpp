@@ -787,6 +787,18 @@ static void check_pose_corners() {
 	assert(source[3] == 3 && source[4] == 3 && source[5] == 5 && source[6] == 5);
 	index_pose_corners(source, rest, weights, 7, false);
 	assert(source[2] == 0 && source[3] == 3);
+
+	// GPU indices must preserve UVs as well as colors and skinning.
+	uint16_t indices[7];
+	assert(index_battler(indices, source, rest, weights, 7) == 5);
+	const uint16_t expected[] = { 0, 1, 2, 3, 3, 5, 5 };
+	const uint16_t unique[] = { 0, 1, 2, 3, 5 };
+	assert(!memcmp(indices, expected, sizeof(expected)));
+	assert(!memcmp(source, unique, sizeof(unique)));
+	// Find an exact match behind two distinct vertices in one bucket.
+	weights[4] = 1;
+	assert(index_battler(indices, source, rest, weights, 7) == 5);
+	assert(indices[4] == 0 && indices[6] == 5);
 }
 
 static void check_attack_clock() {
@@ -816,19 +828,36 @@ static void check_attack_clock() {
 		assert(clock.advance(origin + 216, 4, fx.frames));
 		assert(clock.progress(fx.frames) == 1);
 	}
-	// Force a stall long enough to expire the entire page. Held input
-	// updates do not release a milestone. Playback order is independent of
-	// cue order and the final key is displayed before the page retires.
+	// Even a stall longer than the page must submit the entire sequence.
+	// Input-only ticks cannot consume the next pose or finish early.
 	clock.restart(origin);
 	assert(!clock.advance(origin - 1, 4, fx.frames));
-	for (unsigned expected : { 0u, 12u, 13u, 20u, 25u, 33u, 53u }) {
+	for (unsigned expected = 0; expected < fx.frames; ++expected) {
 		for (unsigned hold = 0; hold < 3; ++hold) {
-			assert(!clock.advance(origin + 1000 + hold, 4, fx.frames));
+			assert(!clock.advance(origin + 1000 + hold + 3 * expected, 4, fx.frames));
 			assert(clock.frame == expected && clock.fraction == 0);
 		}
 		clock.presented(fx);
 	}
-	assert(clock.advance(origin + 1020, 4, fx.frames));
+	assert(clock.advance(origin + 1200, 4, fx.frames));
+	// Keep a single clock across a missed render and catch up on spare
+	// refreshes. Another advance without a draw must use the same ceiling.
+	clock.restart(origin);
+	for (unsigned tick : { 0u, 2u, 11u, 12u, 14u, 16u }) {
+		assert(!clock.advance(origin + tick, 4, fx.frames));
+		if (tick == 11) {
+			assert(clock.frame == 1 && clock.fraction == .5f);
+			assert(!clock.advance(origin + 12, 4, fx.frames));
+			assert(clock.frame == 1 && clock.fraction == .5f);
+		}
+		if (tick == 12) {
+			assert(clock.frame == 2 && clock.fraction == .5f);
+		}
+		if (tick >= 14) {
+			assert(clock.frame == tick / 4 && clock.fraction == float(tick % 4) / 4);
+		}
+		clock.presented(fx);
+	}
 	clock.restart(origin + 1030);
 	assert(clock.progress(fx.frames) == 0 && !clock.limit);
 	fx.frames = 1;

@@ -760,12 +760,13 @@ does not reproduce the entire lighting pipeline of the original game.
 
 Each play and repeated strike starts a new 30 Hz clock after the move
 loads. The integer frame drives the effect, hit display and camera.
-Fractional ticks interpolate poses within that interval. On a held
-refresh, input can advance to the next cue or contact but cannot retire
-it until a scene is submitted. Under load the renderer can skip
-intermediate poses to recover the original tempo. It preserves cue
-starts, camera cuts, contact and the last frame. Captures can still differ by a
-refresh or more when the console misses its drawing deadline.
+Fractional ticks interpolate poses within that interval. Each submitted
+scene lets the clock advance by at most one source frame, including
+the fractional part of the sample. A held refresh still polls input
+but cannot release another frame. After a slow draw the renderer can
+catch up by using spare refreshes for whole poses. If drawing stays
+below 30 scenes per second, the attack takes longer. Every source
+frame still gets a scene, including the impact and final pose.
 
 During attacks, the upper screen can reuse its HP and status overlay
 until the displayed HP, occupied lanes or result visibility change.
@@ -773,12 +774,20 @@ Each new strike and each scene change invalidates the overlay. The
 texture converter clears old coverage before writing occupied tiles.
 The touch screen and move effects still update on each submitted scene.
 
-When loading battlers, the runtime can spend two bytes per triangle
-corner to reuse skinning calculations within a single pose. Positions,
-weights, joint indices and any painted normals must match. Each corner
-keeps its own UVs and material colors. If allocation fails, the renderer
-skins each corner independently. Streamed clips fit up to 16 samples in
-the existing 48 KiB per lane, with fewer samples for larger rigs.
+For animated battlers the runtime can allocate a two-byte lookup per
+triangle corner. With two more bytes per corner in GPU memory it can
+pose and draw shared vertices by index. Position, skin weights, joints,
+UVs and packed normal or color must match exactly. Surface order and
+attack attachment points stay unchanged. Emitter meshes and systems
+without enough free GPU memory use expanded triangles. They still reuse
+skinning calculations when the first lookup fits. If neither table
+fits, the renderer poses each corner independently.
+
+Streamed clips use the existing 48 KiB per lane. While an attack plays,
+each refill reads at most three samples and reuses the last validated
+sample where the windows overlap. This limits the read cost when
+several targets start reacting together. Outside attacks a window
+can still hold up to 16 samples, depending on the rig.
 
 On the regular-checks results screen hold L, R and X and press Select.
 The diagnostic runs Scratch, Needle Arm, Hyper Beam and Ice Punch in
@@ -794,8 +803,8 @@ all 56,589 source frames across 660 pages.
 For a playback comparison, use the same project, emulator clock and
 camera settings for both builds. Count unique source frame numbers
 within each sequence. Count a repeated sample only once, even if the
-interpolated pose changes. Check that the first and last frames, every
-cue start, every camera cut and the result frame remain present. Time
+interpolated pose changes. Require a consecutive sequence
+from zero through the last frame. Check the result at impact. Time
 the attack message separately in the dual-screen recording. A higher
 sample count alone does not establish the correct playback speed.
 

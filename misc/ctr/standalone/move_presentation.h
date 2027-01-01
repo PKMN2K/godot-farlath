@@ -1835,52 +1835,39 @@ struct MovePresentation {
 static_assert(sizeof(MovePresentation) == 32 && sizeof(MoveCue) == 20 && sizeof(MoveVertex) == 8, "MFX1 layout");
 
 // motion_clock counts hardware ticks multiplied by the source rate (30).
-// Split at the integer frame before interpolation so cuts, births and hit
-// tests share an exact boundary. After a slow draw, catch up to the
-// sound clock without retiring a cue, cut or impact before a render.
+// Each submitted scene releases one more source frame. Input-only refreshes
+// cannot spend that credit. A late draw uses the spare interpolated updates
+// to catch up without dropping a pose, a camera key or a particle sample.
 struct AttackClock {
 	uint64_t origin;
 	unsigned frame, limit;
-	float fraction;
+	float fraction, limit_fraction;
 
 	void restart(uint64_t now) {
 		origin = now;
 		frame = limit = 0;
-		fraction = 0;
+		fraction = limit_fraction = 0;
 	}
 	bool advance(uint64_t now, unsigned ticks, unsigned length) {
 		uint64_t elapsed = now > origin ? now - origin : 0;
 		uint64_t due = elapsed / ticks;
 		if (due > limit) {
 			frame = limit;
-			fraction = 0;
+			fraction = limit_fraction;
 		} else {
 			frame = unsigned(due);
 			fraction = float(elapsed % ticks) / ticks;
+			if (frame == limit && fraction > limit_fraction) {
+				fraction = limit_fraction;
+			}
 		}
 		return frame >= length;
 	}
-	// A 40 FPS hold runs input but never reaches this point. Protect the
-	// endpoints, cuts, contact and even a one-frame effect. Do not
-	// stretch the whole animation when only the in-between poses are late.
 	void presented(const MovePresentation &fx) {
-		limit = frame + 1 < fx.frames ? fx.frames - 1 : fx.frames;
-		if (frame < fx.impact && fx.impact < limit) {
-			limit = fx.impact;
-		}
-		for (unsigned i = 0; i < fx.count && limit > frame + 1; ++i) {
-			unsigned start = fx.cues()[i].start;
-			if (frame < start && start < limit) {
-				limit = start;
-			}
-		}
-		const AttackView *keys = fx.camera();
-		for (unsigned i = frame + 1; i < limit; ++i) {
-			if (keys[i].focus != keys[i - 1].focus) {
-				limit = i;
-				break;
-			}
-		}
+		limit = frame + 1;
+		// Never advance more than one pose, even across a fractional
+		// sample. The final pose has no following key to interpolate.
+		limit_fraction = limit < fx.frames ? fraction : 0;
 	}
 	AttackSample sample(unsigned length) const {
 		return frame + 1 < length ? AttackSample{ frame, fraction } : AttackSample{ length - 1, 0 };

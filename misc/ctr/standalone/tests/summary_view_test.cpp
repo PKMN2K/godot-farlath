@@ -70,6 +70,14 @@ int main() {
 	for (int strip : { 0, 45, 63 }) {
 		check(tall, 3, strip);
 		check(wide, 3, strip);
+		// Holes left by a shared pose must never affect framing or shadow.
+		const Vertex shared[] = { wide[0], wide[1], { { 70, -20, 0 } }, wide[2] };
+		const uint16_t indices[] = { 0, 1, 0, 3 };
+		SummaryView expected, actual;
+		expected.fit(wide, 3, strip);
+		actual.fit(shared, 4, strip, indices);
+		assert(expected.lens == actual.lens && expected.vertical == actual.vertical && expected.horizontal == actual.horizontal);
+		assert(expected.foot_x == actual.foot_x && expected.foot_y == actual.foot_y && expected.radius == actual.radius);
 	}
 	return 0;
 }

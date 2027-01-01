@@ -1787,24 +1787,32 @@ static void exercise_attack_sockets() {
 		REQUIRE(start >= 0 && skin_count == 1);
 		if (start >= 0 && skin_count == 1) {
 			REQUIRE(skin_vertices(key, slot, sample) == start && skin_count == 1);
+			Mesh &mesh = meshes[key];
 			const Point &p = frame_skins[0].mouth;
 			if (rig.mouth->second != AttackSocket::JOINT) {
-				const Point &a = stream[start + rig.mouth->first].p;
-				const Point &b = stream[start + rig.mouth->second].p;
+				const Point &a = stream[start + mesh.corner(rig.mouth->first)].p;
+				const Point &b = stream[start + mesh.corner(rig.mouth->second)].p;
 				REQUIRE(p.x == (a.x + b.x) * .5f && p.y == (a.y + b.y) * .5f && p.z == (a.z + b.z) * .5f);
 			}
 			// Compare a fractional sample with the original per-corner
 			// path. Bypass the pose cache as well as the corner lookup.
-			Mesh &mesh = meshes[key];
 			uint16_t *lookup = mesh.pose_source;
+			uint16_t *indices = mesh.indices;
 			REQUIRE(lookup);
 			SkinRange saved = frame_skins[0];
 			int next = cursor3d;
 			skin_count = 0;
 			mesh.pose_source = nullptr;
+			mesh.indices = nullptr;
 			int reference = skin_vertices(key, slot, sample);
 			mesh.pose_source = lookup;
-			REQUIRE(reference >= 0 && !memcmp(stream + reference, stream + start, mesh.n * sizeof(WorldVertex)));
+			mesh.indices = indices;
+			bool identical = reference >= 0;
+			for (int i = 0; i < mesh.n && identical; ++i) {
+				int j = mesh.corner(i);
+				identical = j <= i && mesh.corner(j) == j && !memcmp(stream + reference + i, stream + start + j, sizeof(WorldVertex));
+			}
+			REQUIRE(identical);
 			REQUIRE(skin_count == 1 && !memcmp(&saved.mouth, &frame_skins[0].mouth, sizeof(Point)));
 			REQUIRE(skin_count == 1 && !memcmp(&saved.contact, &frame_skins[0].contact, sizeof(Point)));
 			cursor3d = next;
@@ -2254,29 +2262,17 @@ static void exercise_ruby_attacks() {
 	REQUIRE(arena_hp(FOES, 0) == fight.hits[FOES].hp[0] && arena_hp(FOES, 1) == hp);
 	REQUIRE(!replay_strike() && target->p.hp == hp && unit_at(0)->p.pp[0] == pp);
 	REQUIRE(!attack_result_visible());
-	// No unrendered refresh can retire a cue, even on a late update.
+	// Force every frame late, including the multi-hit transition. Input
+	// without a submitted scene cannot consume a second frame.
 	const auto &timed = *active_presentation;
 	const auto late = attack_clock.origin + uint64_t(timed.frames + 1) * SYSCLOCK_ARM11;
-	bool exact = true, contact = false;
 	for (unsigned i = 0; i < timed.frames; ++i) {
-		unsigned f = attack_clock.frame;
-		contact |= f == timed.impact;
-		exact &= attack_result_visible() == (f >= timed.impact);
+		REQUIRE(!attack_clock.advance(late, SYSCLOCK_ARM11, timed.frames));
+		REQUIRE(attack_clock.frame == i && attack_result_visible() == (i >= timed.impact));
 		attack_clock.presented(timed);
-		if (attack_clock.advance(late, SYSCLOCK_ARM11, timed.frames)) {
-			exact &= f + 1 == timed.frames;
-			break;
-		}
-		exact &= attack_clock.frame > f;
-		for (unsigned j = 0; j < timed.count; ++j) {
-			unsigned start = timed.cues()[j].start;
-			exact &= start <= f || start >= attack_clock.frame;
-		}
-		for (unsigned j = f + 1; j < attack_clock.frame; ++j) {
-			exact &= timed.camera()[j].focus == timed.camera()[j - 1].focus;
-		}
+		REQUIRE(attack_clock.advance(late, SYSCLOCK_ARM11, timed.frames) == (i + 1 == timed.frames));
 	}
-	REQUIRE(exact && contact && attack_clock.frame == timed.frames);
+	REQUIRE(attack_clock.frame == timed.frames);
 	REQUIRE(attack_result_visible());
 	fixture(0, 1);
 	int prior_abilities = num_abilities;

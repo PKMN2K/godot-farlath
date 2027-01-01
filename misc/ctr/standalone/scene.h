@@ -59,6 +59,12 @@ typedef struct {
 	C3D_Tex *tex;
 	bool normals;
 	uint16_t *pose_source;
+	uint16_t *indices;
+	int unique;
+
+	int corner(int i) const {
+		return indices ? indices[i] : i;
+	}
 } Mesh;
 
 static C3D_RenderTarget *screen;
@@ -500,6 +506,9 @@ static void release_texture(int id) {
 static void release_mesh(int id) {
 	release_texture(id);
 	free(meshes[id].pose_source);
+	if (meshes[id].indices) {
+		linearFree(meshes[id].indices);
+	}
 	meshes[id] = (Mesh){ 0 };
 }
 
@@ -2136,7 +2145,24 @@ static bool prepare_partners(bool group, int near_id, int far_id) {
 		}
 		Mesh &mesh = meshes[id];
 		mesh.pose_source = static_cast<uint16_t *>(malloc(mesh.n * sizeof(uint16_t)));
-		if (mesh.pose_source) {
+		if (!mesh.pose_source) {
+			continue;
+		}
+		// Keep bespoke emitter surfaces on the expanded path. Their
+		// triangle corners are emission points with per-corner colors.
+		const auto *material = Battler::active[id];
+		bool indexed = material != nullptr;
+		for (unsigned i = 0; indexed && i < material->view.h->surfaces; ++i) {
+			indexed = !(material->view.surfaces[i].flags & Battler::EFFECT);
+		}
+		unsigned bytes = mesh.n * sizeof(uint16_t);
+		if (indexed && linearSpaceFree() >= (2u << 20) + bytes) {
+			mesh.indices = static_cast<uint16_t *>(linearAlloc(bytes));
+		}
+		if (mesh.indices) {
+			mesh.unique = index_battler(mesh.indices, mesh.pose_source, stream + mesh.start, motions[id].weights, mesh.n);
+			GSPGPU_FlushDataCache(mesh.indices, bytes);
+		} else {
 			index_pose_corners(mesh.pose_source, stream + mesh.start, motions[id].weights, mesh.n, mesh.normals);
 		}
 	}
@@ -2171,7 +2197,7 @@ static bool prepare_summary(const Partner *p, int strip_bottom) {
 		return false;
 	}
 	if (selected) {
-		summary.view.fit(stream + start, meshes[id].n, strip_bottom);
+		summary.view.fit(stream + start, meshes[id].n, strip_bottom, meshes[id].indices);
 	}
 	summary.id = id;
 	summary.index = choice;
