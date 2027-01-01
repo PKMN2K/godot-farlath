@@ -205,6 +205,37 @@ struct ParticleLaunch {
 };
 static_assert(sizeof(ParticleMotion) == 16 && sizeof(ParticleLaunch) == 32, "ORF4 motion layout");
 
+// Launches are sorted by birth. Once a launch expires it cannot return
+// until a rewind. Keep original indices for random sampling and anchors.
+struct ParticleWindow {
+	uint16_t first = 0, end = 0;
+	int16_t tick = -1;
+	bool ordered = true;
+
+	template <typename Particle>
+	void seek(const Particle *particles, unsigned count, int now) {
+		if (tick == now) {
+			return;
+		}
+		if (now < tick) {
+			*this = {};
+		}
+		tick = now;
+		auto expiry = [&](unsigned j) { return particles[j].born + particles[j].life; };
+		while (end < count && particles[end].born <= now) {
+			// Custom emitters can mix lifetimes. A younger particle may
+			// disappear before an older one, leaving a hole in the range.
+			if (end && expiry(end) < expiry(end - 1)) {
+				ordered = false;
+			}
+			++end;
+		}
+		while (first < end && expiry(first) <= now) {
+			++first;
+		}
+	}
+};
+
 // ORF9 rotates the position around a unit axis before each translation.
 // Roll around a sprite's own center is a separate operation.
 struct ParticleOrbit {
@@ -1393,6 +1424,7 @@ static_assert(sizeof(ParticleLink) == 12 && sizeof(ParticleLink::Pivot) == 6, "P
 // battle renderer or audio mixer can retain a pointer into an inline or streamed page.
 struct MovePresentation {
 	uint32_t magic, frames, count, vertices, indices, samples, impact, reserved;
+	static constexpr unsigned MAX_CUES = 512;
 	static constexpr uint32_t RUBY = 0x3146524f;
 	static constexpr uint32_t PARTICLES = 0x3246524f;
 	static constexpr uint32_t CURVES = 0x3346524f;
@@ -1901,7 +1933,7 @@ struct MovePresentation {
 		return mesh == data + FIELD_BYTES;
 	}
 	bool valid(unsigned size) const {
-		if (size < 32800 || size > (skeletal() ? (linked() ? LINKED_LIMIT : SKELETAL_LIMIT) : 393216) || magic != 0x3158464d || frames < 2 || frames > 360 || (!count && !ruby()) || count > 512 || vertices > 65535 || indices > 65535 || samples > ATTACK_SAMPLE_LIMIT || !impact || impact >= frames || (reserved && reserved != FIELD && !ruby())) {
+		if (size < 32800 || size > (skeletal() ? (linked() ? LINKED_LIMIT : SKELETAL_LIMIT) : 393216) || magic != 0x3158464d || frames < 2 || frames > 360 || (!count && !ruby()) || count > MAX_CUES || vertices > 65535 || indices > 65535 || samples > ATTACK_SAMPLE_LIMIT || !impact || impact >= frames || (reserved && reserved != FIELD && !ruby())) {
 			return false;
 		}
 		unsigned payload = 32 + atlas_bytes() + count * 20 + vertices * 8 + ((indices * 2 + 3) & ~3u) + ((samples + 3) & ~3u);
@@ -1981,7 +2013,7 @@ struct AttackMeshIndex {
 	};
 	uint16_t elements[ELEMENTS];
 	uint16_t sources[SOURCES];
-	Range ranges[512];
+	Range ranges[MovePresentation::MAX_CUES];
 	unsigned used, points;
 
 	Range append(const uint16_t *faces, unsigned count, const AttackSkeleton *rig) {

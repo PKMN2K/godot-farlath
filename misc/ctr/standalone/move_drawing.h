@@ -279,6 +279,7 @@ static Point emitter_pivot(const MovePresentation &fx, const ParticleLink &link,
 
 // One 24 KiB table for both particle formats. Drawing is serial.
 static ParticleRollCache particle_rolls;
+static ParticleWindow particle_windows[MovePresentation::MAX_CUES];
 
 // The stream is sorted by birth within a cue. The trajectory and the
 // sprite's envelope have separate clocks from the move camera and audio.
@@ -287,12 +288,20 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		AttackAnchor source, AttackAnchor target, float heading, float sn, float cs, bool indexed) {
 	const MoveCue &cue = fx.cues()[i];
 	const ParticleRun &run = fx.runs()[i];
+	particles += run.first;
+	const float time = now.frame - cue.start + now.fraction;
+	// Birth and expiry are integral, even when rendering a fractional
+	// sample. Every recipient of this cue shares the same live range.
+	ParticleWindow &window = particle_windows[i];
+	window.seek(particles, run.count, int(time));
+	if (window.first == window.end) {
+		return;
+	}
 	const ParticleCurves *curves = fx.curved() ? fx.curves() + i : nullptr;
 	const ParticleLaunch *launches = fx.moving() ? fx.launches() : nullptr;
 	const ParticleRotation *turn = run.rotating() ? run.turn(launches) : nullptr;
 	const bool sampled_rgb = curves && (curves->mask & ParticleCurves::SAMPLED_RGB);
 	unsigned length = cue.end - cue.start;
-	float time = now.frame - cue.start + now.fraction;
 	unsigned grid = fx.track()->grid;
 	float side = 1.f / grid, w = side - 1.f / 256;
 	bool depth_test = cue.material() & 8;
@@ -386,21 +395,23 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	Placement origin = placement(stamp, time);
 	ParticleEnvelope envelope = {};
 	ParticleWeights weights = {};
+	struct Endpoint {
+		Placement origin;
+		ParticleWeights weights;
+	};
+	Endpoint previous = {}, next_tick = {};
 	float u = 0, v = 0;
 	auto select_tile = [&](unsigned tile) {
 		u = (tile % grid) * side + .5f / 256;
 		v = (tile / grid) * side + .5f / 256;
 	};
-	particles += run.first;
-	for (unsigned j = 0; j < run.count && cursor3d + (indexed ? 4 : 6) <= vertexLimit; ++j) {
+	for (unsigned j = window.first; j < window.end && cursor3d + (indexed ? 4 : 6) <= vertexLimit; ++j) {
 		const Particle &particle = particles[j];
-		if (particle.born > time) {
-			break;
-		}
-		if (!particle.live(time)) {
+		if (!window.ordered && !particle.live(time)) {
 			continue;
 		}
-		if (!envelope.matches(particle.born, particle.life)) {
+		const bool new_burst = !envelope.matches(particle.born, particle.life);
+		if (new_burst) {
 			// Projectile keys advance from the first birth, while instance
 			// dimensions and attachments stay on the command clock.
 			if (cue.role == 3) {
@@ -416,9 +427,6 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 			if (!individual_tile) {
 				select_tile(cycling ? cycle->tile(envelope.age, particle.life, run.first + j) : key.yaw);
 			}
-			if constexpr (std::is_same_v<Particle, ParticleLaunch>) {
-				weights = steps.at(envelope.age, trajectory->drag);
-			}
 		}
 		const AttackKey &key = keys[sample.frame];
 		const AttackKey &next = sample.frame + 1 < length ? keys[sample.frame + 1] : key;
@@ -432,6 +440,23 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		Point p, direction = {};
 		if constexpr (std::is_same_v<Particle, ParticleLaunch>) {
 			const ParticleMotion &motion = *trajectory;
+			if (new_burst) {
+				weights = steps.at(envelope.age, motion.drag);
+				if (run.facing() == ParticleRun::DISPLACEMENT) {
+					// Share the attachment and drag samples within a burst.
+					// Individual particles still use their own launch vectors.
+					auto endpoint = [&](float at) -> Endpoint {
+						float delta = at - envelope.age;
+						return { placement(AttackSample::at(local + delta, length), time + delta), steps.at(at, motion.drag) };
+					};
+					if (envelope.age > 0) {
+						previous = endpoint(envelope.age < 1 ? 0 : envelope.age - 1);
+					}
+					if (envelope.age < 1) {
+						next_tick = endpoint(1);
+					}
+				}
+			}
 			ParticleLaunch local_launch;
 			if (scaled) {
 				ParticleVector a = pose->unscale(instance, particle.origin);
@@ -458,12 +483,8 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 			} else if (run.facing() == ParticleRun::DISPLACEMENT) {
 				// Sample both endpoints in this camera and attachment frame. Birth
 				// uses the first segment, never a point before the particle existed.
-				auto prior = [&](float at) {
-					const AttackSample s = AttackSample::at(local + (at - age), length);
-					return position(at, placement(s, time + (at - age)), steps.at(at, motion.drag));
-				};
-				Point last = prior(age < 1 ? 0 : age - 1);
-				Point current = age < 1 ? prior(1) : p;
+				Point last = age == 0 ? p : position(age < 1 ? 0 : age - 1, previous.origin, previous.weights);
+				Point current = age < 1 ? position(1, next_tick.origin, next_tick.weights) : p;
 				direction = pt(current.x - last.x, current.y - last.y, current.z - last.z);
 			}
 		} else {
@@ -819,6 +840,12 @@ static void draw_move(const MovePresentation *fx, float u, AttackAnchor source, 
 				if (attack_meshes->used) {
 					GSPGPU_FlushDataCache(attack_meshes->elements, attack_meshes->used * sizeof(uint16_t));
 				}
+			}
+		}
+		if (fx->particles()) {
+			// The page decoder can replace data at the same address.
+			for (unsigned i = 0; i < fx->count; ++i) {
+				particle_windows[i] = {};
 			}
 		}
 		uploaded_move = fx;
