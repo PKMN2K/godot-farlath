@@ -30,6 +30,8 @@
 
 #ifndef UI_ART_H
 #define UI_ART_H
+#include <string.h>
+
 // Runtime drawing uses RGBA8 sources and the existing RGB565 framebuffer.
 static bool ui_blit(Pixel *dst, const uint8_t *src, int w, int h, int x, int y, int width, int height, bool flip) {
 	if (!src || width <= 0 || height <= 0) {
@@ -73,6 +75,34 @@ static bool ui_draw(Pixel *dst, int id, int x, int y, int width, int height, boo
 static bool ui_put(Pixel *dst, int id, int x, int y) {
 	return ui_draw(dst, id, x, y, ui_size[id][0], ui_size[id][1], false);
 }
+
+// Each battle plate starts on a separate, clear region of the upper
+// HUD. Save only the immutable background, before names, HP or status.
+// LCD columns are contiguous and run from the bottom to the top.
+static bool ui_plate_background(bool ally, int x, int y) {
+	static const uint8_t *sources[2];
+	static Pixel columns[2][128][32];
+	const int id = ally ? UI_ALLY : UI_FOE;
+	if (!ui_pixels[id]) {
+		return false;
+	}
+	if (x < 0 || y < 0 || x > 400 - 128 || y > 240 - 32 || ui_size[id][0] != 128 || ui_size[id][1] != 32) {
+		return ui_put(top, id, x, y);
+	}
+	if (sources[ally] != ui_pixels[id]) {
+		ui_put(top, id, x, y);
+		for (int i = 0; i < 128; ++i) {
+			memcpy(columns[ally][i], top + lcd_index(x + i, y + 31), 32 * sizeof(Pixel));
+		}
+		sources[ally] = ui_pixels[id];
+	} else {
+		for (int i = 0; i < 128; ++i) {
+			memcpy(top + lcd_index(x + i, y + 31), columns[ally][i], 32 * sizeof(Pixel));
+		}
+	}
+	return true;
+}
+
 static void ui_tile(Pixel *dst, int id, int x, int y, int w, int h) {
 	if (!ui_pixels[id]) {
 		return;
@@ -110,6 +140,17 @@ enum { UI_BLEED = 22,
 	UI_SIDE_Y = 176,
 	UI_FIGHT_Y = 20,
 	UI_RUN_Y = 190 };
+
+// Fight is the first layer over a solid background. Mirror the finished
+// columns before drawing text or the cursor so the return from a move
+// does not have to composite the same 128 x 168 pixels twice.
+static void mirror_fight_button(Pixel *lcd) {
+	const int last = UI_FIGHT_Y + 168 - 1;
+	for (int x = 32; x < 160; ++x) {
+		memcpy(lcd + lcd_index(319 - x, last), lcd + lcd_index(x, last), 168 * sizeof(Pixel));
+	}
+}
+
 // Control indices remain Fight, Bag, Party, Run in both battle engines.
 static uint32_t ui_command_input(uint32_t keys, int tx, int ty, int *selected) {
 	if (keys & KEY_TOUCH) {

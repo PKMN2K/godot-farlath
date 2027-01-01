@@ -287,6 +287,11 @@ static void plan_command(int kind, int slot, int target) {
 	ask_actor(i + 1);
 }
 static void conclude(bool win) {
+	if (attack_cache.tried_extra) {
+		start_move_sound(nullptr);
+		active_presentation = nullptr;
+		attack_cache.reset();
+	}
 	save_team();
 	if (trainer_id >= 0) {
 		for (int k = 0; k < team_size(); k++) {

@@ -28,8 +28,7 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
-// Host-side input checks only. Include the actual command handler used by
-// both combat engines. No game, textures or emulator are started here.
+// Host-side checks of the command art and input used by both combat engines.
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -60,6 +59,59 @@ static int lcd_index(int x, int y) {
 
 #include "../ui_art.h"
 
+static void check_plate_backgrounds(void) {
+	static Pixel actual[400 * 240], expected[400 * 240];
+	static uint8_t art[2][128 * 32 * 4];
+	top = actual;
+	assert(!ui_plate_background(true, 3, 197));
+	for (int side = 0; side < 2; ++side) {
+		for (int i = 0; i < 128 * 32; ++i) {
+			art[side][4 * i] = side * 255;
+			art[side][4 * i + 1] = i / 128;
+			art[side][4 * i + 2] = i % 128;
+			art[side][4 * i + 3] = (i + 128) & 255;
+		}
+		ui_pixels[side ? UI_ALLY : UI_FOE] = art[side];
+	}
+	for (int pass = 0; pass < 2; ++pass) {
+		memset(actual, 0, sizeof(actual));
+		memset(expected, 0, sizeof(expected));
+		for (int lane = 0; lane < 6; ++lane) {
+			bool ally = lane >= 3;
+			int x = 3 + 132 * (lane % 3), y = ally ? 197 : 6;
+			top = expected;
+			assert(ui_put(top, ally ? UI_ALLY : UI_FOE, x, y));
+			top = actual;
+			assert(ui_plate_background(ally, x, y));
+			// A changing gauge must never be copied to another lane.
+			actual[lcd_index(x + 58, y + 14)] = expected[lcd_index(x + 58, y + 14)] = 97 - lane - pass;
+		}
+		assert(!memcmp(actual, expected, sizeof(actual)));
+	}
+	top = NULL;
+}
+
+static void check_fight_button(void) {
+	static Pixel actual[320 * 240], expected[320 * 240];
+	static uint8_t art[128 * 168 * 4];
+	for (int i = 0; i < 128 * 168; ++i) {
+		art[4 * i] = i * 7;
+		art[4 * i + 1] = i / 128;
+		art[4 * i + 2] = i * 3;
+		art[4 * i + 3] = i % 3 == 0 ? 0 : i % 3 == 1 ? 255
+													 : i;
+	}
+	for (int i = 0; i < 320 * 240; ++i) {
+		actual[i] = 0x394f;
+	}
+	ui_pixels[UI_FIGHT] = art;
+	assert(ui_put(actual, UI_FIGHT, 32, UI_FIGHT_Y));
+	memcpy(expected, actual, sizeof(actual));
+	assert(ui_draw(expected, UI_FIGHT, 160, UI_FIGHT_Y, 128, 168, true));
+	mirror_fight_button(actual);
+	assert(!memcmp(actual, expected, sizeof(actual)));
+}
+
 static void tap(int x, int y, int expected) {
 	int choice = -1;
 	uint32_t result = ui_command_input(KEY_TOUCH, x, y, &choice);
@@ -68,6 +120,8 @@ static void tap(int x, int y, int expected) {
 }
 
 int main(void) {
+	check_plate_backgrounds();
+	check_fight_button();
 	tap(0, 176, 1);
 	tap(105, 239, 1);
 	tap(106, 239, -1);

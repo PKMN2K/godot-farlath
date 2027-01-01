@@ -486,7 +486,7 @@ static bool read_defaults();
 // turns.h releases both references before the next combatant acts.
 static AttackCache attack_cache;
 static AttackPage attack_pages[MAX_MOVES][2];
-// Only metadata is resident. All phases reuse the same decode buffer.
+// Only the variant directory is resident. Its pages use the attack cache.
 struct AttackVariant {
 	uint64_t offset;
 	uint32_t length;
@@ -532,7 +532,7 @@ static const MovePresentation *load_attack(int id, bool charge, unsigned sequenc
 	if (read) {
 		slot = attack_cache.reserve(page.length);
 	}
-	uint8_t *dst = AttackCache::address(attack_buffer, slot, page.length);
+	uint8_t *dst = attack_cache.address(attack_buffer, slot, page.length);
 	if (read && prefix < page.length && !stream_read(page.offset + prefix, dst + prefix, page.length - prefix)) {
 		return nullptr;
 	}
@@ -549,7 +549,7 @@ static const MovePresentation *load_attack(int id, bool charge, unsigned sequenc
 }
 
 static int load_world(void) {
-	attack_cache = {};
+	attack_cache.reset();
 	uint32_t format = open_world() ? word() : 0;
 	paged_world = format == ZONE_MAGIC;
 	large_build = paged_world || format == LARGE_MAGIC;

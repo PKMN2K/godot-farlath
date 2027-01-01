@@ -765,17 +765,35 @@ The loader invalidates overlapping entries before reading and checks
 the move, charge and variant on every use. Replaying a cached page
 still starts a new strike, including its sound and damage display.
 
-While one move plays, the runtime can use the other end of the same
-buffer for the next queued strike. It reads at most 6 KiB after a
-scene that reused its HP overlay and took under 13 ms to render.
-It avoids launch, impact and the final two source frames. Charging
-moves, variant pages and pairs too large to share the buffer keep
-the normal loading path.
+While one move plays, the runtime can read the next queued strike in
+blocks of up to 6 KiB after scenes that reused the HP overlay and took
+under 13 ms to render. It avoids launch, impact and the final two
+source frames. Charging moves and variants keep the normal loading path.
+
+When both pages cannot fit together, the runtime tries once per battle
+to allocate a second 452 KiB buffer on the CPU heap. The current page
+stays in place. The two slots can then alternate even for maximum-size
+moves. The extra space is released at battle end. If allocation fails,
+the next move loads on demand using the original buffer.
 
 The transfer is a hint. Battle logic still selects the move and
 applies effects on the attacker's turn. Only a matching offset and
 length can reuse the bytes. The loader reads any missing tail and
 checks the complete page before exposing it to the renderer or mixer.
+
+Each instance of an attack mesh reuses the transformed vertex when
+two corners reference the same point and joint or blend. Its point
+index includes the UV coordinates. A different instance, trail sample
+or recipient always starts with an empty lookup table.
+
+Only active cues request a surface or muzzle projection. A shared
+field effect draws once, even when five lanes take damage. A linked
+emitter follows its model's target rules until the release frame.
+The hit mask and every lane's reaction still use the battle result.
+
+The two 128 × 32 HP plate backgrounds use 16 KiB of static storage in
+native LCD order. Each lane draws its own text, status and gauges
+after the background, including on the first frame of a reaction.
 
 Each play and repeated strike starts a new 30 Hz clock after the move
 loads. Initial pose and texture preparation can use at most one frame
@@ -868,10 +886,25 @@ screen to find all three boundaries.
 python3 tests/surf_capture.py upper.md5 START SWITCH --scratch-end STOP
 ```
 
-This check allows two refreshes of timing variation around the 200
-and 108 refresh windows. It rejects an unchanged upper image across
-the switch or a hold over two refreshes anywhere in either move.
-Repeat for later transitions to check reuse of the same two pages.
+Repeat with Surf followed directly by Earthquake to exercise a pair
+that exceeds the shared buffer. Use the first Earthquake refresh as
+SWITCH and the first refresh after Earthquake as STOP.
+
+```sh
+python3 tests/surf_capture.py upper.md5 START SWITCH --earthquake-end STOP
+```
+
+The checks allow two refreshes of variation around the nominal windows
+of 200 for Surf, 108 for Scratch and 220 for Earthquake. They reject
+an unchanged upper image across the switch or a hold over two refreshes
+anywhere in either move. Repeat for later transitions to check reuse
+of the same two pages.
+
+When the last attack returns to the command menu, also check its final
+image up to the first refresh of the next turn. The Fight button now
+mirrors its finished left half over the solid background before the
+label and cursor are drawn. The control test compares this with a
+second, flipped texture draw, including transparent edges.
 
 ### Skeletal motion for attack models
 

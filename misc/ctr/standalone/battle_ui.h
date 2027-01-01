@@ -49,7 +49,7 @@ static int shown_hp(const Partner *p, int side) {
 // The separate HP and EXP textures belong to the Party screen.
 static bool battle_plate(const Partner *p, int hp, int x, int y, bool ally, bool selected) {
 	int id = ally ? UI_ALLY : UI_FOE;
-	if (!ui_put(top, id, x, y)) {
+	if (!ui_plate_background(ally, x, y)) {
 		return false;
 	}
 	int maximum = ceiling_hp(p), name_x = x + (ally ? 8 : 13), name_y = y + (ally ? 3 : 8);
@@ -407,7 +407,7 @@ static void command_art(void) {
 		Pixel ink = ui_text(id, sel ? NIGHT : WHITE);
 		if (ui_put(bottom, id, left[i], y[i])) {
 			if (!i) {
-				ui_draw(bottom, id, 160, UI_FIGHT_Y, 128, 168, true);
+				mirror_fight_button(bottom);
 			}
 		} else if (!i) {
 			oval(bottom, 160, 99, 123, 60, sel ? WHITE : accents[i]);

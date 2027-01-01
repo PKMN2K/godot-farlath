@@ -15,27 +15,30 @@ def image_holds(hashes, start, end):
     return [sum(1 for _ in group) for _, group in groupby(images[start:end])]
 
 
-def check_transition(hashes, start, switch, end):
+def check_transition(hashes, start, switch, end, next_move="Scratch"):
     """The release build has no SD log. Use the two move messages to mark the boundary."""
+    expected_next = {"Scratch": 108, "Earthquake": 220}[next_move]
     if not start < switch < end:
-        raise ValueError("Expected Surf, Scratch and the first refresh after Scratch in order.")
+        raise ValueError(f"Expected Surf, {next_move} and the first refresh after {next_move} in order.")
     # Group across the boundary as well. A changing message alone must
     # not turn a repeated upper image into two apparently short holds.
     holds = image_holds(hashes, start, end)
     position = start
     for index, duration in enumerate(holds):
         if position < switch < position + duration:
-            raise ValueError("The upper image did not change when Scratch started.")
+            raise ValueError(f"The upper image did not change when {next_move} started.")
         if position == switch:
-            print(f"Last Surf image held {holds[index - 1]} refreshes. First Scratch image held {duration} refreshes.")
+            print(
+                f"Last Surf image held {holds[index - 1]} refreshes. First {next_move} image held {duration} refreshes."
+            )
         position += duration
-    for name, count, expected in (("Surf", switch - start, 200), ("Scratch", end - switch, 108)):
+    for name, count, expected in (("Surf", switch - start, 200), (next_move, end - switch, expected_next)):
         if abs(count - expected) > 2:
             raise ValueError(f"{name} lasted {count} refreshes. Expected about {expected}.")
     position = start
     for duration in holds:
         if duration > 2:
-            name = "Surf" if position < switch else "Scratch"
+            name = "Surf" if position < switch else next_move
             raise ValueError(f"{name} held one image for {duration} refreshes at recording index {position}.")
         position += duration
 
@@ -70,13 +73,17 @@ if __name__ == "__main__":
     parser.add_argument("hashes", type=Path, help="FFmpeg framemd5 of the upper screen only")
     parser.add_argument("start", type=int, help="First refresh with the Surf message, zero-based")
     parser.add_argument("end", type=int, help="First refresh after the message disappears")
-    parser.add_argument("--scratch-end", type=int, help="For a trainer battle, first refresh after Scratch")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--scratch-end", type=int, help="For a trainer battle, first refresh after Scratch")
+    group.add_argument("--earthquake-end", type=int, help="For a trainer battle, first refresh after Earthquake")
     args = parser.parse_args()
-    if (args.log is None) == (args.scratch_end is None):
-        parser.error("Supply the fixed-hit log or --scratch-end for a trainer battle.")
+    if (args.log is None) == (args.scratch_end is None and args.earthquake_end is None):
+        parser.error("Supply the fixed-hit log or one of --scratch-end and --earthquake-end for a trainer battle.")
     try:
         with args.hashes.open(encoding="utf-8") as hashes:
-            if args.scratch_end is not None:
+            if args.earthquake_end is not None:
+                check_transition(hashes, args.start, args.end, args.earthquake_end, "Earthquake")
+            elif args.scratch_end is not None:
                 check_transition(hashes, args.start, args.end, args.scratch_end)
             else:
                 with args.log.open(newline="", encoding="utf-8-sig") as log:

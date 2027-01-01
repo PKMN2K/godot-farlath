@@ -198,8 +198,11 @@ static void test_particle_motion() {
 	assert(!fx.valid(bytes)); // ORF4 cannot reinterpret the old key pairs.
 	fx.reserved = MovePresentation::DIMENSIONS;
 	assert(fx.moving() && fx.dimensions() && fx.valid(bytes) && run.sized() && !run.field());
+	assert(!fx.contacts(1).repeat && fx.contacts(2).repeat && !fx.contacts(24).repeat);
+	assert(fx.contacts(2).surface && !fx.contacts(2).muzzle);
 	run.enabled = ParticleRun::FIELD | ParticleRun::DIMENSIONS;
 	assert(fx.valid(bytes) && run.field());
+	assert(!fx.contacts(2).repeat && !fx.contacts(2).surface && !fx.contacts(2).muzzle);
 	for (unsigned flag : { 4u, 7u, 8u, 9u, 0xffffu }) {
 		run.enabled = flag;
 		assert(!fx.valid(bytes));
@@ -728,6 +731,33 @@ static void check_uv_clipping() {
 	}
 }
 
+static void check_attack_corners() {
+	// Same UV and joint, then a joint seam, a bucket collision,
+	// and a repeated point after the collision.
+	const uint16_t faces[] = { 1, 1, 1, 1, 257, 1, 1, 2 };
+	struct {
+		AttackSkeleton rig;
+		uint8_t indices[8];
+	} model = { {}, { 0, 0, 1, 1, 1, 1, 1, 1 } };
+	model.rig.joints = 2;
+	model.rig.corners = 8;
+	AttackCorners rigid(faces, nullptr), skinned(faces, &model.rig);
+	const unsigned a[] = { 0, 0, 0, 0, 4, 5, 5, 7 };
+	const unsigned b[] = { 0, 0, 2, 2, 4, 5, 5, 7 };
+	for (unsigned i = 0; i < 8; ++i) {
+		assert(rigid.source(i) == a[i]);
+		assert(skinned.source(i) == b[i]);
+	}
+	// A second instance must compute its own transform even for
+	// identical geometry. Blend IDs split seams just like joint IDs.
+	model.rig.joints = 1;
+	model.rig.blends = 2;
+	AttackCorners blended(faces, &model.rig);
+	for (unsigned i = 0; i < 8; ++i) {
+		assert(blended.source(i) == b[i]);
+	}
+}
+
 static void check_attack_cache() {
 	AttackCache cache = {};
 	// Two different moves, including a bank offset beyond 4 GiB.
@@ -762,8 +792,8 @@ static void check_attack_prefetch() {
 	for (unsigned slot : { 0u, 1u }) {
 		AttackCache cache = {};
 		cache.commit(slot, surf);
-		auto *live = AttackCache::address(bytes, slot, surf.length);
-		auto *dst = AttackCache::address(bytes, slot ^ 1, scratch.length);
+		auto *live = cache.address(bytes, slot, surf.length);
+		auto *dst = cache.address(bytes, slot ^ 1, scratch.length);
 		memset(live, 0x55, surf.length);
 		memset(dst, 0, scratch.length);
 		unsigned copied = 0;
@@ -777,7 +807,7 @@ static void check_attack_prefetch() {
 		// Neither the current page nor an unrelated live pointer is eligible.
 		cache.prefetch(bytes, live, surf, read);
 		cache.prefetch(bytes, dst, scratch, read);
-		cache.prefetch(bytes, live, { 4, MovePresentation::LINKED_LIMIT - surf.length + 4 }, read);
+		cache.prefetch(bytes, live, { 4, MovePresentation::LINKED_LIMIT + 4 }, read);
 		assert(!copied && !cache.pending.length);
 		cache.prefetch(bytes, live, scratch, read);
 		assert(copied && copied < scratch.length);
@@ -806,6 +836,71 @@ static void check_attack_prefetch() {
 		cache.prefetch(bytes, dst, surf, read);
 		assert(cache.recent == (slot ^ 1) && !cache.pending.length);
 		assert(cache.find(surf) == int(slot));
+	}
+}
+
+static void check_oversized_prefetch() {
+	static uint8_t bytes[MovePresentation::LINKED_LIMIT];
+	const AttackPage surf{ 32, 236800 }, quake{ (uint64_t(1) << 32) + 8, 314432 };
+	const AttackPage small{ 64, MovePresentation::LINKED_LIMIT - surf.length };
+	for (unsigned slot : { 0u, 1u }) {
+		AttackCache cache = {};
+		cache.commit(slot ^ 1, small);
+		cache.commit(slot, surf);
+		auto *live = cache.address(bytes, slot, surf.length);
+		memset(live, 0x55, surf.length);
+		unsigned copied = 0;
+		auto read = [&](uint64_t at, uint8_t *to, unsigned count) {
+			assert(at == quake.offset + copied && to == cache.extra + copied);
+			assert(count && count <= 6144 && copied + count <= quake.length);
+			memset(to, 0x33, count);
+			copied += count;
+			return true;
+		};
+		// A failed allocation must neither retry every scene nor evict
+		// the other validated page. On demand the full buffer still works.
+		cache.prefetch(bytes, live, quake, read, [](size_t) -> void * { return nullptr; });
+		cache.prefetch(bytes, live, quake, read);
+		assert(cache.tried_extra && !cache.extra && !copied && !cache.pending.length);
+		assert(cache.find(small) == int(slot ^ 1) && cache.find(surf) == int(slot));
+		assert(cache.reserve(quake.length) == (slot ^ 1));
+		assert(cache.find(surf) < 0);
+		cache.reset();
+
+		cache.commit(slot, surf);
+		// Change the prediction after starting a small transfer. Only
+		// successful reads into the new slot count toward the prefix.
+		cache.prefetch(bytes, live, small, [](uint64_t, uint8_t *, unsigned) { return true; });
+		assert(!cache.tried_extra && cache.received);
+		cache.prefetch(bytes, live, quake, [](uint64_t, uint8_t *, unsigned) { return false; });
+		assert(cache.extra && !cache.received && cache.pending.matches(quake));
+		for (unsigned i = 0; i < 60; ++i) {
+			cache.prefetch(bytes, live, quake, read);
+		}
+		assert(copied == quake.length && cache.received == copied);
+		assert(cache.find(quake) < 0 && cache.find(surf) == int(slot));
+		assert(cache.reserve(quake.length) == (slot ^ 1));
+		auto *next = cache.address(bytes, slot ^ 1, quake.length);
+		assert(next == cache.extra);
+		for (unsigned k = 0; k < quake.length; ++k) {
+			assert(next[k] == 0x33);
+		}
+		for (unsigned k = 0; k < surf.length; ++k) {
+			assert(live[k] == 0x55);
+		}
+		cache.commit(slot ^ 1, quake);
+		cache.prefetch(bytes, next, surf, read);
+		assert(!cache.pending.length && cache.find(surf) == int(slot) && cache.find(quake) == int(slot ^ 1));
+		// While the extra slot is live, a maximum-size page fits in
+		// the original buffer and its first block cannot corrupt audio.
+		cache.prefetch(bytes, next, { 128, MovePresentation::LINKED_LIMIT }, [](uint64_t, uint8_t *to, unsigned n) {
+			assert(to == bytes);
+			memset(to, 0, n);
+			return true;
+		});
+		assert(next[0] == 0x33 && cache.find(surf) < 0 && cache.find(quake) == int(slot ^ 1));
+		cache.reset();
+		assert(!cache.extra && !cache.tried_extra && !cache.received && !cache.pending.length && cache.find(quake) < 0);
 	}
 }
 
@@ -1167,6 +1262,15 @@ static void check_particle_links() {
 	run[1].enabled = run[2].enabled = ParticleRun::ATTACHED;
 	unsigned size = reinterpret_cast<const uint8_t *>(run + 3) - page;
 	assert(fx.valid(size) && !fx.link(0) && fx.link(2) == &r);
+	assert(fx.contacts(1).repeat && !fx.contacts(1).muzzle);
+	// An emitter on a shared model becomes target-specific on release.
+	c[0].role = 0;
+	assert(!fx.contacts(2).repeat && fx.contacts(3).repeat);
+	c[1].role = 2;
+	c[1].scale = 2;
+	assert(fx.contacts(3).muzzle && !fx.contacts(3).surface);
+	c[0].role = 2;
+	c[1] = c[2];
 	assert(!fx.valid(size - 1) && !fx.valid(size + 1));
 	auto *pivot = const_cast<ParticleLink::Pivot *>(r.pivots());
 	for (int i = 0; i < 4; ++i) {
@@ -1206,8 +1310,10 @@ int main() {
 	check_particle_links();
 	check_attack_skeleton();
 	check_attack_clock();
+	check_attack_corners();
 	check_attack_cache();
 	check_attack_prefetch();
+	check_oversized_prefetch();
 	check_pose_reads();
 	check_attack_plates();
 	check_pose_corners();

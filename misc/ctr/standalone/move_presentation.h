@@ -32,6 +32,7 @@
 #define MOVE_PRESENTATION_H
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <initializer_list>
 static inline bool regular_move(int id, int routine) {
@@ -1207,6 +1208,30 @@ struct AttackSkeleton {
 };
 static_assert(sizeof(AttackSkeleton) == 12 && sizeof(AttackSkeleton::Matrix) == 24, "Attack joint layout");
 
+// A triangle list can reference the same point many times. A point
+// includes the UV, but the rig can assign a different joint or blend
+// to each corner. Only share finished vertices inside one instance.
+struct AttackCorners {
+	uint16_t recent[256];
+	const uint16_t *faces;
+	const uint8_t *joints;
+
+	AttackCorners(const uint16_t *indices, const AttackSkeleton *rig) :
+			faces(indices), joints(rig && rig->ids() ? rig->indices() : nullptr) {
+		memset(recent, 0xff, sizeof(recent));
+	}
+	unsigned source(unsigned corner) {
+		unsigned face = faces[corner];
+		uint16_t &entry = recent[face & 255];
+		unsigned prev = entry;
+		if (prev != UINT16_MAX && faces[prev] == face && (!joints || joints[prev] == joints[corner])) {
+			return prev;
+		}
+		entry = corner;
+		return corner;
+	}
+};
+
 struct AttackPose {
 	struct Position {
 		float x, y, z;
@@ -1398,6 +1423,29 @@ struct MovePresentation {
 			return nullptr;
 		}
 		return reinterpret_cast<const ParticleLink *>(link_table() + link_table()[i + 1] / 2);
+	}
+	// Only active, non-field cues need recipient-specific geometry.
+	// A linked emitter follows the role of its model until release.
+	bool per_target(unsigned i, unsigned frame) const {
+		const ParticleLink *attachment = link(i);
+		unsigned role = cues()[attachment && frame < attachment->end ? attachment->model : i].role;
+		return role && !(particles() && runs()[i].field());
+	}
+	struct Contacts {
+		bool repeat, surface, muzzle;
+	};
+	Contacts contacts(unsigned frame) const {
+		Contacts need = {};
+		for (unsigned i = 0; i < count; ++i) {
+			const MoveCue &cue = cues()[i];
+			if (frame < cue.start || frame >= cue.end || (particles() && runs()[i].field())) {
+				continue;
+			}
+			need.repeat |= per_target(i, frame);
+			need.surface |= (cue.material() & 8) != 0;
+			need.muzzle |= !cue.count && cue.material() && (cue.scale == 2 || cue.scale == 256) && cue.role != 1;
+		}
+		return need;
 	}
 	bool valid_links(unsigned available) const {
 		unsigned pos = (2 * (count + 1) + 3) & ~3u;
@@ -1854,7 +1902,21 @@ struct AttackCache {
 	AttackPage pending;
 	unsigned received;
 
-	static uint8_t *address(uint8_t *buffer, unsigned slot, unsigned length) {
+	// Only oversized pairs need more space. Keep the live page at its
+	// original address until the mixer and renderer are done with it.
+	uint8_t *extra;
+	unsigned extra_slot;
+	bool tried_extra;
+
+	void reset() {
+		free(extra);
+		*this = {};
+	}
+
+	uint8_t *address(uint8_t *buffer, unsigned slot, unsigned length) const {
+		if (extra && slot == extra_slot) {
+			return extra;
+		}
 		return buffer + (slot ? MovePresentation::LINKED_LIMIT - length : 0);
 	}
 
@@ -1874,7 +1936,7 @@ struct AttackCache {
 		received = 0;
 		unsigned index = recent ^ 1;
 		slots[index] = {};
-		if (slots[recent].length > MovePresentation::LINKED_LIMIT - length) {
+		if (!extra && slots[recent].length > MovePresentation::LINKED_LIMIT - length) {
 			slots[recent] = {};
 		}
 		return index;
@@ -1882,11 +1944,24 @@ struct AttackCache {
 	// Stream at most one short block per available scene. Never evict
 	// the live audio or animation, or promote a speculative page.
 	template <class Read>
-	void prefetch(uint8_t *buffer, const void *active, AttackPage page, Read read) {
+	void prefetch(uint8_t *buffer, const void *active, AttackPage page, Read read, void *(*allocate)(size_t) = malloc) {
 		const AttackPage &live = slots[recent];
-		if (!live.length || !page.length || page.length > MovePresentation::LINKED_LIMIT - live.length ||
+		if (!live.length || !page.length || page.length > MovePresentation::LINKED_LIMIT ||
 				active != address(buffer, recent, live.length) || live.matches(page) || slots[recent ^ 1].matches(page)) {
 			return;
+		}
+		if (!extra && page.length > MovePresentation::LINKED_LIMIT - live.length) {
+			// Try once per battle. Low memory leaves both cached pages
+			// intact and falls back to the normal on-demand load.
+			if (tried_extra) {
+				return;
+			}
+			tried_extra = true;
+			extra = static_cast<uint8_t *>(allocate(MovePresentation::LINKED_LIMIT));
+			if (!extra) {
+				return;
+			}
+			extra_slot = recent ^ 1;
 		}
 		if (!pending.matches(page)) {
 			reserve(page.length);

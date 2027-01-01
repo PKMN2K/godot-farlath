@@ -342,6 +342,8 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		float dz = s.mix(k.z, l.z) * .001f + offset.z;
 		return pt(anchor.x + cs * dx + sn * dz, anchor.y + dy, anchor.z - sn * dx + cs * dz);
 	};
+	// The trajectory parameters are shared by every launch in a run.
+	const ParticleMotion *trajectory = fx.moving() ? (scaled ? &local_motion : fx.motions() + i) : nullptr;
 	particles += run.first;
 	for (unsigned j = 0; j < run.count && cursor3d + 6 <= vertexLimit; ++j) {
 		const Particle &particle = particles[j];
@@ -388,7 +390,7 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 		}
 		Point p, direction = {};
 		if constexpr (std::is_same_v<Particle, ParticleLaunch>) {
-			const ParticleMotion &motion = scaled ? local_motion : fx.motions()[i];
+			const ParticleMotion &motion = *trajectory;
 			ParticleLaunch local_launch;
 			if (scaled) {
 				ParticleVector a = pose->unscale(instance, particle.origin);
@@ -553,14 +555,10 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 		if (frame < cue.start || frame >= cue.end) {
 			continue;
 		}
-		const ParticleLink *link = fx.link(i);
-		if (!first && !(link && frame < link->end ? fx.cues()[link->model].role : cue.role)) {
+		if (!first && !fx.per_target(i, frame)) {
 			continue;
 		}
 		if (fx.particles() && fx.runs()[i].enabled) {
-			if (!first && fx.runs()[i].field()) {
-				continue;
-			}
 			if (mode != cue.material()) {
 				draw_particle_batch(begin, mode);
 				begin = cursor3d;
@@ -650,8 +648,15 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 					float angle = instance * TAU / instances, radius = instances > 1 ? .5f * unit(age / float(max2(1, cue.group >> 8))) : 0;
 					Point center = pt(p.x + radius * cosf(angle), p.y, p.z + radius * sinf(angle));
 					AttackModelFrame transform(center, rx, ry, sample.rotation(key.yaw, next.yaw) + heading + angle, roll);
+					AttackCorners corners(fx.faces() + cue.first, skeleton);
+					const int start = cursor3d;
 					for (unsigned j = 0; j < cue.count; ++j) {
-						const MoveVertex &q = fx.points()[fx.faces()[cue.first + j]];
+						unsigned prev = corners.source(j);
+						if (prev != j) {
+							stream[cursor3d++] = stream[start + prev];
+							continue;
+						}
+						const MoveVertex &q = fx.points()[corners.faces[j]];
 						AttackPose::Position posed = { float(q.x), float(q.y), float(q.z) };
 						if (skeleton) {
 							posed = pose.apply(*skeleton, j, q);
