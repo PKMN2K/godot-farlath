@@ -1814,6 +1814,7 @@ static int sampled_pages, sampled_cues, sampled_births;
 static int paint_pages, paint_cues, paint_births, sampled_rgb, sampled_alpha;
 static int rotation_pages, rotation_cues, rotation_births, rotation_modes[5];
 static int path_pages, path_cues, path_births, velocity_cues, delta_cues, orbit_cues;
+static int link_pages, link_cues, link_emitters, link_births, link_samples, link_bytes, link_releases;
 static int rig_pages, rig_cues, rig_ticks, rig_poses, rig_weights, rig_bytes;
 static int mesh_pages, mesh_tracks, mesh_repeats, mesh_delays, mesh_track_bytes;
 static int uv_pages, uv_cues, uv_births, uv_offsets, uv_scales, uv_angles;
@@ -1821,6 +1822,25 @@ static int cycle_pages, sheet_cues, sheet_births, angle_cues, angle_births;
 static int pose_pages, pose_cues, pose_births, plane_cues, scaled_orbits, animated_orbits;
 static int repeat_cues, repeat_births, lifetime_cues, lifetime_births;
 static void exercise_particle_clock(const MovePresentation *fx) {
+	if (fx && fx->linked()) {
+		++link_pages;
+		link_bytes += fx->link_table()[0];
+		for (unsigned i = 0; i < fx->count; ++i) {
+			const ParticleLink *r = fx->link(i);
+			if (!r) {
+				continue;
+			}
+			++link_cues;
+			link_births += fx->runs()[i].count;
+			if (i == r->first) {
+				++link_emitters;
+				link_samples += r->samples;
+				link_releases += r->end < fx->cues()[i].end;
+			}
+			const auto v = r->sample((r->end - fx->cues()[i].start) * .5f);
+			REQUIRE(fabsf(v.x) <= 16 && fabsf(v.y) <= 16 && fabsf(v.z) <= 16);
+		}
+	}
 	if (fx && fx->skeletal()) {
 		++rig_pages;
 		rig_bytes += fx->skeleton_table()[0];
@@ -2037,6 +2057,7 @@ static void exercise_ruby_attacks() {
 	paint_pages = paint_cues = paint_births = sampled_rgb = sampled_alpha = 0;
 	rotation_pages = rotation_cues = rotation_births = 0;
 	path_pages = path_cues = path_births = velocity_cues = delta_cues = orbit_cues = 0;
+	link_pages = link_cues = link_emitters = link_births = link_samples = link_bytes = link_releases = 0;
 	rig_pages = rig_cues = rig_ticks = rig_poses = rig_weights = rig_bytes = 0;
 	mesh_pages = mesh_tracks = mesh_repeats = mesh_delays = mesh_track_bytes = 0;
 	uv_pages = uv_cues = uv_births = uv_offsets = uv_scales = uv_angles = 0;
@@ -2094,6 +2115,10 @@ static void exercise_ruby_attacks() {
 		} else {
 			REQUIRE(sized_cues == 8484 && sized_births == 178362);
 		}
+	}
+	if (link_pages) {
+		REQUIRE(link_pages == 32 && link_cues == 243 && link_emitters == 85 && link_releases == 7);
+		REQUIRE(link_births == 2973 && link_samples == 1654 && link_bytes == 12288);
 	}
 	if (rig_pages) {
 		REQUIRE(rig_pages == 58 && rig_cues == 145 && rig_bytes == 888804);
@@ -2339,7 +2364,8 @@ enum class MovePreview { MOTION,
 	CYCLES,
 	TEXTURE,
 	MESH,
-	SKELETON };
+	SKELETON,
+	LINKS };
 static void preview_motion(MovePreview preview) {
 	static const struct Trial {
 		int serial, lanes;
@@ -2364,8 +2390,10 @@ static void preview_motion(MovePreview preview) {
 	static const Trial mesh[] = { { 10, 1 }, { 8, 1 }, { 113, 1 }, { 421, 1 }, { 63, 1 }, { 239, 2 }, { 330, 2 }, { 536, 2 }, { 57, 3 } };
 	// R + Y + Select covers rigid joints, weighted skinning and looping motion.
 	static const Trial skeleton[] = { { 44, 1 }, { 12, 1 }, { 14, 1 }, { 32, 1 }, { 338, 1 }, { 330, 2 }, { 89, 2 }, { 222, 2 }, { 57, 3 } };
+	// L + Y + Select checks particles attached to moving attack models.
+	static const Trial links[] = { { 246, 1 }, { 134, 1 }, { 14, 1 }, { 110, 1 }, { 348, 1 }, { 317, 2 }, { 408, 2 }, { 480, 2 }, { 621, 3 } };
 	static_assert(sizeof(trials) == sizeof(sampled) && sizeof(trials) == sizeof(timed) &&
-			sizeof(trials) == sizeof(color) && sizeof(trials) == sizeof(rotation) && sizeof(trials) == sizeof(paths) && sizeof(trials) == sizeof(tumble) && sizeof(trials) == sizeof(cycles) && sizeof(trials) == sizeof(texture) && sizeof(trials) == sizeof(mesh) && sizeof(trials) == sizeof(skeleton));
+			sizeof(trials) == sizeof(color) && sizeof(trials) == sizeof(rotation) && sizeof(trials) == sizeof(paths) && sizeof(trials) == sizeof(tumble) && sizeof(trials) == sizeof(cycles) && sizeof(trials) == sizeof(texture) && sizeof(trials) == sizeof(mesh) && sizeof(trials) == sizeof(skeleton) && sizeof(trials) == sizeof(links));
 	static unsigned index;
 	static enum { BEGIN,
 		INTRO,
@@ -2376,7 +2404,7 @@ static void preview_motion(MovePreview preview) {
 	if (state == FINISHED) {
 		return;
 	}
-	const Trial *sets[] = { trials, sampled, timed, color, rotation, paths, tumble, cycles, texture, mesh, skeleton };
+	const Trial *sets[] = { trials, sampled, timed, color, rotation, paths, tumble, cycles, texture, mesh, skeleton, links };
 	const auto &test = sets[unsigned(preview)][index];
 	if (state == BEGIN) {
 		rng = 304831 + test.serial;
@@ -2419,7 +2447,9 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	static MovePreview selection;
 	int r = application_play(upper, lower, interactive ? held : 0, tx, ty);
 	if (frame > 30 && !problem && ruby_pages && !interactive && !preview && (held & KEY_SELECT)) {
-		if ((held & (KEY_R | KEY_Y)) == (KEY_R | KEY_Y)) {
+		if ((held & (KEY_L | KEY_Y)) == (KEY_L | KEY_Y)) {
+			selection = MovePreview::LINKS;
+		} else if ((held & (KEY_R | KEY_Y)) == (KEY_R | KEY_Y)) {
 			selection = MovePreview::SKELETON;
 		} else if ((held & (KEY_R | KEY_X)) == (KEY_R | KEY_X)) {
 			selection = MovePreview::MESH;

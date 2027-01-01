@@ -1207,6 +1207,24 @@ struct AttackPose {
 	}
 };
 
+// One record per emitter instance. Every sprite node in the instance
+// shares a model key range and a joint path in normalized model space.
+struct ParticleLink {
+	uint16_t first, width, model, key, end, samples;
+	struct Pivot {
+		int16_t x, y, z;
+	};
+	unsigned bytes() const { return sizeof(*this) + ((samples * sizeof(Pivot) + 3) & ~3u); }
+	const Pivot *pivots() const { return reinterpret_cast<const Pivot *>(this + 1); }
+	ParticleVector sample(float age) const {
+		AttackSample k = AttackSample::at(age * 2, samples);
+		const Pivot &a = pivots()[k.frame];
+		const Pivot &b = k.frame + 1 < samples ? pivots()[k.frame + 1] : a;
+		return { k.mix(a.x, b.x) / 2048.f, k.mix(a.y, b.y) / 2048.f, k.mix(a.z, b.z) / 2048.f };
+	}
+};
+static_assert(sizeof(ParticleLink) == 12 && sizeof(ParticleLink::Pivot) == 6, "Particle attachment layout");
+
 // Read-only, word-aligned MFX1. All arrays are bounds-checked before the
 // battle renderer or audio mixer can retain a pointer into an inline or streamed page.
 struct MovePresentation {
@@ -1228,7 +1246,10 @@ struct MovePresentation {
 	// original 384 KiB boundary for all other presentation formats.
 	static constexpr unsigned SKELETAL_LIMIT = 448 * 1024;
 	static constexpr uint32_t SKELETON = 0x00800000;
-	uint32_t format() const { return reserved & ~(MESH | SKELETON); }
+	static constexpr unsigned LINKED_LIMIT = 452 * 1024;
+	static constexpr uint32_t LINKS = 0x00008000;
+	uint32_t format() const { return reserved & ~(MESH | SKELETON | LINKS); }
+	bool linked() const { return reserved & LINKS; }
 	bool skeletal() const { return reserved & SKELETON; }
 	bool meshed() const { return reserved & MESH; }
 	bool textured() const { return format() == TEXTURE; }
@@ -1316,8 +1337,66 @@ struct MovePresentation {
 		}
 		return pos == size;
 	}
+	const uint16_t *link_table() const {
+		return reinterpret_cast<const uint16_t *>(skeleton_table() + (skeletal() ? skeleton_table()[0] / 4 : 0));
+	}
+	const ParticleLink *link(unsigned i) const {
+		if (!linked() || !link_table()[i + 1]) {
+			return nullptr;
+		}
+		return reinterpret_cast<const ParticleLink *>(link_table() + link_table()[i + 1] / 2);
+	}
+	bool valid_links(unsigned available) const {
+		unsigned pos = (2 * (count + 1) + 3) & ~3u;
+		if (!particles() || available < pos) {
+			return false;
+		}
+		const uint16_t *table = link_table();
+		unsigned size = table[0];
+		if (size <= pos || size > available || (!(count & 1) && table[count + 1])) {
+			return false;
+		}
+		for (unsigned i = 0; i < count;) {
+			if (!table[i + 1]) {
+				++i;
+				continue;
+			}
+			if (table[i + 1] != pos || size - pos < sizeof(ParticleLink)) {
+				return false;
+			}
+			const ParticleLink &r = *link(i);
+			if (r.first != i || !r.width || r.width > count - i || r.model >= count || r.bytes() > size - pos) {
+				return false;
+			}
+			const MoveCue &emitter = cues()[i], &parent = cues()[r.model];
+			if (!parent.count || parent.start > emitter.start || emitter.start >= r.end || r.end > emitter.end ||
+					r.end > parent.end || (r.samples != 1 && r.samples != 2 * (r.end - emitter.start))) {
+				return false;
+			}
+			unsigned key = 0;
+			for (unsigned j = 0; j < r.model; ++j) {
+				if (cues()[j].end <= cues()[j].start) {
+					return false;
+				}
+				key += cues()[j].end - cues()[j].start;
+			}
+			if (key != r.key || key + parent.end - parent.start > track()->keys) {
+				return false;
+			}
+			for (unsigned j = 0; j < r.width; ++j) {
+				const MoveCue &c = cues()[i + j];
+				if (table[i + j + 1] != pos || c.count || c.role == 3 || c.start != emitter.start ||
+						c.end != emitter.end || (c.rgb & 65535) != (emitter.rgb & 65535)) {
+					return false;
+				}
+			}
+			pos += r.bytes();
+			i += r.width;
+		}
+		return pos == size;
+	}
 	const ParticleRun *runs() const {
-		return reinterpret_cast<const ParticleRun *>(skeleton_table() + (skeletal() ? skeleton_table()[0] / 4 : 0));
+		return reinterpret_cast<const ParticleRun *>(link_table() + (linked() ? link_table()[0] / 2 : 0));
 	}
 	const ParticleCurves *curves() const { return reinterpret_cast<const ParticleCurves *>(runs() + count); }
 	const ParticleBirth *births() const {
@@ -1400,7 +1479,7 @@ struct MovePresentation {
 				}
 				continue;
 			}
-			if (!run.valid_mode(dimensions(), rotated(), paths()) || !cue.material() || run.first != next || run.count > total - next) {
+			if ((run.field() && link(i)) || !run.valid_mode(dimensions(), rotated(), paths()) || !cue.material() || run.first != next || run.count > total - next) {
 				return false;
 			}
 			int previous = -256;
@@ -1632,7 +1711,7 @@ struct MovePresentation {
 		return mesh == data + FIELD_BYTES;
 	}
 	bool valid(unsigned size) const {
-		if (size < 32800 || size > (skeletal() ? SKELETAL_LIMIT : 393216) || magic != 0x3158464d || frames < 2 || frames > 360 || (!count && !ruby()) || count > 512 || vertices > 65535 || indices > 65535 || samples > ATTACK_SAMPLE_LIMIT || !impact || impact >= frames || (reserved && reserved != FIELD && !ruby())) {
+		if (size < 32800 || size > (skeletal() ? (linked() ? LINKED_LIMIT : SKELETAL_LIMIT) : 393216) || magic != 0x3158464d || frames < 2 || frames > 360 || (!count && !ruby()) || count > 512 || vertices > 65535 || indices > 65535 || samples > ATTACK_SAMPLE_LIMIT || !impact || impact >= frames || (reserved && reserved != FIELD && !ruby())) {
 			return false;
 		}
 		unsigned payload = 32 + atlas_bytes() + count * 20 + vertices * 8 + ((indices * 2 + 3) & ~3u) + ((samples + 3) & ~3u);
@@ -1658,6 +1737,12 @@ struct MovePresentation {
 					return false;
 				}
 				extra -= skeleton_table()[0];
+			}
+			if (linked()) {
+				if (!valid_links(extra)) {
+					return false;
+				}
+				extra -= link_table()[0];
 			}
 			if (particles() ? !valid_particles(extra) : extra != 0) {
 				return false;

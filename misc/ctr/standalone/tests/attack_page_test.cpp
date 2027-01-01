@@ -825,7 +825,59 @@ static void check_attack_skeleton() {
 	assert(!fx.valid(size - 8));
 }
 
+static void check_particle_links() {
+	alignas(4) static uint8_t page[132000];
+	auto &fx = *reinterpret_cast<MovePresentation *>(page);
+	fx = { 0x3158464d, 5, 3, 1, 3, 0, 1, MovePresentation::PARTICLES | MovePresentation::LINKS };
+	MoveCue *c = const_cast<MoveCue *>(fx.cues());
+	c[0] = { 0, 5, 0, 2, 0, 3, 1, 0, 12 };
+	c[1] = c[2] = { 1, 5, 0, 1, 0, 0, 1, 0, 0x4d010012 };
+	*const_cast<AttackTrack *>(fx.track()) = { 152, 4, 13, 33 };
+	uint16_t *table = const_cast<uint16_t *>(fx.link_table());
+	table[2] = table[3] = 8;
+	auto &r = *const_cast<ParticleLink *>(fx.link(1));
+	r = { 1, 2, 0, 0, 3, 4 };
+	table[0] = 8 + r.bytes();
+	auto *run = const_cast<ParticleRun *>(fx.runs());
+	run[1].enabled = run[2].enabled = ParticleRun::ATTACHED;
+	unsigned size = reinterpret_cast<const uint8_t *>(run + 3) - page;
+	assert(fx.valid(size) && !fx.link(0) && fx.link(2) == &r);
+	assert(!fx.valid(size - 1) && !fx.valid(size + 1));
+	auto *pivot = const_cast<ParticleLink::Pivot *>(r.pivots());
+	for (int i = 0; i < 4; ++i) {
+		pivot[i] = { int16_t(-2048 * i), 1024, int16_t(512 * i) };
+	}
+	for (int i = 8; i >= -1; --i) {
+		ParticleVector p = r.sample(i * .25f);
+		float t = i < 0 ? 0 : i > 6 ? 3 : .5f * i;
+		assert(p.x == -t && p.y == .5f && p.z == t * .25f);
+	}
+	for (unsigned i = 0; i < 10; ++i) {
+		table[i] ^= 128;
+		assert(!fx.valid(size));
+		table[i] ^= 128;
+	}
+	run[1].enabled = ParticleRun::FIELD;
+	assert(!fx.valid(size));
+	run[1].enabled = ParticleRun::ATTACHED;
+	c[2].rgb++;
+	assert(!fx.valid(size));
+	c[2].rgb--;
+	r.end = 1;
+	assert(!fx.valid(size));
+	r.end = 5;
+	r.samples = 1;
+	table[0] = 8 + r.bytes();
+	memset(const_cast<ParticleRun *>(fx.runs()), 0, 3 * sizeof(ParticleRun));
+	run = const_cast<ParticleRun *>(fx.runs());
+	run[1].enabled = run[2].enabled = ParticleRun::ATTACHED;
+	assert(fx.valid(size - 16) && r.sample(1.5f).x == 0);
+	fx.reserved = MovePresentation::RUBY | MovePresentation::LINKS;
+	assert(!fx.valid(size - 16));
+}
+
 int main() {
+	check_particle_links();
 	check_attack_skeleton();
 	check_mesh_uv();
 	check_uv_clipping();

@@ -508,10 +508,10 @@ static const AttackVariant *find_variant(int id, unsigned sequence) {
 	}
 	return nullptr;
 }
-alignas(4) static uint8_t attack_buffer[MovePresentation::SKELETAL_LIMIT];
+alignas(4) static uint8_t attack_buffer[MovePresentation::LINKED_LIMIT];
 static unsigned attack_generation;
 static const MovePresentation *load_attack(int id, bool charge, unsigned sequence = 0) {
-	static const volatile char protocol[] = "MTE-OR-ATTACK/2 MTE-OR-ATTACK/3 MTE-OR-PARTICLES/1 MTE-OR-CURVES/1 MTE-OR-MOTION/1 MTE-OR-SIZES/1 MTE-OR-SIZES/2 MTE-OR-SIZES/3 MTE-OR-COLORS/1 MTE-OR-ROTATION/1 MTE-OR-PATHS/1 MTE-OR-POSES/1 MTE-OR-CYCLES/1 MTE-OR-UV/1 MTE-OR-MESH/1 MTE-OR-SKELETON/1";
+	static const volatile char protocol[] = "MTE-OR-ATTACK/2 MTE-OR-ATTACK/3 MTE-OR-PARTICLES/1 MTE-OR-CURVES/1 MTE-OR-MOTION/1 MTE-OR-SIZES/1 MTE-OR-SIZES/2 MTE-OR-SIZES/3 MTE-OR-COLORS/1 MTE-OR-ROTATION/1 MTE-OR-PATHS/1 MTE-OR-POSES/1 MTE-OR-CYCLES/1 MTE-OR-UV/1 MTE-OR-MESH/1 MTE-OR-SKELETON/1 MTE-OR-LINKS/1";
 	if (protocol[0] != 'M' || unsigned(id) >= unsigned(num_moves)) {
 		return nullptr;
 	}

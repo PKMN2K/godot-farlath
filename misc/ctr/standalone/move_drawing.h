@@ -179,11 +179,46 @@ static ParticleVector particle_view(Point d) {
 	return { camRight * d.x - camSin * d.z, camCos * d.y - camElev * forward, camCos * forward + camElev * d.y };
 }
 
+// Mesh corners and emitter pivots use the same roll, nonuniform scale,
+// yaw and camera-dependent size limit. The billboard keeps its own axes.
+struct AttackModelFrame {
+	Point center;
+	float rx, ry, cy, sy, cr, sr;
+	AttackModelFrame(Point p, float x, float y, float yaw, float roll) :
+			center(p), rx(x), ry(y), cy(cosf(yaw)), sy(sinf(yaw)), cr(cosf(roll)), sr(sinf(roll)) {}
+	Point apply(float px, float py, float pz) const {
+		float x = (px * cr - py * sr) * rx / 116, y = (py * cr + px * sr) * ry / 116, z = pz * rx / 116;
+		return pt(center.x + x * cy + z * sy, center.y + y, center.z + z * cy - x * sy);
+	}
+};
+static float attack_scale(Point p, float sx, float sy, bool model) {
+	float depth = fmaxf(.1f, view_depth(p.x, p.y, p.z) - .25f);
+	float cap = depth * (model ? .48f : .32f) / fmaxf(.2f, cameraLens);
+	return fminf(1.f / 4096, cap / fmaxf(1.f, fmaxf(sx, sy)));
+}
+static Point emitter_pivot(const MovePresentation &fx, const ParticleLink &link, float frame,
+		AttackAnchor source, AttackAnchor target, float heading, float sn, float cs) {
+	const MoveCue &model = fx.cues()[link.model];
+	const unsigned length = model.end - model.start;
+	AttackSample s = AttackSample::at(frame - model.start, length);
+	const AttackKey &a = fx.keys()[link.key + s.frame];
+	const AttackKey &b = s.frame + 1 < length ? fx.keys()[link.key + s.frame + 1] : a;
+	Point p = between(source.center, target.center, unit(s.mix(a.link, b.link) / 4096.f));
+	float dx = s.mix(a.x, b.x) * .001f, dy = s.mix(a.y, b.y) * .001f, dz = s.mix(a.z, b.z) * .001f;
+	p = pt(p.x + cs * dx + sn * dz, p.y + dy, p.z - sn * dx + cs * dz);
+	float sx = s.mix(a.sx, b.sx), sy = s.mix(a.sy, b.sy);
+	float scale = attack_scale(p, sx, sy, true);
+	AttackModelFrame transform(p, sx * scale, sy * scale, s.rotation(a.yaw, b.yaw) + heading, s.rotation(a.roll, b.roll));
+	float age = model.start + s.frame + s.fraction - fx.cues()[link.first].start;
+	ParticleVector v = link.sample(age);
+	return transform.apply(116.f * v.x, 116.f * v.y, 116.f * v.z);
+}
+
 // The stream is sorted by birth within a cue. The trajectory and the
 // sprite's envelope have separate clocks from the move camera and audio.
 template <typename Particle>
 static void draw_emitter(const Particle *particles, const MovePresentation &fx, unsigned i, AttackSample now, const AttackKey *keys,
-		AttackAnchor source, AttackAnchor target, float sn, float cs) {
+		AttackAnchor source, AttackAnchor target, float heading, float sn, float cs) {
 	const MoveCue &cue = fx.cues()[i];
 	const ParticleRun &run = fx.runs()[i];
 	const ParticleCurves *curves = fx.curved() ? fx.curves() + i : nullptr;
@@ -254,7 +289,21 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	// Pick one axis for the cue so a changing aspect ratio never flips it by 90 degrees.
 	const AttackKey &middle = keys[length / 2];
 	const bool vertical = abs(int16_t(middle.sy)) >= abs(int16_t(middle.sx));
-	auto place = [&](AttackSample s, ParticleVector offset) {
+	const ParticleLink *link = fx.link(i);
+	// Placement follows the absolute command clock, independent of each
+	// particle's age. Command 56 releases back to the ordinary cue path.
+	auto attached = [&](float tick) {
+		return link && tick >= 0 && tick < link->end - cue.start;
+	};
+	Point pivot = {};
+	if (attached(time)) {
+		pivot = emitter_pivot(fx, *link, cue.start + time, source, target, heading, sn, cs);
+	}
+	auto place = [&](AttackSample s, ParticleVector offset, float tick) {
+		if (attached(tick)) {
+			Point p = tick == time ? pivot : emitter_pivot(fx, *link, cue.start + tick, source, target, heading, sn, cs);
+			return pt(p.x + cs * offset.x + sn * offset.z, p.y + offset.y, p.z - sn * offset.x + cs * offset.z);
+		}
 		const AttackKey &k = keys[s.frame];
 		const AttackKey &l = s.frame + 1 < length ? keys[s.frame + 1] : k;
 		Point anchor = between(from, to, unit(s.mix(k.link, l.link) / 4096.f));
@@ -324,7 +373,7 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 				if (scaled) {
 					offset = pose->transform(instance, offset, time + (at - age));
 				}
-				return place(stamp, oriented(offset, time + (at - age)));
+				return place(stamp, oriented(offset, time + (at - age)), time + (at - age));
 			};
 			p = position(age, sample);
 			if (run.facing() == ParticleRun::VELOCITY) {
@@ -343,7 +392,7 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 				direction = pt(current.x - last.x, current.y - last.y, current.z - last.z);
 			}
 		} else {
-			p = place(sample, { particle.position(0, phase), particle.position(1, phase), particle.position(2, phase) });
+			p = place(sample, { particle.position(0, phase), particle.position(1, phase), particle.position(2, phase) }, time);
 		}
 		float depth = view_depth(p.x, p.y, p.z);
 		float rx, ry;
@@ -471,7 +520,11 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 		const MoveCue &cue = fx.cues()[i];
 		const AttackKey *base = run;
 		run += cue.end - cue.start;
-		if (frame < cue.start || frame >= cue.end || (!first && cue.role == 0)) {
+		if (frame < cue.start || frame >= cue.end) {
+			continue;
+		}
+		const ParticleLink *link = fx.link(i);
+		if (!first && !(link && frame < link->end ? fx.cues()[link->model].role : cue.role)) {
 			continue;
 		}
 		if (fx.particles() && fx.runs()[i].enabled) {
@@ -484,9 +537,9 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 				mode = cue.material();
 			}
 			if (fx.moving()) {
-				draw_emitter(fx.launches(), fx, i, now, base, source, target, sn, cs);
+				draw_emitter(fx.launches(), fx, i, now, base, source, target, heading, sn, cs);
 			} else {
-				draw_emitter(fx.births(), fx, i, now, base, source, target, sn, cs);
+				draw_emitter(fx.births(), fx, i, now, base, source, target, heading, sn, cs);
 			}
 			continue;
 		}
@@ -534,9 +587,7 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 				continue;
 			}
 			previous = p;
-			float depth = fmaxf(.1f, view_depth(p.x, p.y, p.z) - .25f);
-			float cap = depth * (cue.count ? .48f : .32f) / fmaxf(.2f, cameraLens);
-			float mult = fminf(1.f / 4096, cap / fmaxf(sx, sy));
+			float mult = attack_scale(p, sx, sy, cue.count != 0);
 			float rx = sx * mult, ry = sy * mult;
 			// Attachment 256 is a continuous beam, distinct from the
 			// individual particles that travel along the same path.
@@ -567,15 +618,14 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 				for (int instance = 0; instance < instances && cursor3d + cue.count <= vertexLimit; instance++) {
 					float angle = instance * TAU / instances, radius = instances > 1 ? .5f * unit(age / float(max2(1, cue.group >> 8))) : 0;
 					Point center = pt(p.x + radius * cosf(angle), p.y, p.z + radius * sinf(angle));
-					float yaw = sample.rotation(key.yaw, next.yaw) + heading + angle, cy = cosf(yaw), sy = sinf(yaw), cr = cosf(roll), sr = sinf(roll);
+					AttackModelFrame transform(center, rx, ry, sample.rotation(key.yaw, next.yaw) + heading + angle, roll);
 					for (unsigned j = 0; j < cue.count; ++j) {
 						const MoveVertex &q = fx.points()[fx.faces()[cue.first + j]];
 						AttackPose::Position posed = { float(q.x), float(q.y), float(q.z) };
 						if (skeleton) {
 							posed = pose.apply(*skeleton, j, q);
 						}
-						float x = (posed.x * cr - posed.y * sr) * rx / 116, y = (posed.y * cr + posed.x * sr) * ry / 116, z = posed.z * rx / 116;
-						Point pos = pt(center.x + x * cy + z * sy, center.y + y, center.z + z * cy - x * sy);
+						Point pos = transform.apply(posed.x, posed.y, posed.z);
 						if (image) {
 							vertex(move_offset(pos, 0, 0, .12f), mapping.x(q), mapping.y(q), color);
 						} else {

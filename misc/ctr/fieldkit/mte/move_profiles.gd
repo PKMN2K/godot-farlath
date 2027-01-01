@@ -202,6 +202,10 @@ const ATTACK_SKELETON := "mte-attack-skeleton.json"
 const SKELETON_DIGEST := "4399d8f37a93cb77493d3ee5bce0bb52626fc22befda905514140e1aafb8766a"
 const SKELETON_FLAG := 0x00800000
 const SKELETAL_LIMIT := 448*1024
+const ATTACK_LINKS := "mte-attack-links.json"
+const LINKS_DIGEST := "0b628124d94552fa6b8a90de46ee8af692ac6c6b0b049b8692ba282cb8ee5bb0"
+const LINKS_FLAG := 0x00008000
+const LINKED_LIMIT := 452*1024
 const ATTACK_UV := "mte-attack-uv.json"
 const UV_DIGEST := "359140e9e15e69c4ac9bc28a2568b9ac7db824f157ae2bc9a052ad6c0f179b80"
 const TEXTURE := 0x4346524f
@@ -838,8 +842,62 @@ static func apply_skeleton(bytes: PackedByteArray, base: int, packet: PackedByte
 	bytes.encode_u32(28,bytes.decode_u32(28)|SKELETON_FLAG)
 	return true
 
+# One shared path for all nodes of an emitter. Validate the target model,
+# key offset, lifetime and the entire directory before inserting any data.
+static func apply_links(bytes: PackedByteArray, base: int, packet: PackedByteArray) -> bool:
+	if base<131104 or base>bytes.size() or base%4: return false
+	var flags:=bytes.decode_u32(28)
+	if flags&LINKS_FLAG or (flags&~(MESH_FLAG|SKELETON_FLAG)) not in [PARTICLES,CURVES,MOTION,DIMENSIONS,SAMPLED_SIZES,SAMPLED_COLORS,ROTATION,PATHS,POSES,CYCLES,TEXTURE]: return false
+	var count:=bytes.decode_u32(8)
+	var limit:=LINKED_LIMIT if flags&SKELETON_FLAG else 393216
+	if count<1 or count>512 or base<131104+20*count or bytes.size()+packet.size()>limit: return false
+	if bytes.size()-base<RUN_BYTES*count: return false
+	var pos:=(2*(count+1)+3)&~3
+	if pos>=packet.size() or packet.decode_u16(0)!=packet.size(): return false
+	if count%2==0 and packet.decode_u16(2*count+2): return false
+	var keys: Array[int]=[]
+	var key:=0
+	for i in count:
+		keys.append(key)
+		var cue:=131104+20*i
+		var length:=bytes.decode_u16(cue+2)-bytes.decode_u16(cue)
+		if length<=0 or bytes.decode_u16(cue+2)>bytes.decode_u32(4): return false
+		key+=length
+	var i:=0
+	while i<count:
+		var offset:=packet.decode_u16(2+2*i)
+		if not offset:
+			i+=1
+			continue
+		if offset!=pos or pos+12>packet.size() or packet.decode_u16(pos)!=i: return false
+		var width:=packet.decode_u16(pos+2)
+		var model:=packet.decode_u16(pos+4)
+		var stop:=packet.decode_u16(pos+8)
+		var samples:=packet.decode_u16(pos+10)
+		if not width or i+width>count or model>=count or packet.decode_u16(pos+6)!=keys[model]: return false
+		var parent:=131104+20*model
+		var emitter:=131104+20*i
+		var start:=bytes.decode_u16(emitter)
+		if not bytes.decode_u16(parent+10) or bytes.decode_u16(parent)>start: return false
+		if stop<=start or stop>bytes.decode_u16(parent+2) or stop>bytes.decode_u16(emitter+2): return false
+		if samples!=1 and samples!=2*(stop-start): return false
+		for j in range(i,i+width):
+			var cue:=131104+20*j
+			if packet.decode_u16(2+2*j)!=pos or bytes.decode_u16(cue+10) or bytes.decode_u16(cue+6)==3: return false
+			if bytes.decode_u32(cue)!=bytes.decode_u32(emitter) or bytes.decode_u16(cue+16)!=bytes.decode_u16(emitter+16): return false
+			if not (bytes.decode_u16(base+j*RUN_BYTES+30)&1): return false
+		pos+=12+((6*samples+3)&~3)
+		i+=width
+	if pos!=packet.size(): return false
+	var runs:=bytes.slice(base)
+	bytes.resize(base)
+	bytes.append_array(packet)
+	bytes.append_array(runs)
+	bytes.encode_u32(28,flags|LINKS_FLAG)
+	return true
+
 # The first 64 characters bind these modes to one exact compressed page.
-static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}, paths: Dictionary={}, poses: Dictionary={}, cycles: Dictionary={}, uv_tracks: Dictionary={}, mesh_tracks: Dictionary={}, skeletons: Dictionary={}) -> bool:
+static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}, paths: Dictionary={}, poses: Dictionary={}, cycles: Dictionary={}, uv_tracks: Dictionary={}, mesh_tracks: Dictionary={}, skeletons: Dictionary={}, links: Dictionary={}) -> bool:
 	var modes=row.get("surface_modes",{})
 	if not modes is Dictionary: return false
 	if not modes.has(part): return true
@@ -883,7 +941,10 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 	if mesh_tracks.has(digest):
 		if not apply_mesh(bytes,base,Marshalls.base64_to_raw(mesh_tracks[digest])): return false
 		base+=bytes.decode_u32(base)
-	if skeletons.has(digest): return apply_skeleton(bytes,base,Marshalls.base64_to_raw(skeletons[digest]))
+	if skeletons.has(digest):
+		if not apply_skeleton(bytes,base,Marshalls.base64_to_raw(skeletons[digest])): return false
+		base+=bytes.decode_u32(base)
+	if links.has(digest): return apply_links(bytes,base,Marshalls.base64_to_raw(links[digest]))
 	return true
 
 # Exact transitions from the first release to the directional beam pages.

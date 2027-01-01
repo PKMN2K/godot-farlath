@@ -726,16 +726,60 @@ vertices before applying the existing attack placement and materials.
 It samples by cue age so trails and spread targets can seek independently.
 
 The table adds 888,804 bytes across 145 cues for 58 moves. Hyperspace
-Fury uses 458,004 bytes with both tables. The shared attack buffer is
-448 KiB. Pages without skeletal data retain the 384 KiB limit.
+Fury uses 458,004 bytes with mesh and joint tables. Skeletal pages
+without particle attachments retain their 448 KiB limit. Pages
+without skeletal data retain the 384 KiB limit.
 
 On the diagnostic results screen hold R and Y and press Select. Check
 Bite, Guillotine, Swords Dance, Horn Drill and Frenzy Plant in singles.
 Check Muddy Water, Earthquake and Magnitude in doubles, then Surf in
 triples. Both screens should remain visible. This checks motion on
-the existing effect meshes. Timing against retail footage, particle
-attachment to moving joints and other material channels still need
-separate checks.
+the existing effect meshes.
+
+### Particle attachments to attack models
+
+Install `mte-attack-links.json` alongside the matching particle and
+skeletal tables. Use the editor scripts and both `MTE-OR-LINKS/1` ARM
+programs from the same update. Rebuild Standard and Large. Removing
+the links table and rebuilding restores the previous particle placement.
+The editor skips attachments if the particle or skeletal table is absent.
+
+To regenerate the table, use the private version 3 attack pack, NumPy
+and the same Blender ORAS reader used for skeletal motion.
+
+```sh
+python3 tools/attack_links.py /path/to/pack \
+    --reader /path/to/scripts/startup/bl_operators/oras_bch \
+    --out "$MTE_CTR_HOME/mte-attack-links.json" --report Links.csv
+python3 tests/attack_links_test.py
+```
+
+Command 56 binds the current emitter in a group and lane to a model
+group and a named pivot. A group of 0xffffffff releases the emitter.
+Repeated emitter banks follow source order because the first particle
+can appear one frame late. For Ancient Power this keeps each of the
+five particle groups on its own rock. The converter prefers exact
+joint names and rejects ambiguous prefixes with different positions.
+It samples the parent model's motion clock every half frame. Static
+local pivots need one sample and still follow the model as it moves.
+
+Bit 15 marks the attachment section after any mesh and skeletal data
+and before the particle runs. A 16-bit byte length and one 16-bit
+relative offset per cue precede the word-aligned records. A zero offset
+skips a cue. Nodes from one emitter share six 16-bit fields for first
+cue, cue count, parent cue, first parent key, exclusive stop frame and
+sample count. Each sample contains three signed coordinates with 11
+fractional bits in normalized model space. Model placement, scale and
+rotation move the pivot. The original particle paths and sprite axes
+remain in effect. At release, placement returns to the cue's own path.
+
+The 32 affected pages add 12,288 bytes in total. Hyperspace Fury uses
+462,816 bytes of the 452 KiB shared buffer. On the diagnostic results
+screen hold L and Y and press Select. Check Ancient Power, Kinesis,
+Swords Dance, Withdraw and Leaf Blade in singles, then Rock Tomb,
+Power Gem and Storm Throw in doubles and Hyperspace Fury in triples.
+Timing against retail footage and additional material animation
+channels still need separate checks.
 
 ### Animated attack attachments
 
