@@ -56,14 +56,23 @@ static int phase, action[2], activeSide, turns_done, medicine, bag_page, bag_cho
 static int acted, guarding[2], guard_chain[2], participants, hp_start[2], move_hits, last_type, last_category, flash_side;
 static bool captured, switching_in;
 static uint32_t beat_start, beat_length;
+static AttackClock attack_clock;
+static bool playing_attack();
 static char detail_line[88];
 static const Text conditions[] = { "", "SLP", "PAR", "FRZ", "BRN", "PSN", "TOX" };
 static void beat(int state, int ms) {
 	phase = state;
 	beat_start = clock_ms;
 	beat_length = ms;
+	if (playing_attack()) {
+		// Page loading and sound preparation can outlast the input frame.
+		attack_clock.restart(svcGetSystemTick() * 30);
+	}
 }
 static float progress(void) {
+	if (playing_attack()) {
+		return attack_clock.progress(active_presentation->frames);
+	}
 	return beat_length ? fminf(1.f, (float)(clock_ms - beat_start) / beat_length) : 1.f;
 }
 static void battle_intro(bool first) {

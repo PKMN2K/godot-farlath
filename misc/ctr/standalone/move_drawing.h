@@ -140,6 +140,36 @@ static void draw_beam(Point source, Point target, float u, float v, float w, flo
 }
 
 // A single atlas can switch blend factors many times in one sequence.
+// The game draws attack meshes without the battler light table. Use
+// the incoming vertex color for the white diffuse input on barriers.
+// Other stages retain their source operands, including the previous
+// color buffer. Never leave the effect state on subsequent particles.
+static void attack_combiner(const AttackCombiner *program) {
+	for (int i = 0; i < 6; ++i) {
+		C3D_TexEnv *env = C3D_GetTexEnv(i);
+		C3D_TexEnvInit(env);
+		if (program) {
+			const auto &stage = program->stages[i];
+			env->srcRgb = stage.sources & 0xfff;
+			if (env->srcRgb == 0xf1f && stage.functions == 1) {
+				C3D_TexEnvSrc(env, C3D_RGB, GPU_PREVIOUS, GPU_PRIMARY_COLOR);
+			}
+			env->srcAlpha = stage.sources >> 16;
+			env->opAll = stage.operands;
+			env->funcRgb = stage.functions & 15;
+			env->funcAlpha = stage.functions >> 16;
+			env->color = stage.color;
+		} else if (!i) {
+			C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR);
+			C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
+		}
+	}
+	C3D_TexEnvBufUpdate(C3D_RGB, program ? (program->update >> 8) & 15 : 0);
+	C3D_TexEnvBufUpdate(C3D_Alpha, 0);
+	C3D_TexEnvBufColor(program ? program->buffer : 0);
+	C3D_AlphaTest(!program || (program->alpha & 1), GPU_GREATER, program ? 0 : 10);
+}
+
 // Submit adjacent runs together without sorting translucent particles.
 static void draw_particle_batch(int begin, unsigned mode, C3D_Tex *image = &move_texture) {
 	if (cursor3d == begin) {
@@ -609,7 +639,8 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 				const MeshUV *track = fx.mesh_uv(i);
 				C3D_Tex *image = track ? mesh_image(tile, track->wrap) : nullptr;
 				MeshUV::Mapping mapping = {};
-				if (image) {
+				const AttackCombiner *program = track ? track->combiner() : nullptr;
+				if (image || program) {
 					draw_particle_batch(begin, mode);
 					begin = cursor3d;
 					mapping = track->sample(sample);
@@ -633,8 +664,14 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 						}
 					}
 				}
-				if (image) {
-					draw_particle_batch(begin, mode, image);
+				if (image || program) {
+					if (program) {
+						attack_combiner(program);
+					}
+					draw_particle_batch(begin, mode, image ? image : &move_texture);
+					if (program) {
+						attack_combiner(nullptr);
+					}
 					begin = cursor3d;
 				}
 				continue;
@@ -689,7 +726,7 @@ static void draw_move(const MovePresentation *fx, float u, AttackAnchor source, 
 	int begin = cursor3d;
 	transform(0, 0, 0, 0, 1);
 	if (fx->ruby()) {
-		draw_attack(*fx, AttackSample::at(frame, fx->frames), source, target, first);
+		draw_attack(*fx, attack_clock.sample(fx->frames), source, target, first);
 	} else {
 		Point from = source.center, to = target.center;
 		for (unsigned k = 0; k < fx->count; k++) {

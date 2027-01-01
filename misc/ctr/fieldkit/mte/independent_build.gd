@@ -44,6 +44,7 @@ var attack_paths:=false
 var attack_poses:=false
 var attack_surfaces:=false
 var attack_mesh:=false
+var attack_combiners:=false
 var attack_skeleton:=false
 var attack_links:=false
 var attack_uv:=false
@@ -718,7 +719,9 @@ func _moves(moves: Dictionary) -> bool:
 			materials=JSON.parse_string(FileAccess.get_file_as_string(path))
 		path=HomeMenu.tools_dir().path_join(Profiles.ATTACK_MESH)
 		if FileAccess.file_exists(path):
-			if FileAccess.get_sha256(path)!=Profiles.MESH_DIGEST:
+			var mesh_hash:=FileAccess.get_sha256(path)
+			attack_combiners=mesh_hash==Profiles.COMBINER_DIGEST
+			if not attack_combiners and mesh_hash!=Profiles.MESH_DIGEST:
 				return _fail("Reinstall the matching mesh texture file from the protected attack pack.")
 			mesh_tracks=JSON.parse_string(FileAccess.get_file_as_string(path))
 		path=HomeMenu.tools_dir().path_join(Profiles.ATTACK_SKELETON)
@@ -939,6 +942,7 @@ func _compile_world(stream: Large) -> bool:
 	attack_poses=false
 	attack_surfaces=false
 	attack_mesh=false
+	attack_combiners=false
 	attack_skeleton=false
 	attack_links=false
 	attack_uv=false
@@ -1277,6 +1281,8 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 		return _fail("Install the standalone and notebook ARM programs for attack particle attachments.")
 	if attack_skeleton and not runtime.contains("MTE-OR-SKELETON/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the standalone and notebook ARM programs for skeletal attack effects.")
+	if attack_mesh and attack_combiners and not runtime.contains("MTE-OR-COMBINERS/1".to_ascii_buffer().hex_encode()):
+		return _fail("Install both ARM programs for attack texture blending and frame timing, then rebuild.")
 	if attack_mesh and not runtime.contains("MTE-OR-MESH/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching standalone ARM program for animated attack meshes.")
 	if attack_uv and not runtime.contains("MTE-OR-UV/1".to_ascii_buffer().hex_encode()):

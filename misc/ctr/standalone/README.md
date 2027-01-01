@@ -648,7 +648,7 @@ private pack directory containing `Source` and `MTE`.
 ```sh
 python3 tools/attack_mesh.py /path/to/pack \
     --reader /path/to/scripts/startup/bl_operators/oras_bch \
-    --out "$MTE_CTR_HOME/mte-attack-mesh.json"
+    --out "$MTE_CTR_HOME/mte-attack-mesh.json" --combiners
 ```
 
 The converter matches each material to the model, start frame, command
@@ -673,8 +673,9 @@ Animated surfaces share up to four isolated RGBA4 tiles per page.
 Filtering stays inside the selected tile, including on repeating and
 mirrored axes. If a tile cannot be allocated the original atlas is
 still usable. The Rev 2 pack needs at most four tiles on any one page.
-The table adds 36,444 bytes across 206 surfaces on 76 pages for 74
-moves. The largest page occupies 379,272 of 393,216 bytes.
+The UV data adds 36,444 bytes across 206 surfaces on 76 pages for 74
+moves. The texture programs below add another 17,992 bytes. Omit
+`--combiners` to regenerate the original UV table for older builds.
 
 In Azahar, hold R and X and press Select at the diagnostic results
 screen. Watch Scratch, Ice Punch, Light Screen, Shadow Claw and Hyper
@@ -721,17 +722,61 @@ buffer space is required.
 
 The Rev 2 pack specifies blends for 208 animated surfaces on 77 pages
 across 75 moves. Simple diffuse and constant multipliers cover 35
-surfaces. The other 173 retain their texture colors. Six animated
+surfaces. The other 173 use the texture stages below. Six animated
 color tracks drive seven surfaces. The two High Jump Kick domes share
 a delayed fade. The five Hyperspace Fury streaks use separate opacity
-curves. Complex texture combiners and timing against retail footage
-still need separate checks.
+curves.
 
 On the diagnostic results screen, hold L, R and Y and press Select.
 Check High Jump Kick and Hyperspace Fury in singles, doubles and
 triples. The sequence also shows Ice Punch and Shadow Claw in singles
 and Muddy Water in doubles. The diagnostic uses a fixed accuracy roll
 for High Jump Kick so the impact plays in each formation.
+
+### Texture stages and attack timing
+
+Rebuild both CIA modes with the extended mesh table, the material
+table and the two `MTE-OR-COMBINERS/1` ARM programs. The editor
+accepts either approved mesh digest and checks for the new runtime
+when exporting the extended table. Existing version 3 projects can
+keep their imported moves.
+
+Bit 3 of the UV flags appends a 104-byte little-endian program after
+the last offset pair. It contains a 32-bit buffer color, 16-bit buffer
+update mask and 16-bit alpha test, followed by six stages with four
+32-bit words each for inputs, operands, operations and constant color.
+All six stages use unit scale. The reader checks the complete record
+before using it. Separate programs on the same texture can apply
+different color channels, masks and intermediate results. The GPU
+returns to ordinary modulation and the scene alpha test after each
+draw. The simpler diffuse and constant tracks already contribute to
+the RGBA keys and must only be applied once.
+
+The extended table covers 173 surfaces on 72 pages for 70 moves.
+The largest page still needs 462,816 of 462,848 bytes. The standalone
+renderer uses the existing RGBA4 atlas. It substitutes vertex color
+for the white diffuse lighting input on barrier surfaces. This pass
+does not reproduce the entire lighting pipeline of the original game.
+
+Each play and repeated strike starts a new 30 Hz clock after the move
+loads. The integer frame drives the effect, hit display and camera.
+Fractional ticks interpolate poses within that interval. On a held
+refresh, input can advance to the next cue or contact but cannot retire
+it until a scene is submitted. Under load the renderer can skip
+intermediate poses to recover the original tempo. It preserves cue
+starts, camera cuts, contact and the last frame. Captures can still differ by a
+refresh or more when the console misses its drawing deadline.
+
+On the regular-checks results screen hold L, R and X and press Select.
+The diagnostic runs Scratch, Needle Arm, Hyper Beam and Ice Punch in
+singles, Light Screen, Frost Breath and Muddy Water in doubles, then
+Shadow Claw and Surf in triples. It uses a fixed hit roll for this
+preview. After Surf, read `/mte-attack-frames.csv` on the SD card.
+Each row identifies an application update with a submitted scene, its
+sequence, side size, zero-based source frame, impact frame and result
+visibility. This log excludes held updates. Compare it to a recording
+to measure display timing. The separate half-frame checks exercise
+all 56,589 source frames across 660 pages.
 
 ### Skeletal motion for attack models
 
@@ -827,8 +872,8 @@ The 32 affected pages add 12,288 bytes in total. Hyperspace Fury uses
 screen hold L and Y and press Select. Check Ancient Power, Kinesis,
 Swords Dance, Withdraw and Leaf Blade in singles, then Rock Tomb,
 Power Gem and Storm Throw in doubles and Hyperspace Fury in triples.
-These checks cover the attachments. Retail timing and complex texture
-combiners still need separate comparisons.
+Use the texture and timing preview above to inspect material stages
+and compare the timing of results with the source cues.
 
 ### Animated attack attachments
 

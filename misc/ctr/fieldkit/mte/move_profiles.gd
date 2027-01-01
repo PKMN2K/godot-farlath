@@ -198,6 +198,8 @@ const CYCLES := 0x4246524f
 const ATTACK_MATERIALS := "mte-attack-materials.json"
 const MATERIAL_DIGEST := "0e7406da09a6c17d5f8673e97c1545d783b6461ff6672e813c70d81a894a8522"
 const ATTACK_MESH := "mte-attack-mesh.json"
+const COMBINER_DIGEST := "435d6fb0d3b114cec6b72fafca1f7f8f854472202817d34c0594427f1efebf4a"
+const COMBINER_BYTES := 104
 const MESH_DIGEST := "00d227fd1345a746ff99bb2eededc325e25befd640666ed9ca33509f5e0699a2"
 const MESH_FLAG := 0x80000000
 const ATTACK_SKELETON := "mte-attack-skeleton.json"
@@ -799,6 +801,20 @@ static func apply_materials(bytes: PackedByteArray, packet: PackedByteArray) -> 
 		at+=12+4*samples
 	return true
 
+# Six single-texture PICA stages, each with source, operands, operation
+# and constant. Unit 1 and 2 textures are not bound on attack draws.
+static func valid_combiner(packet: PackedByteArray, at: int) -> bool:
+	if at<0 or at+COMBINER_BYTES>packet.size(): return false
+	if packet.decode_u16(at+4) not in [0,0x100,0x800] or packet.decode_u16(at+6) not in [0x10,0x61]: return false
+	for stage in range(at+8,at+COMBINER_BYTES,16):
+		var sources:=packet.decode_u32(stage)
+		if sources&0xf000f000: return false
+		for shift in [0,4,8,16,20,24]:
+			if ((sources>>shift)&15) not in [0,1,2,3,13,14,15]: return false
+		if packet.decode_u32(stage+4) not in [0,8,0x200,0x142200,0x160200,0x162200]: return false
+		if packet.decode_u32(stage+8) not in [0,1,4,8,9,0x10000,0x10001,0x40001]: return false
+	return true
+
 # A mesh table is independent of the particle format. Put it just after
 # the camera and cue keys, leaving all particle offsets relative to runs.
 static func apply_mesh(bytes: PackedByteArray, base: int, packet: PackedByteArray) -> bool:
@@ -829,10 +845,14 @@ static func apply_mesh(bytes: PackedByteArray, base: int, packet: PackedByteArra
 		var cue:=131104+20*i
 		if not bytes.decode_u16(cue+10) or packet.decode_u16(pos+2)>=bytes.decode_u16(cue+2)-bytes.decode_u16(cue): return false
 		var samples:=packet.decode_u16(pos+4)
-		if not samples or samples>360 or packet[pos+6]>15 or packet[pos+7]>7: return false
+		if not samples or samples>360 or packet[pos+6]>15 or packet[pos+7]>15: return false
 		if packet.decode_s16(pos+8)<=0 or packet.decode_s16(pos+10)<=0: return false
 		directory.encode_u32(4+i*4,directory.size()+pos-begin)
+		var combined:=(packet[pos+7]&8)!=0
 		pos+=16+4*samples
+		if combined:
+			if not valid_combiner(packet,pos): return false
+			pos+=COMBINER_BYTES
 		previous=i
 	if pos!=packet.size(): return false
 	# The two signed tile numbers restore the unwrapped UV on each

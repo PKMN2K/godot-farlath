@@ -124,6 +124,26 @@ func _check_omega() -> void:
 		assert(not Profiles.apply_mesh(original,mesh_start,broken) and original==modeled)
 	assert(not Profiles.apply_mesh(modeled,mesh_start,mesh_packet.slice(0,-1)))
 	assert(not Profiles.apply_mesh(packet,packet.size(),mesh_packet))
+	# An optional six-stage program follows the last UV sample.
+	var program:=mesh_packet.duplicate()
+	program[15]|=8
+	program.resize(32+104)
+	program.encode_u16(36,0x100)
+	program.encode_u16(38,0x61)
+	program.encode_u32(40,0x0e230ee3)
+	program.encode_u32(44,0x160200)
+	program.encode_u32(48,0x40001)
+	program.encode_u32(132,0xff800080)
+	var combined:=modeled.duplicate()
+	assert(Profiles.apply_mesh(combined,mesh_start,program))
+	assert(combined.decode_u32(mesh_start)==136 and combined.slice(mesh_start+8,mesh_start+136)==program.slice(8))
+	assert(combined.slice(mesh_start+136)==modeled.slice(mesh_start))
+	for offset in [15,36,38,40,44,48,120,124,128]:
+		var broken:=program.duplicate()
+		broken[offset]^=8 if offset==15 else 0x77
+		var original:=modeled.duplicate()
+		assert(not Profiles.apply_mesh(original,mesh_start,broken) and original==modeled)
+	assert(not Profiles.apply_mesh(modeled,mesh_start,program.slice(0,-4)))
 	# One weighted triangle and four half-frame samples after a UV section.
 	var joint_packet:=PackedByteArray()
 	joint_packet.resize(88)
@@ -601,9 +621,13 @@ func _check_particle_pack(path: String) -> void:
 	var painted_frames:=0
 	var animated_surfaces:=0
 	var mesh_tracks: Dictionary={}
+	var combined:=false
+	var programs:=0
+	var program_pages:=0
 	var mesh_file:=OS.get_environment("MTE_CTR_HOME").path_join(Profiles.ATTACK_MESH)
 	if FileAccess.file_exists(mesh_file):
-		assert(FileAccess.get_sha256(mesh_file)==Profiles.MESH_DIGEST)
+		combined=FileAccess.get_sha256(mesh_file)==Profiles.COMBINER_DIGEST
+		assert(combined or FileAccess.get_sha256(mesh_file)==Profiles.MESH_DIGEST)
 		mesh_tracks=JSON.parse_string(FileAccess.get_file_as_string(mesh_file))
 		assert(mesh_tracks.size()==76)
 	var skeletons: Dictionary={}
@@ -683,6 +707,19 @@ func _check_particle_pack(path: String) -> void:
 				var packet:=Marshalls.base64_to_raw(mesh_tracks[text.sha256_text()])
 				var section:=bytes.decode_u32(start)
 				assert(section==4*bytes.decode_u32(8)+packet.size()-4*packet.decode_u16(0))
+				var prior_programs:=programs
+				var offset:=4+4*bytes.decode_u32(8)
+				for i in bytes.decode_u32(8):
+					var record:=bytes.decode_u32(start+4+4*i)
+					if not record: continue
+					assert(offset==record)
+					offset+=16+4*bytes.decode_u16(start+record+4)
+					if bytes[start+record+7]&8:
+						assert(combined and Profiles.valid_combiner(bytes,start+offset))
+						offset+=Profiles.COMBINER_BYTES
+						programs+=1
+				assert(offset==section)
+				if programs>prior_programs: program_pages+=1
 				mesh_cues+=packet.decode_u16(2)
 				mesh_bytes+=section
 				start+=section
@@ -806,7 +843,9 @@ func _check_particle_pack(path: String) -> void:
 		assert(joint_cues==145 and joint_bytes==888804)
 		print("Verified 145 skeletal cues in %d bytes." % joint_bytes)
 	if not mesh_tracks.is_empty():
-		assert(mesh_cues==206 and mesh_bytes==36444)
+		assert(programs==(173 if combined else 0) and program_pages==(72 if combined else 0))
+		assert(mesh_cues==206 and mesh_bytes==36444+programs*Profiles.COMBINER_BYTES)
+		if combined: print("Verified 173 six-stage material programs across 72 pages.")
 		print("Verified 206 mesh tracks in %d bytes." % mesh_bytes)
 	if curves.is_empty(): assert(largest==361352)
 	else:

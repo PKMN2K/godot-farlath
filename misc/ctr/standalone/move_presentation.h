@@ -1061,6 +1061,44 @@ static inline unsigned elemental_sequence(int serial, int type) {
 			return 0;
 	}
 }
+// Native PICA texture environment. These attack surfaces use unit zero,
+// no stage scaling, and a zero alpha reference. Reject unrecognized
+// inputs before a page can reach the command buffer.
+struct AttackCombiner {
+	uint32_t buffer;
+	uint16_t update, alpha;
+	struct Stage {
+		uint32_t sources, operands, functions, color;
+	};
+	Stage stages[6];
+
+	bool valid() const {
+		if ((alpha != 0x10 && alpha != 0x61) || (update != 0 && update != 0x100 && update != 0x800)) {
+			return false;
+		}
+		for (const Stage &s : stages) {
+			if (s.sources & 0xf000f000) {
+				return false;
+			}
+			for (unsigned shift = 0; shift < 28; shift += 4) {
+				unsigned source = (s.sources >> shift) & 15;
+				if (source > 3 && source < 13) {
+					return false;
+				}
+			}
+			unsigned op = s.operands, fn = s.functions;
+			if (op != 0 && op != 8 && op != 0x200 && op != 0x142200 && op != 0x160200 && op != 0x162200) {
+				return false;
+			}
+			if (fn != 0 && fn != 1 && fn != 4 && fn != 8 && fn != 9 && fn != 0x10000 && fn != 0x10001 && fn != 0x40001) {
+				return false;
+			}
+		}
+		return true;
+	}
+};
+static_assert(sizeof(AttackCombiner) == 104, "PICA attack combiner layout");
+
 // Mesh coordinates use the model clock, independent of particle launches.
 // Scale and translation are signed Q12. Offsets precede the material scale.
 struct MeshUV {
@@ -1086,7 +1124,11 @@ struct MeshUV {
 			memcpy(dst + y * blocks * 64, atlas + block * 64, blocks * 64 * sizeof(uint16_t));
 		}
 	}
-	unsigned bytes() const { return sizeof(*this) + frames * sizeof(Pair); }
+	unsigned uv_bytes() const { return sizeof(*this) + frames * sizeof(Pair); }
+	unsigned bytes() const { return uv_bytes() + ((flags & 8) ? sizeof(AttackCombiner) : 0); }
+	const AttackCombiner *combiner() const {
+		return (flags & 8) ? reinterpret_cast<const AttackCombiner *>(reinterpret_cast<const uint8_t *>(this) + uv_bytes()) : nullptr;
+	}
 	Mapping sample(AttackSample age) const {
 		Mapping result = { sx / 4096.f, sy / 4096.f, initial.u / 4096.f, initial.v / 4096.f };
 		if (age.frame < delay) {
@@ -1306,7 +1348,10 @@ struct MovePresentation {
 				return false;
 			}
 			const MeshUV *m = mesh_uv(i);
-			if (m->cue != i || m->delay >= c.end - c.start || !m->frames || m->frames > 360 || m->wrap > 15 || m->flags > 7 || m->sx <= 0 || m->sy <= 0 || m->bytes() > size - pos) {
+			if (m->cue != i || m->delay >= c.end - c.start || !m->frames || m->frames > 360 || m->wrap > 15 || m->flags > 15 || m->sx <= 0 || m->sy <= 0 || m->bytes() > size - pos) {
+				return false;
+			}
+			if (m->combiner() && !m->combiner()->valid()) {
 				return false;
 			}
 			pos += m->bytes();
@@ -1788,4 +1833,60 @@ struct MovePresentation {
 	}
 };
 static_assert(sizeof(MovePresentation) == 32 && sizeof(MoveCue) == 20 && sizeof(MoveVertex) == 8, "MFX1 layout");
+
+// motion_clock counts hardware ticks multiplied by the source rate (30).
+// Split at the integer frame before interpolation so cuts, births and hit
+// tests share an exact boundary. After a slow draw, catch up to the
+// sound clock without retiring a cue, cut or impact before a render.
+struct AttackClock {
+	uint64_t origin;
+	unsigned frame, limit;
+	float fraction;
+
+	void restart(uint64_t now) {
+		origin = now;
+		frame = limit = 0;
+		fraction = 0;
+	}
+	bool advance(uint64_t now, unsigned ticks, unsigned length) {
+		uint64_t elapsed = now > origin ? now - origin : 0;
+		uint64_t due = elapsed / ticks;
+		if (due > limit) {
+			frame = limit;
+			fraction = 0;
+		} else {
+			frame = unsigned(due);
+			fraction = float(elapsed % ticks) / ticks;
+		}
+		return frame >= length;
+	}
+	// A 40 FPS hold runs input but never reaches this point. Protect the
+	// endpoints, cuts, contact and even a one-frame effect. Do not
+	// stretch the whole animation when only the in-between poses are late.
+	void presented(const MovePresentation &fx) {
+		limit = frame + 1 < fx.frames ? fx.frames - 1 : fx.frames;
+		if (frame < fx.impact && fx.impact < limit) {
+			limit = fx.impact;
+		}
+		for (unsigned i = 0; i < fx.count && limit > frame + 1; ++i) {
+			unsigned start = fx.cues()[i].start;
+			if (frame < start && start < limit) {
+				limit = start;
+			}
+		}
+		const AttackView *keys = fx.camera();
+		for (unsigned i = frame + 1; i < limit; ++i) {
+			if (keys[i].focus != keys[i - 1].focus) {
+				limit = i;
+				break;
+			}
+		}
+	}
+	AttackSample sample(unsigned length) const {
+		return frame + 1 < length ? AttackSample{ frame, fraction } : AttackSample{ length - 1, 0 };
+	}
+	float progress(unsigned length) const {
+		return frame >= length ? 1.f : (frame + fraction) / length;
+	}
+};
 #endif // MOVE_PRESENTATION_H

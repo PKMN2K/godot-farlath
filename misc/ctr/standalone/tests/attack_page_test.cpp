@@ -727,6 +727,55 @@ static void check_uv_clipping() {
 	}
 }
 
+static void check_attack_clock() {
+	alignas(4) static uint8_t page[132000];
+	auto &fx = *reinterpret_cast<MovePresentation *>(page);
+	fx = { 0x3158464d, 54, 2, 0, 0, 0, 25, MovePresentation::RUBY };
+	auto cues = const_cast<MoveCue *>(fx.cues());
+	cues[0].start = 33;
+	cues[0].end = 34;
+	cues[1].start = 20;
+	cues[1].end = 50;
+	// A single camera key changes focus, then cuts back.
+	const_cast<AttackView *>(fx.camera())[12].focus = 2;
+	AttackClock clock = {};
+	const uint64_t origin = (uint64_t(1) << 48) + 17;
+	for (unsigned rate : { 30u, 40u, 60u }) {
+		clock.restart(origin);
+		for (unsigned i = 0; i < 54 * rate / 30; ++i) {
+			unsigned tick = i * 120 / rate;
+			assert(!clock.advance(origin + tick, 4, fx.frames));
+			AttackSample t = clock.sample(fx.frames);
+			assert(t.frame == tick / 4);
+			assert(t.fraction == (t.frame == 53 ? 0.0f : float(tick % 4) / 4));
+			assert((t.frame >= fx.impact) == (tick >= 4 * fx.impact));
+			clock.presented(fx);
+		}
+		assert(clock.advance(origin + 216, 4, fx.frames));
+		assert(clock.progress(fx.frames) == 1);
+	}
+	// Force a stall long enough to expire the entire page. Held input
+	// updates do not release a milestone. Playback order is independent of
+	// cue order and the final key is displayed before the page retires.
+	clock.restart(origin);
+	assert(!clock.advance(origin - 1, 4, fx.frames));
+	for (unsigned expected : { 0u, 12u, 13u, 20u, 25u, 33u, 53u }) {
+		for (unsigned hold = 0; hold < 3; ++hold) {
+			assert(!clock.advance(origin + 1000 + hold, 4, fx.frames));
+			assert(clock.frame == expected && clock.fraction == 0);
+		}
+		clock.presented(fx);
+	}
+	assert(clock.advance(origin + 1020, 4, fx.frames));
+	clock.restart(origin + 1030);
+	assert(clock.progress(fx.frames) == 0 && !clock.limit);
+	fx.frames = 1;
+	fx.impact = fx.count = 0;
+	assert(!clock.advance(origin + 1050, 4, fx.frames));
+	clock.presented(fx);
+	assert(clock.advance(origin + 1050, 4, fx.frames));
+}
+
 static void check_mesh_uv() {
 	alignas(4) static uint8_t page[132000];
 	auto &fx = *reinterpret_cast<MovePresentation *>(page);
@@ -744,6 +793,37 @@ static void check_mesh_uv() {
 	unsigned size = reinterpret_cast<const uint8_t *>(fx.runs()) - page;
 	assert(fx.valid(size) && !fx.particles() && fx.matches(33, false));
 	assert(!fx.valid(size - 1) && !fx.valid(size + 4) && !fx.valid(size - 36));
+	assert(!track.combiner());
+	track.flags = 8;
+	assert(!fx.valid(size));
+	table[0] += sizeof(AttackCombiner);
+	auto &program = *const_cast<AttackCombiner *>(track.combiner());
+	program.update = 0x100;
+	program.alpha = 0x61;
+	program.stages[0] = { 0x0e230ee3, 0x160200, 1, 0xff004080 };
+	unsigned extended = size + sizeof(program);
+	assert(fx.valid(extended) && !fx.valid(extended - 4));
+	assert(track.sample({ 1, .5f }).u == .25f);
+	program.alpha = 0x62;
+	assert(!fx.valid(extended));
+	program.alpha = 0x10;
+	program.update = 0x80;
+	assert(!fx.valid(extended));
+	program.update = 0x800;
+	for (unsigned shift : { 0u, 4u, 8u, 12u, 16u, 20u, 24u, 28u }) {
+		program.stages[5].sources = 4u << shift;
+		assert(!fx.valid(extended));
+	}
+	program.stages[5] = { 0, 0x100, 0, 0 };
+	assert(!fx.valid(extended));
+	program.stages[5] = { 0, 0, 0x10, 0 };
+	assert(!fx.valid(extended));
+	program.stages[5] = {};
+	assert(fx.valid(extended));
+	track.flags = 0;
+	assert(!fx.valid(extended));
+	table[0] -= sizeof(program);
+	assert(fx.valid(size));
 	MoveVertex point = { 0, 0, 0, 255, 0, { 1, 255, 0 } };
 	auto initial = track.sample({ 0, .75f });
 	assert(initial.x(point) == 3 && initial.y(point) == -.5f);
@@ -892,6 +972,7 @@ static void check_particle_links() {
 int main() {
 	check_particle_links();
 	check_attack_skeleton();
+	check_attack_clock();
 	check_mesh_uv();
 	check_uv_clipping();
 	test_particle_motion();

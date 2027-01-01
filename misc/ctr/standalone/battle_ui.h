@@ -251,7 +251,7 @@ static void field_pages(void) {
 // Damage and secondary conditions are resolved together. Do not reveal
 // the end result on either screen while the move is still winding up.
 static bool attack_result_visible() {
-	return !playing_attack() || (fight.strike + 1 >= move_hits && progress() * active_presentation->frames >= active_presentation->impact);
+	return !playing_attack() || (fight.strike + 1 >= move_hits && attack_clock.frame >= active_presentation->impact);
 }
 static void combat_hud(void) {
 	if (phase == REGISTER && attempt.first) {

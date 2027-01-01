@@ -461,7 +461,7 @@ static void battle_view(bool group, float u, float zoom) {
 	BattleView v = command_view(active_size(0), active_size(1), n);
 	if (phase == AFTER_MOVE && active_presentation && active_presentation->ruby() && unsigned(fight.actor) < LANES) {
 		const MovePresentation &fx = *active_presentation;
-		AttackSample sample = AttackSample::at(u * fx.frames, fx.frames);
+		AttackSample sample = attack_clock.sample(fx.frames);
 		const AttackView &key = fx.camera()[sample.frame];
 		const AttackView &next = sample.frame + 1 < fx.frames ? fx.camera()[sample.frame + 1] : key;
 		// Authored cuts switch focal subjects on the exact frame boundary.

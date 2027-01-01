@@ -675,7 +675,9 @@ static bool playing_attack() {
 }
 static void arena_commands(uint32_t keys, int tx, int ty) {
 	if (phase != READY) {
-		if (clock_ms - beat_start >= beat_length || (!playing_attack() && (keys & (KEY_A | KEY_B | KEY_TOUCH)))) {
+		bool finished = playing_attack() ? attack_clock.advance(motion_clock, SYSCLOCK_ARM11, active_presentation->frames)
+										 : clock_ms - beat_start >= beat_length || (keys & (KEY_A | KEY_B | KEY_TOUCH));
+		if (finished) {
 			advance_arena();
 		}
 		return;

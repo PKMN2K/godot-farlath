@@ -26,6 +26,15 @@ def build(patch, tools):
         " \tend_scene(upper);\n \treturn 0;\n }",
         " \tend_scene(upper);\n \tif (door_busy()) {\n \t\tpresent_door(upper, lower);\n \t}\n \treturn 0;\n }",
     )
+    # Keep the shared move clock intact. The notebook only changes the
+    # ordinary ACT delay and the palette immediately before battle().
+    text = text.replace(
+        " }\n static float progress(void) {\n \treturn beat_length ? fminf(1.f, (float)(clock_ms - beat_start) / beat_length) : 1.f;\n",
+        " \tif (playing_attack()) {\n",
+    ).replace(
+        " \t\tbattle();\n \t} else {",
+        " \t\tbattle();\n \t\tif (playing_attack()) {\n \t\t\tattack_clock.presented(*active_presentation);\n \t\t}\n \t} else {",
+    )
     # Keep the notebook mute option on the shared mixer. Its original hunk
     # used a fixed block size and a function-local queue index.
     text = text.replace(

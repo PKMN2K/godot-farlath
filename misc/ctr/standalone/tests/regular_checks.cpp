@@ -93,10 +93,9 @@ static void capture_row(const Move &m, int variant, int lane, const Unit &before
 		problem = __LINE__;
 	}
 }
-static bool export_results() {
-	static const char path[] = "/mte-regular-checks.csv";
+static bool export_results(const char *path = "/mte-regular-checks.csv") {
 	Handle h;
-	if (FSUSER_OpenFileDirectly(&h, ARCHIVE_SDMC, (FS_Path){ PATH_EMPTY, 1, "" }, (FS_Path){ PATH_ASCII, sizeof path, path }, FS_OPEN_CREATE | FS_OPEN_WRITE, 0) < 0) {
+	if (FSUSER_OpenFileDirectly(&h, ARCHIVE_SDMC, (FS_Path){ PATH_EMPTY, 1, "" }, (FS_Path){ PATH_ASCII, u32(strlen(path) + 1), path }, FS_OPEN_CREATE | FS_OPEN_WRITE, 0) < 0) {
 		return false;
 	}
 	u32 done = 0;
@@ -1816,6 +1815,7 @@ static int rotation_pages, rotation_cues, rotation_births, rotation_modes[5];
 static int path_pages, path_cues, path_births, velocity_cues, delta_cues, orbit_cues;
 static int link_pages, link_cues, link_emitters, link_births, link_samples, link_bytes, link_releases;
 static int rig_pages, rig_cues, rig_ticks, rig_poses, rig_weights, rig_bytes;
+static int combiner_cues, clock_frames;
 static int mesh_pages, mesh_tracks, mesh_repeats, mesh_delays, mesh_track_bytes;
 static int uv_pages, uv_cues, uv_births, uv_offsets, uv_scales, uv_angles;
 static int cycle_pages, sheet_cues, sheet_births, angle_cues, angle_births;
@@ -1824,6 +1824,17 @@ static int repeat_cues, repeat_births, lifetime_cues, lifetime_births;
 static int surface_modes[5], surface_pages, surface_frames, surface_hidden, surface_tinted;
 static void exercise_particle_clock(const MovePresentation *fx) {
 	if (fx && fx->ruby()) {
+		AttackClock clock = {};
+		clock.restart(123);
+		bool complete = true;
+		for (unsigned tick = 0; tick < 2 * fx->frames; ++tick) {
+			complete &= !clock.advance(123 + tick * 500, 1000, fx->frames);
+			const AttackSample s = clock.sample(fx->frames);
+			complete &= s.frame == tick / 2 && (s.frame >= fx->impact) == (tick >= 2 * fx->impact);
+			clock.presented(*fx);
+		}
+		REQUIRE(complete && clock.advance(123 + fx->frames * 1000, 1000, fx->frames));
+		clock_frames += fx->frames;
 		unsigned first = 0;
 		bool painted = false;
 		for (unsigned i = 0; i < fx->count; ++i) {
@@ -1895,6 +1906,10 @@ static void exercise_particle_clock(const MovePresentation *fx) {
 					texels += (cell[k] & 15) != 0;
 				}
 				REQUIRE(texels > 0);
+				if (const AttackCombiner *program = mesh->combiner()) {
+					REQUIRE(program->valid());
+					++combiner_cues;
+				}
 				++mesh_tracks;
 				mesh_repeats += mesh->flags & 1;
 				mesh_delays += mesh->delay != 0;
@@ -2091,6 +2106,7 @@ static void exercise_ruby_attacks() {
 	surface_pages = surface_frames = surface_hidden = surface_tinted = 0;
 	link_pages = link_cues = link_emitters = link_births = link_samples = link_bytes = link_releases = 0;
 	rig_pages = rig_cues = rig_ticks = rig_poses = rig_weights = rig_bytes = 0;
+	clock_frames = combiner_cues = 0;
 	mesh_pages = mesh_tracks = mesh_repeats = mesh_delays = mesh_track_bytes = 0;
 	uv_pages = uv_cues = uv_births = uv_offsets = uv_scales = uv_angles = 0;
 	cycle_pages = sheet_cues = sheet_births = angle_cues = angle_births = 0;
@@ -2126,7 +2142,7 @@ static void exercise_ruby_attacks() {
 			count++;
 		}
 	}
-	REQUIRE(count == 660 && !stream_error);
+	REQUIRE(count == 660 && clock_frames == 56589 && !stream_error);
 	if (problem) {
 		return;
 	}
@@ -2162,7 +2178,8 @@ static void exercise_ruby_attacks() {
 		REQUIRE(rig_ticks == 15428 && rig_poses == 8235 && rig_weights == 216);
 	}
 	if (mesh_pages) {
-		REQUIRE(mesh_pages == 76 && mesh_tracks == 206 && mesh_track_bytes == 36444);
+		REQUIRE(!combiner_cues || combiner_cues == 173);
+		REQUIRE(mesh_pages == 76 && mesh_tracks == 206 && mesh_track_bytes == 36444 + combiner_cues * int(sizeof(AttackCombiner)));
 		REQUIRE(mesh_repeats == 119 && mesh_delays == 6);
 	}
 	if (uv_pages) {
@@ -2220,7 +2237,29 @@ static void exercise_ruby_attacks() {
 	REQUIRE(arena_hp(FOES, 0) == fight.hits[FOES].hp[0] && arena_hp(FOES, 1) == hp);
 	REQUIRE(!replay_strike() && target->p.hp == hp && unit_at(0)->p.pp[0] == pp);
 	REQUIRE(!attack_result_visible());
-	beat_start = clock_ms - beat_length;
+	// No unrendered refresh can retire a cue, even on a late update.
+	const auto &timed = *active_presentation;
+	const auto late = attack_clock.origin + uint64_t(timed.frames + 1) * SYSCLOCK_ARM11;
+	bool exact = true, contact = false;
+	for (unsigned i = 0; i < timed.frames; ++i) {
+		unsigned f = attack_clock.frame;
+		contact |= f == timed.impact;
+		exact &= attack_result_visible() == (f >= timed.impact);
+		attack_clock.presented(timed);
+		if (attack_clock.advance(late, SYSCLOCK_ARM11, timed.frames)) {
+			exact &= f + 1 == timed.frames;
+			break;
+		}
+		exact &= attack_clock.frame > f;
+		for (unsigned j = 0; j < timed.count; ++j) {
+			unsigned start = timed.cues()[j].start;
+			exact &= start <= f || start >= attack_clock.frame;
+		}
+		for (unsigned j = f + 1; j < attack_clock.frame; ++j) {
+			exact &= timed.camera()[j].focus == timed.camera()[j - 1].focus;
+		}
+	}
+	REQUIRE(exact && contact && attack_clock.frame == timed.frames);
 	REQUIRE(attack_result_visible());
 	fixture(0, 1);
 	int prior_abilities = num_abilities;
@@ -2403,7 +2442,8 @@ enum class MovePreview { MOTION,
 	MESH,
 	SKELETON,
 	LINKS,
-	MATERIAL };
+	MATERIAL,
+	COMBINERS };
 static void preview_motion(MovePreview preview) {
 	static const struct Trial {
 		int serial, lanes;
@@ -2432,8 +2472,10 @@ static void preview_motion(MovePreview preview) {
 	static const Trial links[] = { { 246, 1 }, { 134, 1 }, { 14, 1 }, { 110, 1 }, { 348, 1 }, { 317, 2 }, { 408, 2 }, { 480, 2 }, { 621, 3 } };
 	// L + R + Y + Select covers material colors and animated texture sampling.
 	static const Trial material[] = { { 136, 1 }, { 621, 1 }, { 8, 1 }, { 421, 1 }, { 136, 2 }, { 621, 2 }, { 330, 2 }, { 136, 3 }, { 621, 3 } };
+	// L + R + X + Select compares texture combinations and hit timing.
+	static const Trial combiners[] = { { 10, 1 }, { 302, 1 }, { 63, 1 }, { 8, 1 }, { 113, 2 }, { 524, 2 }, { 330, 2 }, { 421, 3 }, { 57, 3 } };
 	static_assert(sizeof(trials) == sizeof(sampled) && sizeof(trials) == sizeof(timed) &&
-			sizeof(trials) == sizeof(color) && sizeof(trials) == sizeof(rotation) && sizeof(trials) == sizeof(paths) && sizeof(trials) == sizeof(tumble) && sizeof(trials) == sizeof(cycles) && sizeof(trials) == sizeof(texture) && sizeof(trials) == sizeof(mesh) && sizeof(trials) == sizeof(skeleton) && sizeof(trials) == sizeof(links) && sizeof(trials) == sizeof(material));
+			sizeof(trials) == sizeof(color) && sizeof(trials) == sizeof(rotation) && sizeof(trials) == sizeof(paths) && sizeof(trials) == sizeof(tumble) && sizeof(trials) == sizeof(cycles) && sizeof(trials) == sizeof(texture) && sizeof(trials) == sizeof(mesh) && sizeof(trials) == sizeof(skeleton) && sizeof(trials) == sizeof(links) && sizeof(trials) == sizeof(material) && sizeof(trials) == sizeof(combiners));
 	static unsigned index;
 	static enum { BEGIN,
 		INTRO,
@@ -2444,7 +2486,7 @@ static void preview_motion(MovePreview preview) {
 	if (state == FINISHED) {
 		return;
 	}
-	const Trial *sets[] = { trials, sampled, timed, color, rotation, paths, tumble, cycles, texture, mesh, skeleton, links, material };
+	const Trial *sets[] = { trials, sampled, timed, color, rotation, paths, tumble, cycles, texture, mesh, skeleton, links, material, combiners };
 	const auto &test = sets[unsigned(preview)][index];
 	if (state == BEGIN) {
 		rng = 304831 + test.serial;
@@ -2466,7 +2508,7 @@ static void preview_motion(MovePreview preview) {
 		fight.total = fight.current = 0;
 		unit_at(FOES)->done = false;
 		// Use a repeatable hit so the material preview includes the impact.
-		if (preview == MovePreview::MATERIAL && test.serial == 136) {
+		if (preview == MovePreview::COMBINERS || (preview == MovePreview::MATERIAL && test.serial == 136)) {
 			rng = 5;
 		}
 		queue_action(Choice{ .actor = FOES, .kind = STRIKE, .slot = slot, .target = 0 });
@@ -2478,6 +2520,10 @@ static void preview_motion(MovePreview preview) {
 	} else if (state == BETWEEN && clock_ms - since >= 650) {
 		if (++index == sizeof(trials) / sizeof(*trials)) {
 			state = FINISHED;
+			if (preview == MovePreview::COMBINERS && !export_results("/mte-attack-frames.csv")) {
+				say("Motion checks", "Frame log failed.", FIELD);
+				return;
+			}
 			say("Motion checks", "Playback complete.", FIELD);
 		} else {
 			state = BEGIN;
@@ -2491,7 +2537,10 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	static MovePreview selection;
 	int r = application_play(upper, lower, interactive ? held : 0, tx, ty);
 	if (frame > 30 && !problem && ruby_pages && !interactive && !preview && (held & KEY_SELECT)) {
-		if ((held & (KEY_L | KEY_R | KEY_Y)) == (KEY_L | KEY_R | KEY_Y)) {
+		if ((held & (KEY_L | KEY_R | KEY_X)) == (KEY_L | KEY_R | KEY_X)) {
+			selection = MovePreview::COMBINERS;
+			log_size = snprintf(result_log, sizeof result_log, "Refresh,Sequence,Lanes,Frame,Impact,Visible\n");
+		} else if ((held & (KEY_L | KEY_R | KEY_Y)) == (KEY_L | KEY_R | KEY_Y)) {
 			selection = MovePreview::MATERIAL;
 		} else if ((held & (KEY_L | KEY_Y)) == (KEY_L | KEY_Y)) {
 			selection = MovePreview::LINKS;
@@ -2518,6 +2567,18 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		preview = true;
 	}
 	if (preview) {
+		if (selection == MovePreview::COMBINERS && r != PLAY_HOLD && mode == BATTLE && playing_attack()) {
+			const auto &page = *active_presentation;
+			int len = snprintf(result_log + log_size, sizeof result_log - log_size, "%u,%u,%d,%u,%u,%d\n",
+					unsigned(frame), unsigned(page.track()->sequence), fight.foes, attack_clock.frame, unsigned(page.impact), int(attack_result_visible()));
+			if (len <= 0 || size_t(len) >= sizeof result_log - log_size) {
+				say("Motion checks", "Frame log full.", FIELD);
+				preview = false;
+				problem = __LINE__;
+				return r;
+			}
+			log_size += len;
+		}
 		preview_motion(selection);
 		return r;
 	}
