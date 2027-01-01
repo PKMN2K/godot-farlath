@@ -30,6 +30,8 @@
 
 #ifndef SCENE_H
 #define SCENE_H
+#include "battle_frame.h"
+
 #include <citro3d.h>
 
 // The stock dual-screen startup reserves 4 MiB of GPU-visible linear memory.
@@ -56,6 +58,7 @@ typedef struct {
 	float idle_min, idle_max, idle_radius;
 	C3D_Tex *tex;
 	bool normals;
+	uint16_t *pose_source;
 } Mesh;
 
 static C3D_RenderTarget *screen;
@@ -78,7 +81,8 @@ typedef struct {
 } SkinRange;
 static SkinRange frame_skins[LANES];
 static int skin_count;
-static bool showHud;
+static bool showHud, reuse_plates;
+static AttackPlates<LANES> attack_plates;
 static Pixel hud[400 * 240];
 static float camX, camY, camZ, camRight, camSin, camCos, camElev, camDist;
 #define CAPACITY 390000
@@ -123,9 +127,6 @@ static void textured(Point p, Point q, Point r, Point s, float u, float v, uint3
 // PICA texture memory uses 8x8 Morton-ordered tiles.
 static unsigned tileOffset(unsigned x, unsigned y, unsigned w) {
 	return ((y & ~7u) * w) + ((x & ~7u) << 3) + (x & 1) + 2 * (y & 1) + 2 * (x & 2) + 4 * (y & 2) + 4 * (x & 4) + 8 * (y & 4);
-}
-static inline u16 rgba5551(Pixel c) {
-	return c ? ((c & 0xffc0) | ((c & 31) << 1) | 1) : 0;
 }
 static int textureInit(C3D_Tex *tex, int w, int h, int smooth, GPU_TEXCOLOR format) {
 	if (!C3D_TexInit(tex, w, h, format)) {
@@ -377,19 +378,29 @@ static void begin_scene(void) {
 	cursor3d = staticEnd;
 	vertexLimit = CAPACITY - 6;
 	showHud = true;
+	reuse_plates = false;
+	if (mode != BATTLE || !arena_active || !playing_attack() || arrival_samples) {
+		attack_plates.valid = false;
+	}
 	memset(hud, 0, sizeof hud);
 	top = hud;
 }
 static void end_scene(Pixel *lcd) {
 	if (showHud) {
 		vertexLimit = CAPACITY;
-		u16 *dst = static_cast<u16 *>(overlay.data);
-		for (int x = 0; x < 400; x++) {
-			for (int y = 0; y < 240; y++) {
-				dst[tileOffset(x, 255 - y, 512)] = rgba5551(hud[lcd_index(x, y)]);
+		if (!reuse_plates) {
+			u16 *dst = static_cast<u16 *>(overlay.data);
+			if (attack_plates.valid) {
+				pack_attack_plates(dst, hud);
+			} else {
+				for (int x = 0; x < 400; x++) {
+					for (int y = 0; y < 240; y++) {
+						dst[tileOffset(x, 255 - y, 512)] = rgba5551(hud[lcd_index(x, y)]);
+					}
+				}
 			}
+			C3D_TexFlush(&overlay);
 		}
-		C3D_TexFlush(&overlay);
 		flatCamera();
 		uniform(locTint, 1, 1, 1, 1);
 		C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
@@ -488,6 +499,7 @@ static void release_texture(int id) {
 }
 static void release_mesh(int id) {
 	release_texture(id);
+	free(meshes[id].pose_source);
 	meshes[id] = (Mesh){ 0 };
 }
 
@@ -2114,6 +2126,19 @@ static bool prepare_partners(bool group, int near_id, int far_id) {
 		}
 		rig->weights = weights + used;
 		used += n;
+	}
+	// Load mandatory data for every lane first. If a lookup does not
+	// fit, that battler keeps the ordinary per-corner path.
+	static_assert(3 * MODEL_TRIANGLES < UINT16_MAX);
+	for (int id : ids) {
+		if (!id || !motions[id].weights) {
+			continue;
+		}
+		Mesh &mesh = meshes[id];
+		mesh.pose_source = static_cast<uint16_t *>(malloc(mesh.n * sizeof(uint16_t)));
+		if (mesh.pose_source) {
+			index_pose_corners(mesh.pose_source, stream + mesh.start, motions[id].weights, mesh.n, mesh.normals);
+		}
 	}
 	end = cursor3d;
 	partners_ready = true;

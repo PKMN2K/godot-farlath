@@ -767,6 +767,19 @@ intermediate poses to recover the original tempo. It preserves cue
 starts, camera cuts, contact and the last frame. Captures can still differ by a
 refresh or more when the console misses its drawing deadline.
 
+During attacks, the upper screen can reuse its HP and status overlay
+until the displayed HP, occupied lanes or result visibility change.
+Each new strike and each scene change invalidates the overlay. The
+texture converter clears old coverage before writing occupied tiles.
+The touch screen and move effects still update on each submitted scene.
+
+When loading battlers, the runtime can spend two bytes per triangle
+corner to reuse skinning calculations within a single pose. Positions,
+weights, joint indices and any painted normals must match. Each corner
+keeps its own UVs and material colors. If allocation fails, the renderer
+skins each corner independently. Streamed clips fit up to 16 samples in
+the existing 48 KiB per lane, with fewer samples for larger rigs.
+
 On the regular-checks results screen hold L, R and X and press Select.
 The diagnostic runs Scratch, Needle Arm, Hyper Beam and Ice Punch in
 singles, Light Screen, Frost Breath and Muddy Water in doubles, then
@@ -777,6 +790,14 @@ sequence, side size, zero-based source frame, impact frame and result
 visibility. This log excludes held updates. Compare it to a recording
 to measure display timing. The separate half-frame checks exercise
 all 56,589 source frames across 660 pages.
+
+For a playback comparison, use the same project, emulator clock and
+camera settings for both builds. Count unique source frame numbers
+within each sequence. Count a repeated sample only once, even if the
+interpolated pose changes. Check that the first and last frames, every
+cue start, every camera cut and the result frame remain present. Time
+the attack message separately in the dual-screen recording. A higher
+sample count alone does not establish the correct playback speed.
 
 ### Skeletal motion for attack models
 

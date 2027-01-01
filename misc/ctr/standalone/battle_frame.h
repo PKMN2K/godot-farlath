@@ -1,0 +1,105 @@
+/**************************************************************************/
+/*  battle_frame.h                                                        */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#ifndef BATTLE_FRAME_H
+#define BATTLE_FRAME_H
+
+#include <stdint.h>
+#include <string.h>
+
+// A partner is a triangle list. Adjacent faces can share the work of
+// posing a corner even across a UV seam. Store only backward references
+// into this mesh. The destination range is new for every sampled pose.
+template <class Vertex, class Weights>
+static void index_pose_corners(uint16_t *source, const Vertex *rest, const Weights *skin, int count, bool normals) {
+	uint16_t recent[4096];
+	memset(recent, 0xff, sizeof(recent));
+	for (int i = 0; i < count; ++i) {
+		const auto &p = rest[i].p;
+		// Rest positions are signed coordinates in units of 1/1024.
+		// A collision only costs a missed reuse. Compare all skin inputs.
+		uint32_t x = int(p.x * 1024), y = int(p.y * 1024), z = int(p.z * 1024);
+		uint32_t bucket = ((x * 73856093u) ^ (y * 19349663u) ^ (z * 83492791u)) >> 20;
+		unsigned j = recent[bucket];
+		if (j != UINT16_MAX && p.x == rest[j].p.x && p.y == rest[j].p.y && p.z == rest[j].p.z &&
+				(!normals || rest[i].rgba == rest[j].rgba) && !memcmp(skin + i, skin + j, sizeof(Weights))) {
+			source[i] = j;
+		} else {
+			source[i] = recent[bucket] = i;
+		}
+	}
+}
+
+static inline uint16_t rgba5551(uint16_t c) {
+	return c ? ((c & 0xffc0) | ((c & 31) << 1) | 1) : 0;
+}
+
+// The LCD stores columns from bottom to top. Row zero in memory maps
+// to row 16 in the padded texture. Walk one column of each 8x8 tile at
+// a time, clearing old coverage even when an entire HP bar disappears.
+static inline void pack_attack_plates(uint16_t *dst, const uint16_t *src) {
+	static constexpr unsigned rows[] = { 0, 2, 8, 10, 32, 34, 40, 42 };
+	memset(dst, 0, 512 * 256 * sizeof(uint16_t));
+	for (unsigned x = 0; x < 400; ++x) {
+		unsigned column = (x & ~7u) * 8 + (x & 1) + 2 * (x & 2) + 4 * (x & 4);
+		for (unsigned y = 16; y < 256; y += 8, src += 8) {
+			uint32_t words[4];
+			memcpy(words, src, sizeof(words));
+			if (words[0] | words[1] | words[2] | words[3]) {
+				for (unsigned i = 0; i < 8; ++i) {
+					dst[y * 512 + column + rows[i]] = rgba5551(src[i]);
+				}
+			}
+		}
+	}
+}
+
+// Only the displayed HP, the occupied lanes and the result can change
+// within an attack beat. Every strike restarts the clock. Other scenes
+// invalidate the overlay, even when they use no HUD at all.
+template <int N>
+struct AttackPlates {
+	uint64_t origin;
+	int hp[N];
+	bool valid, result;
+
+	bool reuse(uint64_t start, bool visible, const int (&values)[N]) {
+		if (valid && origin == start && result == visible && !memcmp(hp, values, sizeof(hp))) {
+			return true;
+		}
+		origin = start;
+		result = visible;
+		memcpy(hp, values, sizeof(hp));
+		valid = true;
+		return false;
+	}
+};
+
+#endif // BATTLE_FRAME_H

@@ -322,6 +322,18 @@ static int arena_hp(int lane, float u) {
 	return from + (int)roundf((to - from) * amount);
 }
 static void arena_stats(void) {
+	int shown[LANES];
+	const bool attack = playing_attack();
+	if (attack) {
+		float u = progress();
+		for (int i = 0; i < LANES; ++i) {
+			shown[i] = lane_on_stage(i) ? bound(arena_hp(i, u), 0, ceiling_hp(&unit_at(i)->p)) : -1;
+		}
+		reuse_plates = attack_plates.reuse(attack_clock.origin, attack_result_visible(), shown);
+		if (reuse_plates) {
+			return;
+		}
+	}
 	for (int i = 0; i < LANES; i++) {
 		Unit *a = unit_at(i);
 		const Partner *p = &a->p;
@@ -342,7 +354,9 @@ static void arena_stats(void) {
 										   : 9 + 228 * i,
 			y = foe ? 4 : 195;
 		int hp = p->hp, maxhp = ceiling_hp(p);
-		if (phase == AFTER_MOVE || phase == AFTER_ROUND) {
+		if (attack) {
+			hp = shown[i];
+		} else if (phase == AFTER_MOVE || phase == AFTER_ROUND) {
 			hp = bound(arena_hp(i, progress()), 0, maxhp);
 		}
 		bool selected = phase == READY && (menu == AIM ? fight.targets[option] == i : !foe && fight.owner == i);

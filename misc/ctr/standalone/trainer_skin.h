@@ -36,7 +36,7 @@
 static const float *pose_window(int id, int slot, int first) {
 	// Keep the existing 48 KiB per lane. Large rigs cache fewer samples,
 	// including the next sample needed for interpolation across a page.
-	enum { WINDOW = 8,
+	enum { WINDOW = 16,
 		WINDOW_JOINTS = 1024 };
 	_Static_assert(WINDOW_JOINTS >= TRAINER_BONES * 2, "Two poses must fit in a window.");
 	typedef struct {
@@ -129,9 +129,21 @@ static int skin_vertices(int id, int slot, float sample) {
 	for (int i = 0; i < rig->bones * 12; i++) {
 		palette[i] = a[i] + (b[i] - a[i]) * t;
 	}
+	// The entire range already fits. Publish the cursor once, after
+	// writing all corners, instead of updating global state per vertex.
 	int start = cursor3d;
+	const WorldVertex *rest = stream + mesh->start;
+	WorldVertex *out = stream + start;
+	const uint16_t *source = mesh->pose_source;
 	for (int i = 0; i < mesh->n; i++) {
-		const WorldVertex *src = stream + mesh->start + i;
+		const WorldVertex *src = rest + i;
+		if (source && source[i] != i) {
+			const WorldVertex &posed = out[source[i]];
+			// Keep UVs and unlit face colors per corner. Material effect
+			// colors are applied to the expanded range below, as usual.
+			out[i] = { posed.p, src->u, src->v, mesh->normals ? posed.rgba : src->rgba };
+			continue;
+		}
 		const Influence *skin = rig->weights + i;
 		Point p = src->p, q = { 0 };
 		Point normal = { 0 }, posed = { 0 };
@@ -153,13 +165,18 @@ static int skin_vertices(int id, int slot, float sample) {
 				posed.y += w * (m[4] * normal.x + m[5] * normal.y + m[6] * normal.z);
 				posed.z += w * (m[8] * normal.x + m[9] * normal.y + m[10] * normal.z);
 			}
+			// Validated weights sum to 255. A rigid vertex is done.
+			if (skin->weight[j] == 255) {
+				break;
+			}
 		}
 		uint32_t color = src->rgba;
 		if (mesh->normals) {
 			color = (ink_vector(posed) & 0xffffff) | (src->rgba & 0xff000000);
 		}
-		vertex(q, src->u, src->v, color);
+		out[i] = { q, src->u, src->v, color };
 	}
+	cursor3d += mesh->n;
 	if (id < ART_SLOTS && Battler::active[id]) {
 		const Battler::View &view = Battler::active[id]->view;
 		int first = 0;

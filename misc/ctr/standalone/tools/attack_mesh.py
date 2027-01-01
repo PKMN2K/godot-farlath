@@ -44,11 +44,17 @@ def combiner(surface):
         raise ValueError("Unsupported attack combiner state")
     words = []
     for src, op, fn, color, _ in stages:
-        if src & ~0x0FFF0FFF or any(((src >> n) & 15) not in (0, 1, 2, 3, 13, 14, 15)
-                                    for n in (0, 4, 8, 16, 20, 24)):
+        if src & ~0x0FFF0FFF or any(((src >> n) & 15) not in (0, 1, 2, 3, 13, 14, 15) for n in (0, 4, 8, 16, 20, 24)):
             raise ValueError("Unsupported texture input")
         if op not in (0, 8, 0x200, 0x142200, 0x160200, 0x162200) or fn not in (
-            0, 1, 4, 8, 9, 0x10000, 0x10001, 0x40001
+            0,
+            1,
+            4,
+            8,
+            9,
+            0x10000,
+            0x10001,
+            0x40001,
         ):
             raise ValueError("Unsupported attack combiner operation")
         words.extend((src, op, fn, color))
@@ -86,7 +92,9 @@ def encode(index, delay, loop, surface, clip, track, program=b""):
             flags |= 2 << j
         values.append([fixed(x) for x in axis])
     header = HEADER.pack(index, delay, clip.samples, s | (t << 2), flags, fixed(sx), fixed(sy), fixed(u), fixed(v))
-    return header + b"".join(PAIR.pack(*(axis[i % len(axis)] for axis in values)) for i in range(clip.samples)) + program
+    return (
+        header + b"".join(PAIR.pack(*(axis[i % len(axis)] for axis in values)) for i in range(clip.samples)) + program
+    )
 
 
 def bindings(timeline):

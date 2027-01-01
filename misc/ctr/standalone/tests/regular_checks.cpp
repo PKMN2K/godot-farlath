@@ -1793,6 +1793,23 @@ static void exercise_attack_sockets() {
 				const Point &b = stream[start + rig.mouth->second].p;
 				REQUIRE(p.x == (a.x + b.x) * .5f && p.y == (a.y + b.y) * .5f && p.z == (a.z + b.z) * .5f);
 			}
+			// Compare a fractional sample with the original per-corner
+			// path. Bypass the pose cache as well as the corner lookup.
+			Mesh &mesh = meshes[key];
+			uint16_t *lookup = mesh.pose_source;
+			REQUIRE(lookup);
+			SkinRange saved = frame_skins[0];
+			int next = cursor3d;
+			skin_count = 0;
+			mesh.pose_source = nullptr;
+			int reference = skin_vertices(key, slot, sample);
+			mesh.pose_source = lookup;
+			REQUIRE(reference >= 0 && !memcmp(stream + reference, stream + start, mesh.n * sizeof(WorldVertex)));
+			REQUIRE(skin_count == 1 && !memcmp(&saved.mouth, &frame_skins[0].mouth, sizeof(Point)));
+			REQUIRE(skin_count == 1 && !memcmp(&saved.contact, &frame_skins[0].contact, sizeof(Point)));
+			cursor3d = next;
+			frame_skins[0] = saved;
+			skin_count = 1;
 			int other = skin_vertices(key, slot, 0);
 			REQUIRE(other >= 0 && other != start && skin_count == 2);
 			REQUIRE(skin_count == 2 && frame_skins[0].sample == sample && frame_skins[1].sample == 0);

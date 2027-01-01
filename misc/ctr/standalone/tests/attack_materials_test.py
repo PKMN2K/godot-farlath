@@ -13,16 +13,16 @@ import attack_mesh as mesh
 
 
 def track(target=9):
-    return SimpleNamespace(
-        target=target, material="dome", axes=[None, (0.5,), None, (1, 0.5, 0)], step=[False] * 4
-    )
+    return SimpleNamespace(target=target, material="dome", axes=[None, (0.5,), None, (1, 0.5, 0)], step=[False] * 4)
 
 
 class CombinerTest(unittest.TestCase):
     def setUp(self):
         self.stages = [[0x0E230EE3, 0x160200, 1, 0xFF008040 + i, 0] for i in range(6)]
         self.surface = SimpleNamespace(
-            name="dome", uv=(0, 1, 2, 0, 0, 0), wrap=(1, 3),
+            name="dome",
+            uv=(0, 1, 2, 0, 0, 0),
+            wrap=(1, 3),
             tev={"stages": self.stages, "alpha": 0x61, "buffer": 0x12345678, "update": 0x800},
         )
 
@@ -34,8 +34,14 @@ class CombinerTest(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<4I", data, 8 + 16 * i), tuple(stage[:4]))
 
     def test_preserve_uv_packet(self):
-        args = (2, 0, 1, self.surface, SimpleNamespace(samples=3),
-                SimpleNamespace(target=21, material="dome", axes=[None, (1, 0, 1)], step=[True, False]))
+        args = (
+            2,
+            0,
+            1,
+            self.surface,
+            SimpleNamespace(samples=3),
+            SimpleNamespace(target=21, material="dome", axes=[None, (1, 0, 1)], step=[True, False]),
+        )
         old = bytearray(mesh.encode(*args))
         self.assertEqual((len(old), old[7]), (28, 3))
         old[7] |= 8
@@ -65,7 +71,8 @@ class MaterialsTest(unittest.TestCase):
     def setUp(self):
         self.base = (0.25, 1, 0, 1)
         self.surface = SimpleNamespace(
-            name="dome", colors={9: self.base},
+            name="dome",
+            colors={9: self.base},
             tev={"stages": [[0x0E300E31, 0, 0x10001], []], "constants": 0},
         )
 

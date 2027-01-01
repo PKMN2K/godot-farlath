@@ -28,6 +28,7 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "../battle_frame.h"
 #include "../move_presentation.h"
 
 #include <cassert>
@@ -727,6 +728,67 @@ static void check_uv_clipping() {
 	}
 }
 
+static void check_attack_plates() {
+	AttackPlates<8> plates = {};
+	int health[8] = { 72, 30, -1, 41, 18, -1, -1, -1 };
+	assert(!plates.reuse(9, false, health));
+	assert(plates.reuse(9, false, health));
+	// A status-only result must redraw even with identical HP.
+	assert(!plates.reuse(9, true, health));
+	assert(plates.reuse(9, true, health));
+	health[1] = 29;
+	assert(!plates.reuse(9, true, health));
+	health[4] = -1;
+	assert(!plates.reuse(9, true, health));
+	assert(!plates.reuse(10, true, health));
+	assert(plates.reuse(10, true, health));
+	plates.valid = false;
+	assert(!plates.reuse(10, true, health));
+
+	// Compare every texel against the full LCD conversion, including
+	// padding, empty columns, partial gauges and the transparent key.
+	static uint16_t src[400 * 240], texture[512 * 256], reference[512 * 256];
+	for (unsigned step = 0; step < 3; ++step) {
+		for (unsigned x = 0; x < 400; ++x) {
+			for (unsigned y = 0; y < 240; ++y) {
+				unsigned i = x * 240 + 239 - y;
+				unsigned v = 255 - y;
+				unsigned j = (v & ~7u) * 512 + (x & ~7u) * 8;
+				for (unsigned bit = 0; bit < 3; ++bit) {
+					j |= ((x >> bit) & 1) << (2 * bit);
+					j |= ((v >> bit) & 1) << (2 * bit + 1);
+				}
+				bool draw = step == 0 || (step == 1 && (y < 45 || y >= 195) && x % 11);
+				src[i] = draw ? uint16_t(i * 269 + 1) : 0;
+				reference[j] = rgba5551(src[i]);
+			}
+		}
+		pack_attack_plates(texture, src);
+		assert(!memcmp(texture, reference, sizeof(texture)));
+	}
+}
+
+static void check_pose_corners() {
+	struct Corner {
+		struct {
+			float x, y, z;
+		} p;
+		unsigned rgba;
+		float u;
+	};
+	Corner rest[7] = {};
+	uint64_t weights[] = { 1, 1, 1, 2, 2, 2, 2 };
+	rest[1].u = .75f;
+	rest[2].rgba = 42;
+	rest[5].p.x = rest[6].p.x = -1.f / 1024;
+	uint16_t source[7];
+	index_pose_corners(source, rest, weights, 7, true);
+	assert(source[0] == 0 && source[1] == 0 && source[2] == 2);
+	assert(source[3] == 3 && source[4] == 3 && source[5] == 5 && source[6] == 5);
+	index_pose_corners(source, rest, weights, 7, false);
+	assert(source[2] == 0 && source[3] == 3);
+}
+
 static void check_attack_clock() {
 	alignas(4) static uint8_t page[132000];
 	auto &fx = *reinterpret_cast<MovePresentation *>(page);
@@ -942,7 +1004,8 @@ static void check_particle_links() {
 	}
 	for (int i = 8; i >= -1; --i) {
 		ParticleVector p = r.sample(i * .25f);
-		float t = i < 0 ? 0 : i > 6 ? 3 : .5f * i;
+		float t = i < 0 ? 0 : i > 6 ? 3
+									: .5f * i;
 		assert(p.x == -t && p.y == .5f && p.z == t * .25f);
 	}
 	for (unsigned i = 0; i < 10; ++i) {
@@ -973,6 +1036,8 @@ int main() {
 	check_particle_links();
 	check_attack_skeleton();
 	check_attack_clock();
+	check_attack_plates();
+	check_pose_corners();
 	check_mesh_uv();
 	check_uv_clipping();
 	test_particle_motion();
