@@ -1821,7 +1821,28 @@ static int uv_pages, uv_cues, uv_births, uv_offsets, uv_scales, uv_angles;
 static int cycle_pages, sheet_cues, sheet_births, angle_cues, angle_births;
 static int pose_pages, pose_cues, pose_births, plane_cues, scaled_orbits, animated_orbits;
 static int repeat_cues, repeat_births, lifetime_cues, lifetime_births;
+static int surface_modes[5], surface_pages, surface_frames, surface_hidden, surface_tinted;
 static void exercise_particle_clock(const MovePresentation *fx) {
+	if (fx && fx->ruby()) {
+		unsigned first = 0;
+		bool painted = false;
+		for (unsigned i = 0; i < fx->count; ++i) {
+			const MoveCue &c = fx->cues()[i];
+			if (c.mesh_material()) {
+				painted = true;
+				REQUIRE(c.count && c.material() >= 1 && c.material() <= 4);
+				++surface_modes[c.material()];
+				for (unsigned j = 0; j < unsigned(c.end - c.start); ++j) {
+					const uint32_t rgba = fx->keys()[first + j].rgba;
+					++surface_frames;
+					surface_hidden += (rgba >> 24) == 0;
+					surface_tinted += (rgba & 0xffffff) != 0xffffff;
+				}
+			}
+			first += c.end - c.start;
+		}
+		surface_pages += painted;
+	}
 	if (fx && fx->linked()) {
 		++link_pages;
 		link_bytes += fx->link_table()[0];
@@ -1865,6 +1886,15 @@ static void exercise_particle_clock(const MovePresentation *fx) {
 		mesh_track_bytes += fx->mesh_table()[0];
 		for (unsigned i = 0; i < fx->count; ++i) {
 			if (const MeshUV *mesh = fx->mesh_uv(i)) {
+				// A valid offset alone cannot catch a transparent neighboring row.
+				static uint16_t cell[64 * 64];
+				const unsigned grid = fx->track()->grid;
+				MeshUV::copy_tile(cell, reinterpret_cast<const uint16_t *>(fx->atlas()), grid, fx->cues()[i].tile);
+				unsigned texels = 0;
+				for (unsigned k = 0; k < 65536 / (grid * grid); ++k) {
+					texels += (cell[k] & 15) != 0;
+				}
+				REQUIRE(texels > 0);
 				++mesh_tracks;
 				mesh_repeats += mesh->flags & 1;
 				mesh_delays += mesh->delay != 0;
@@ -2057,6 +2087,8 @@ static void exercise_ruby_attacks() {
 	paint_pages = paint_cues = paint_births = sampled_rgb = sampled_alpha = 0;
 	rotation_pages = rotation_cues = rotation_births = 0;
 	path_pages = path_cues = path_births = velocity_cues = delta_cues = orbit_cues = 0;
+	memset(surface_modes, 0, sizeof(surface_modes));
+	surface_pages = surface_frames = surface_hidden = surface_tinted = 0;
 	link_pages = link_cues = link_emitters = link_births = link_samples = link_bytes = link_releases = 0;
 	rig_pages = rig_cues = rig_ticks = rig_poses = rig_weights = rig_bytes = 0;
 	mesh_pages = mesh_tracks = mesh_repeats = mesh_delays = mesh_track_bytes = 0;
@@ -2115,6 +2147,11 @@ static void exercise_ruby_attacks() {
 		} else {
 			REQUIRE(sized_cues == 8484 && sized_births == 178362);
 		}
+	}
+	if (surface_pages) {
+		REQUIRE(surface_pages == 77 && surface_modes[1] == 64 && surface_modes[2] == 131);
+		REQUIRE(surface_modes[3] == 3 && surface_modes[4] == 10);
+		REQUIRE(surface_frames == 10071 && surface_hidden == 327 && surface_tinted == 1477);
 	}
 	if (link_pages) {
 		REQUIRE(link_pages == 32 && link_cues == 243 && link_emitters == 85 && link_releases == 7);
@@ -2365,7 +2402,8 @@ enum class MovePreview { MOTION,
 	TEXTURE,
 	MESH,
 	SKELETON,
-	LINKS };
+	LINKS,
+	MATERIAL };
 static void preview_motion(MovePreview preview) {
 	static const struct Trial {
 		int serial, lanes;
@@ -2392,8 +2430,10 @@ static void preview_motion(MovePreview preview) {
 	static const Trial skeleton[] = { { 44, 1 }, { 12, 1 }, { 14, 1 }, { 32, 1 }, { 338, 1 }, { 330, 2 }, { 89, 2 }, { 222, 2 }, { 57, 3 } };
 	// L + Y + Select checks particles attached to moving attack models.
 	static const Trial links[] = { { 246, 1 }, { 134, 1 }, { 14, 1 }, { 110, 1 }, { 348, 1 }, { 317, 2 }, { 408, 2 }, { 480, 2 }, { 621, 3 } };
+	// L + R + Y + Select covers material colors and animated texture sampling.
+	static const Trial material[] = { { 136, 1 }, { 621, 1 }, { 8, 1 }, { 421, 1 }, { 136, 2 }, { 621, 2 }, { 330, 2 }, { 136, 3 }, { 621, 3 } };
 	static_assert(sizeof(trials) == sizeof(sampled) && sizeof(trials) == sizeof(timed) &&
-			sizeof(trials) == sizeof(color) && sizeof(trials) == sizeof(rotation) && sizeof(trials) == sizeof(paths) && sizeof(trials) == sizeof(tumble) && sizeof(trials) == sizeof(cycles) && sizeof(trials) == sizeof(texture) && sizeof(trials) == sizeof(mesh) && sizeof(trials) == sizeof(skeleton) && sizeof(trials) == sizeof(links));
+			sizeof(trials) == sizeof(color) && sizeof(trials) == sizeof(rotation) && sizeof(trials) == sizeof(paths) && sizeof(trials) == sizeof(tumble) && sizeof(trials) == sizeof(cycles) && sizeof(trials) == sizeof(texture) && sizeof(trials) == sizeof(mesh) && sizeof(trials) == sizeof(skeleton) && sizeof(trials) == sizeof(links) && sizeof(trials) == sizeof(material));
 	static unsigned index;
 	static enum { BEGIN,
 		INTRO,
@@ -2404,7 +2444,7 @@ static void preview_motion(MovePreview preview) {
 	if (state == FINISHED) {
 		return;
 	}
-	const Trial *sets[] = { trials, sampled, timed, color, rotation, paths, tumble, cycles, texture, mesh, skeleton, links };
+	const Trial *sets[] = { trials, sampled, timed, color, rotation, paths, tumble, cycles, texture, mesh, skeleton, links, material };
 	const auto &test = sets[unsigned(preview)][index];
 	if (state == BEGIN) {
 		rng = 304831 + test.serial;
@@ -2425,6 +2465,10 @@ static void preview_motion(MovePreview preview) {
 		fight.post = false;
 		fight.total = fight.current = 0;
 		unit_at(FOES)->done = false;
+		// Use a repeatable hit so the material preview includes the impact.
+		if (preview == MovePreview::MATERIAL && test.serial == 136) {
+			rng = 5;
+		}
 		queue_action(Choice{ .actor = FOES, .kind = STRIKE, .slot = slot, .target = 0 });
 		arena_next();
 		state = PLAYING;
@@ -2447,7 +2491,9 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	static MovePreview selection;
 	int r = application_play(upper, lower, interactive ? held : 0, tx, ty);
 	if (frame > 30 && !problem && ruby_pages && !interactive && !preview && (held & KEY_SELECT)) {
-		if ((held & (KEY_L | KEY_Y)) == (KEY_L | KEY_Y)) {
+		if ((held & (KEY_L | KEY_R | KEY_Y)) == (KEY_L | KEY_R | KEY_Y)) {
+			selection = MovePreview::MATERIAL;
+		} else if ((held & (KEY_L | KEY_Y)) == (KEY_L | KEY_Y)) {
 			selection = MovePreview::LINKS;
 		} else if ((held & (KEY_R | KEY_Y)) == (KEY_R | KEY_Y)) {
 			selection = MovePreview::SKELETON;

@@ -195,6 +195,8 @@ const POSE_HEADER := 48
 const ATTACK_CYCLES := "mte-attack-cycles.json"
 const CYCLES_DIGEST := "b33b115434370ebba511806ef45a85e824ee372159ec42c5ba38c8bfd78a39ab"
 const CYCLES := 0x4246524f
+const ATTACK_MATERIALS := "mte-attack-materials.json"
+const MATERIAL_DIGEST := "0e7406da09a6c17d5f8673e97c1545d783b6461ff6672e813c70d81a894a8522"
 const ATTACK_MESH := "mte-attack-mesh.json"
 const MESH_DIGEST := "00d227fd1345a746ff99bb2eededc325e25befd640666ed9ca33509f5e0699a2"
 const MESH_FLAG := 0x80000000
@@ -745,6 +747,58 @@ static func apply_cycles(bytes: PackedByteArray, base: int, packet: PackedByteAr
 	bytes.encode_u32(28,TEXTURE if uv else CYCLES)
 	return true
 
+# The compiled page already has a color per key. Use that space for the
+# material multiplier and preserve the original cue's fade envelope.
+static func apply_materials(bytes: PackedByteArray, packet: PackedByteArray) -> bool:
+	if bytes.size()<131104 or bytes.decode_u32(28)!=RUBY or packet.is_empty(): return false
+	var count:=bytes.decode_u32(8)
+	var frames:=bytes.decode_u32(4)
+	if count<1 or count>512 or frames<2 or frames>360: return false
+	var start:=131104+20*count+8*bytes.decode_u32(12)+((2*bytes.decode_u32(16)+3)&~3)+((bytes.decode_u32(20)+3)&~3)
+	var pos:=start+16+8*frames
+	if pos>bytes.size() or pos+20*bytes.decode_u32(start+8)!=bytes.size(): return false
+	var offsets: Array[int]=[]
+	for i in count:
+		var cue:=131104+20*i
+		var stop:=bytes.decode_u16(cue+2)
+		var length:=stop-bytes.decode_u16(cue)
+		if length<=0 or stop>frames: return false
+		offsets.append(pos)
+		pos+=length*20
+	if pos!=bytes.size(): return false
+	# Validate the whole packet before making any change to a key.
+	var at:=0
+	var previous:=-1
+	while at<packet.size():
+		if at+12>packet.size(): return false
+		var i:=packet.decode_u16(at)
+		if i<=previous or i>=count: return false
+		var cue:=131104+20*i
+		if not bytes.decode_u16(cue+10) or bytes.decode_u32(cue+16)!=packet.decode_u16(at+2): return false
+		if bytes.decode_u16(cue)!=packet.decode_u16(at+4): return false
+		var length:=packet.decode_u16(at+6)
+		if bytes.decode_u16(cue+2)-bytes.decode_u16(cue)!=length: return false
+		if packet[at+8]<1 or packet[at+8]>4 or packet[at+9]: return false
+		var samples:=packet.decode_u16(at+10)
+		if samples!=1 and samples!=length: return false
+		previous=i
+		at+=12+4*samples
+	if at!=packet.size(): return false
+	at=0
+	while at<packet.size():
+		var i:=packet.decode_u16(at)
+		var samples:=packet.decode_u16(at+10)
+		bytes.encode_u16(131104+20*i+18,0x4e00|packet[at+8])
+		for frame in packet.decode_u16(at+6):
+			var dest:=offsets[i]+20*frame+16
+			var color:=at+12+4*(frame%samples)
+			# Table RGBA, little-endian page 0xAARRGGBB.
+			for component in 4:
+				var source:=color+(2-component if component<3 else 3)
+				bytes[dest+component]=roundi(bytes[dest+component]*packet[source]/255.0)
+		at+=12+4*samples
+	return true
+
 # A mesh table is independent of the particle format. Put it just after
 # the camera and cue keys, leaving all particle offsets relative to runs.
 static func apply_mesh(bytes: PackedByteArray, base: int, packet: PackedByteArray) -> bool:
@@ -897,7 +951,7 @@ static func apply_links(bytes: PackedByteArray, base: int, packet: PackedByteArr
 	return true
 
 # The first 64 characters bind these modes to one exact compressed page.
-static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}, paths: Dictionary={}, poses: Dictionary={}, cycles: Dictionary={}, uv_tracks: Dictionary={}, mesh_tracks: Dictionary={}, skeletons: Dictionary={}, links: Dictionary={}) -> bool:
+static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByteArray, tints: Dictionary={}, particles: Dictionary={}, curves: Dictionary={}, motions: Dictionary={}, sizes: Dictionary={}, colors: Dictionary={}, rotations: Dictionary={}, paths: Dictionary={}, poses: Dictionary={}, cycles: Dictionary={}, uv_tracks: Dictionary={}, mesh_tracks: Dictionary={}, skeletons: Dictionary={}, links: Dictionary={}, materials: Dictionary={}) -> bool:
 	var modes=row.get("surface_modes",{})
 	if not modes is Dictionary: return false
 	if not modes.has(part): return true
@@ -920,6 +974,7 @@ static func apply_surface_modes(row: Dictionary, part: String, bytes: PackedByte
 		if flags[i]: bytes.encode_u16(131104+i*20+18,0x4d00|flags[i])
 	var digest: String=field.left(64)
 	if tints.has(digest) and not apply_tints(bytes,tints[digest]): return false
+	if materials.has(digest) and not apply_materials(bytes,Marshalls.base64_to_raw(materials[digest])): return false
 	var base:=bytes.size()
 	if particles.has(digest):
 		var tracks:=PackedByteArray()

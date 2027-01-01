@@ -682,7 +682,56 @@ Beam in singles, Twister, Muddy Water and Leaf Tornado in doubles,
 then Surf in triples. Check that the ice highlight scrolls separately
 from the ice and that the screen layers start after the mesh appears.
 These checks cover the unit-zero offsets on the existing geometry.
-Other material channels require separate checks. See below for joints.
+
+### Color and blending on animated attack meshes
+
+Install `mte-attack-materials.json` with the matching editor scripts
+and both `MTE-OR-SURFACE/1` runtimes. Rebuild Standard and Large from
+the existing version 3 project. The table is optional. Removing it
+before a rebuild keeps the original colors and blending. The runtime
+also corrects the texture lookup whenever the mesh UV table is present.
+Atlas cells are numbered from the top, while the GPU stores block rows
+from the bottom. The runtime reverses the cell row and preserves the
+8×8 block order within each cell. Previously 180 of 206 isolated cells
+had no visible texels and the other 26 sampled different artwork.
+
+Use the same private pack and Blender ORAS reader as for mesh offsets.
+
+```sh
+python3 tools/attack_materials.py /path/to/pack \
+    --reader /path/to/scripts/startup/bl_operators/oras_bch \
+    --out "$MTE_CTR_HOME/mte-attack-materials.json" --report Materials.csv
+python3 tests/attack_materials_test.py
+```
+
+Each page digest identifies an ordered list of records. The first
+four little-endian 16-bit fields give the cue, model, start and duration.
+A blend byte and a reserved zero byte precede the 16-bit sample count.
+One RGBA multiplier applies throughout a static track. Animated tracks
+have one multiplier per frame. Until the material starts, the converter
+uses the base color. Nonrepeating clips hold the last key. Repeating
+clips skip the duplicate endpoint.
+
+The compiler validates all records before applying them. It multiplies
+each existing color and opacity key, preserving the cue's own fade.
+The high word of the cue stores `0x4e00 | mode`. Modes 1 through 4
+select alpha blending, addition, reverse subtraction and replacement.
+The low word retains the model number. No additional page or runtime
+buffer space is required.
+
+The Rev 2 pack specifies blends for 208 animated surfaces on 77 pages
+across 75 moves. Simple diffuse and constant multipliers cover 35
+surfaces. The other 173 retain their texture colors. Six animated
+color tracks drive seven surfaces. The two High Jump Kick domes share
+a delayed fade. The five Hyperspace Fury streaks use separate opacity
+curves. Complex texture combiners and timing against retail footage
+still need separate checks.
+
+On the diagnostic results screen, hold L, R and Y and press Select.
+Check High Jump Kick and Hyperspace Fury in singles, doubles and
+triples. The sequence also shows Ice Punch and Shadow Claw in singles
+and Muddy Water in doubles. The diagnostic uses a fixed accuracy roll
+for High Jump Kick so the impact plays in each formation.
 
 ### Skeletal motion for attack models
 
@@ -778,8 +827,8 @@ The 32 affected pages add 12,288 bytes in total. Hyperspace Fury uses
 screen hold L and Y and press Select. Check Ancient Power, Kinesis,
 Swords Dance, Withdraw and Leaf Blade in singles, then Rock Tomb,
 Power Gem and Storm Throw in doubles and Hyperspace Fury in triples.
-Timing against retail footage and additional material animation
-channels still need separate checks.
+These checks cover the attachments. Retail timing and complex texture
+combiners still need separate comparisons.
 
 ### Animated attack attachments
 

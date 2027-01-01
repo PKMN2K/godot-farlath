@@ -574,7 +574,7 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 			Point from = (mode & 8) ? source.surface : source.center;
 			// The launch point follows the same part of the rig through a
 			// lunge. Continuous strips and their moving fronts stay together.
-			if (mode && (cue.scale == 2 || cue.scale == 256) && cue.role != 1) {
+			if (!cue.count && mode && (cue.scale == 2 || cue.scale == 256) && cue.role != 1) {
 				from = source.muzzle;
 			}
 			Point to = (mode & 8) ? target.surface : target.center;

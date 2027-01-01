@@ -42,6 +42,7 @@ var attack_colors:=false
 var attack_rotation:=false
 var attack_paths:=false
 var attack_poses:=false
+var attack_surfaces:=false
 var attack_mesh:=false
 var attack_skeleton:=false
 var attack_links:=false
@@ -649,6 +650,7 @@ func _moves(moves: Dictionary) -> bool:
 	var particle_paths: Dictionary={}
 	var poses: Dictionary={}
 	var cycles: Dictionary={}
+	var materials: Dictionary={}
 	var mesh_tracks: Dictionary={}
 	var skeletons: Dictionary={}
 	var links: Dictionary={}
@@ -709,6 +711,11 @@ func _moves(moves: Dictionary) -> bool:
 			if cycles.is_empty() or FileAccess.get_sha256(path)!=Profiles.UV_DIGEST:
 				return _fail("Install the matching particle cycle and UV files from the protected move pack.")
 			uv_tracks=JSON.parse_string(FileAccess.get_file_as_string(path))
+		path=HomeMenu.tools_dir().path_join(Profiles.ATTACK_MATERIALS)
+		if FileAccess.file_exists(path):
+			if FileAccess.get_sha256(path)!=Profiles.MATERIAL_DIGEST:
+				return _fail("Reinstall the matching attack mesh materials from the protected attack pack.")
+			materials=JSON.parse_string(FileAccess.get_file_as_string(path))
 		path=HomeMenu.tools_dir().path_join(Profiles.ATTACK_MESH)
 		if FileAccess.file_exists(path):
 			if FileAccess.get_sha256(path)!=Profiles.MESH_DIGEST:
@@ -744,6 +751,11 @@ func _moves(moves: Dictionary) -> bool:
 		if multi: Profiles.write(move,_word)
 		if presentations:
 			attack_materials=attack_materials or move.has("surface_modes")
+			if not attack_surfaces and not materials.is_empty() and move.get("surface_modes",{}) is Dictionary:
+				for descriptor in move.get("surface_modes",{}).values():
+					if descriptor is String and materials.has(descriptor.left(64)):
+						attack_surfaces=true
+						break
 			var primary_ruby:=false
 			var variants: Dictionary=move.get("variants",{})
 			if not variants.is_empty() and not large: return _fail("Use a paged standalone build for conditional moves.")
@@ -753,7 +765,7 @@ func _moves(moves: Dictionary) -> bool:
 					continue
 				var bytes:=Marshalls.base64_to_raw(move[key]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
 				var serial:=int(move.get("serial",0))
-				if not Profiles.valid_presentation(bytes,serial,key=="alternate") or not Profiles.apply_surface_modes(move,key,bytes,tints,particles,curves,motions,sizes,colors,rotations,particle_paths,poses,cycles,uv_tracks,mesh_tracks,skeletons,links):
+				if not Profiles.valid_presentation(bytes,serial,key=="alternate") or not Profiles.apply_surface_modes(move,key,bytes,tints,particles,curves,motions,sizes,colors,rotations,particle_paths,poses,cycles,uv_tracks,mesh_tracks,skeletons,links,materials):
 					return _fail("Invalid animation for "+move.name+".")
 				var generated:=_record_attack_format(bytes.decode_u32(28))
 				var ruby:=generated or bytes.decode_u32(28)==Profiles.RUBY
@@ -778,7 +790,7 @@ func _moves(moves: Dictionary) -> bool:
 				_word(choices.size()|(0x100 if move.get("alternate_camera",false) else 0))
 				for sequence in choices:
 					var page:=Marshalls.base64_to_raw(variants[sequence]).decompress_dynamic(393216,FileAccess.COMPRESSION_DEFLATE)
-					if not Profiles.valid_presentation(page,int(move.serial),false,int(sequence)) or not Profiles.apply_surface_modes(move,sequence,page,tints,particles,curves,motions,sizes,colors,rotations,particle_paths,poses,cycles,uv_tracks,mesh_tracks,skeletons,links):
+					if not Profiles.valid_presentation(page,int(move.serial),false,int(sequence)) or not Profiles.apply_surface_modes(move,sequence,page,tints,particles,curves,motions,sizes,colors,rotations,particle_paths,poses,cycles,uv_tracks,mesh_tracks,skeletons,links,materials):
 						return _fail("Invalid animation variant for "+move.name+".")
 					_record_attack_format(page.decode_u32(28))
 					_word(int(sequence))
@@ -925,6 +937,7 @@ func _compile_world(stream: Large) -> bool:
 	attack_rotation=false
 	attack_paths=false
 	attack_poses=false
+	attack_surfaces=false
 	attack_mesh=false
 	attack_skeleton=false
 	attack_links=false
@@ -1258,6 +1271,8 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 		return _fail("Install the current standalone and notebook runtimes for move environments, then rebuild.")
 	if startup_audio and not runtime.contains("MTE-STARTUP-AUDIO/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching standalone runtime with opening music support and rebuild.")
+	if attack_surfaces and not runtime.contains("MTE-OR-SURFACE/1".to_ascii_buffer().hex_encode()):
+		return _fail("Install both ARM programs for animated attack mesh colors and blending.")
 	if attack_links and not runtime.contains("MTE-OR-LINKS/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the standalone and notebook ARM programs for attack particle attachments.")
 	if attack_skeleton and not runtime.contains("MTE-OR-SKELETON/1".to_ascii_buffer().hex_encode()):

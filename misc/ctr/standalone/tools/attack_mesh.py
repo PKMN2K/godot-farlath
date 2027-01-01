@@ -117,15 +117,13 @@ def sources(folder, reader):
     return clip, surfaces
 
 
-def bake(page, timelines, clip, surfaces, report):
+def bound_surfaces(page, timelines, surfaces):
     _, _, count, vertices, indices, audio, _, _ = struct.unpack_from("<8I", page)
     points = 131104 + 20 * count
     faces = points + 8 * vertices
     footer = faces + ((2 * indices + 3) & ~3) + ((audio + 3) & ~3)
     sequence = struct.unpack_from("<I", page, footer)[0]
     links = bindings(timelines[str(sequence)][1])
-    records = []
-    shifts = {}
     seen = Counter()
     for i in range(count):
         start, end, tile, _, first, length, _, _, model = struct.unpack_from("<8HI", page, 131104 + 20 * i)
@@ -145,7 +143,16 @@ def bake(page, timelines, clip, surfaces, report):
         surface, offsets = candidates[layer]
         if spawn >= len(slots):
             raise ValueError(f"Unexpected mesh instance on sequence {sequence}, cue {i}")
-        for delay, number, loop in slots[spawn]:
+        yield sequence, i, start, end, model, tile, surface, slots[spawn], corners, offsets
+
+
+def bake(page, timelines, clip, surfaces, report):
+    records = []
+    shifts = {}
+    for sequence, i, start, end, model, tile, surface, motions, corners, offsets in bound_surfaces(
+        page, timelines, surfaces
+    ):
+        for delay, number, loop in motions:
             animation = clip(number)
             track = next((x for x in animation.tracks if x.target == 21 and x.material == surface.name), None)
             if track is None or delay >= end - start:

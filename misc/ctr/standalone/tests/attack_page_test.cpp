@@ -771,9 +771,22 @@ static void check_mesh_uv() {
 		unsigned blocks = 32 / grid;
 		for (unsigned k = 0; k < grid * grid; ++k) {
 			MeshUV::copy_tile(tile, atlas, grid, k);
-			for (unsigned j = 0; j < blocks * blocks; ++j) {
-				unsigned index = ((k / grid) * blocks + j / blocks) * 32 + (k % grid) * blocks + j % blocks;
-				assert(!memcmp(tile + 64 * j, atlas + 64 * index, 128));
+			// Check the logical texel coordinates against full-sheet memory,
+			// independently of the cache's block-row calculation.
+			unsigned side = 8 * blocks;
+			auto address = [](unsigned x, unsigned y, unsigned width) {
+				unsigned at = 64 * ((y / 8) * (width / 8) + x / 8);
+				for (unsigned bit = 0; bit < 3; ++bit) {
+					at |= ((x >> bit) & 1) << (2 * bit);
+					at |= ((y >> bit) & 1) << (2 * bit + 1);
+				}
+				return at;
+			};
+			for (unsigned y = 0; y < side; ++y) {
+				for (unsigned x = 0; x < side; ++x) {
+					unsigned index = address(k % grid * side + x, 255 - (k / grid * side + y), 256);
+					assert(tile[address(x, side - 1 - y, side)] == atlas[index]);
+				}
 			}
 		}
 	}
@@ -918,6 +931,14 @@ int main() {
 	for (unsigned mode = 0; mode <= 255; ++mode) {
 		cue.rgb = 0x4d000027 | (mode << 16);
 		assert(fx.valid(size) == (mode == 0 || (mode >= 1 && mode <= 5) || (mode >= 9 && mode <= 13)));
+	}
+	for (unsigned mode = 0; mode <= 255; ++mode) {
+		cue.rgb = 0x4e000027 | (mode << 16);
+		cue.count = 3;
+		assert(cue.mesh_material() && cue.material() == mode && (cue.rgb & 65535) == 39);
+		assert(cue.valid_material() == (mode >= 1 && mode <= 4));
+		cue.count = 0;
+		assert(!cue.valid_material());
 	}
 	cue.rgb = 0x4d0a0027;
 	cue.count = 3;

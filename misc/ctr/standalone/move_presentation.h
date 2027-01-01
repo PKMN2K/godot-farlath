@@ -60,9 +60,15 @@ struct MoveCue {
 	uint16_t start, end, tile, role, first, count, group, scale;
 	uint32_t rgb;
 	// ORF1 keeps the original resource number in the low 16 bits.
-	unsigned material() const { return (rgb >> 24) == 0x4d ? (rgb >> 16) & 255 : 0; }
+	// 0x4d identifies a particle mode, 0x4e an animated mesh blend.
+	// Keep the low word intact for the original bank number.
+	bool mesh_material() const { return (rgb >> 24) == 0x4e; }
+	unsigned material() const { return (rgb >> 24) == 0x4d || mesh_material() ? (rgb >> 16) & 255 : 0; }
 	bool valid_material() const {
 		unsigned mode = material();
+		if (mesh_material()) {
+			return count && mode >= 1 && mode <= 4;
+		}
 		return !mode || (!count && mode <= 13 && (mode & 7) >= 1 && (mode & 7) <= 5);
 	}
 };
@@ -1070,11 +1076,13 @@ struct MeshUV {
 		float x(const MoveVertex &point) const { return sx * (point.u / 255.f + int8_t(point.pad[0]) - u); }
 		float y(const MoveVertex &point) const { return sy * (point.v / 255.f + int8_t(point.pad[1]) - v); }
 	};
-	// 256x256 RGBA4 pages and their tiles use the same 8x8 block order.
+	// Atlas cells count down from the top, while PICA stores block rows
+	// bottom first. Copy the selected cell in its native Morton order.
 	static void copy_tile(uint16_t *dst, const uint16_t *atlas, unsigned grid, unsigned tile) {
 		unsigned blocks = 32 / grid;
+		unsigned row = grid - 1 - tile / grid;
 		for (unsigned y = 0; y < blocks; ++y) {
-			unsigned block = (tile / grid * blocks + y) * 32 + tile % grid * blocks;
+			unsigned block = (row * blocks + y) * 32 + tile % grid * blocks;
 			memcpy(dst + y * blocks * 64, atlas + block * 64, blocks * 64 * sizeof(uint16_t));
 		}
 	}

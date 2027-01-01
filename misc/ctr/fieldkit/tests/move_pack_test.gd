@@ -72,6 +72,29 @@ func _check_omega() -> void:
 	modeled.encode_u16(131114,3)
 	modeled.resize(tail+16)
 	modeled.append_array(packet.slice(tail))
+	# Two independent material samples on the original fade envelope.
+	var mesh_painted:=modeled.duplicate()
+	mesh_painted.encode_u32(mesh_painted.size()-24,0x80ffffff)
+	mesh_painted.encode_u32(mesh_painted.size()-4,0xfa4080ff)
+	var mesh_unpainted:=mesh_painted.duplicate()
+	var mesh_paint:=PackedByteArray([0,0,0,0,0,0,2,0,2,0,2,0,10,25,30,255,255,128,220,0])
+	assert(Profiles.apply_materials(mesh_painted,mesh_paint))
+	assert(mesh_painted.size()==modeled.size() and mesh_painted.decode_u32(131120)==0x4e020000)
+	assert(mesh_painted.decode_u32(mesh_painted.size()-24)==0x800a191e and mesh_painted.decode_u32(mesh_painted.size()-4)==0x004040dc)
+	assert(not Profiles.apply_materials(mesh_painted,mesh_paint))
+	for index in [0,2,4,6,8,9,10]:
+		var mesh_invalid:=mesh_paint.duplicate()
+		mesh_invalid[index]^=32
+		assert(not Profiles.apply_materials(mesh_unpainted,mesh_invalid))
+	var mesh_twice:=mesh_paint.duplicate()
+	mesh_twice.append_array(mesh_paint)
+	assert(not Profiles.apply_materials(mesh_unpainted,mesh_twice))
+	assert(not Profiles.apply_materials(mesh_unpainted,mesh_paint.slice(0,-1)))
+	assert(not Profiles.apply_materials(packet,mesh_paint))
+	assert(mesh_unpainted.decode_u32(131120)==0 and mesh_unpainted.decode_u32(mesh_unpainted.size()-4)==0xfa4080ff)
+	var mesh_flat:=mesh_paint.slice(0,16)
+	mesh_flat.encode_u16(10,1)
+	assert(Profiles.apply_materials(mesh_unpainted,mesh_flat) and mesh_unpainted.decode_u32(mesh_unpainted.size()-4)==0xfa030d1e)
 	var mesh_start:=modeled.size()
 	modeled.append_array(PackedByteArray([7,6,5,4]))
 	var mesh_packet:=PackedByteArray()
@@ -568,6 +591,15 @@ func _check_particle_pack(path: String) -> void:
 		assert(not cycles.is_empty() and FileAccess.get_sha256(uv_file)==Profiles.UV_DIGEST)
 		uv_tracks=JSON.parse_string(FileAccess.get_file_as_string(uv_file))
 		assert(uv_tracks.size()==70)
+	var materials: Dictionary={}
+	var material_file:=OS.get_environment("MTE_CTR_HOME").path_join(Profiles.ATTACK_MATERIALS)
+	if FileAccess.file_exists(material_file):
+		assert(FileAccess.get_sha256(material_file)==Profiles.MATERIAL_DIGEST)
+		materials=JSON.parse_string(FileAccess.get_file_as_string(material_file))
+		assert(materials.size()==77)
+	var blends:=[0,0,0,0,0]
+	var painted_frames:=0
+	var animated_surfaces:=0
 	var mesh_tracks: Dictionary={}
 	var mesh_file:=OS.get_environment("MTE_CTR_HOME").path_join(Profiles.ATTACK_MESH)
 	if FileAccess.file_exists(mesh_file):
@@ -632,7 +664,20 @@ func _check_particle_pack(path: String) -> void:
 			var seq:=int(part) if part.is_valid_int() else 0
 			assert(Profiles.valid_presentation(bytes,int(row.serial),part=="alternate",seq))
 			var start:=bytes.size()
-			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors,rotations,paths,poses,cycles,uv_tracks,mesh_tracks,skeletons,links))
+			assert(Profiles.apply_surface_modes(row,part,bytes,{},particles,curves,motions,sizes,colors,rotations,paths,poses,cycles,uv_tracks,mesh_tracks,skeletons,links,materials))
+			if materials.has(text.sha256_text()):
+				var table:=Marshalls.base64_to_raw(materials[text.sha256_text()])
+				var cursor:=0
+				while cursor<table.size():
+					var cue:=131104+20*table.decode_u16(cursor)
+					var mode:=table[cursor+8]
+					assert(bytes.decode_u16(cue+18)==0x4e00+mode)
+					assert(bytes.decode_u16(cue+16)==table.decode_u16(cursor+2))
+					blends[mode]+=1
+					painted_frames+=table.decode_u16(cursor+6)
+					var samples:=table.decode_u16(cursor+10)
+					if samples>1: animated_surfaces+=1
+					cursor+=12+4*samples
 			assert(bool(bytes.decode_u32(28)&Profiles.MESH_FLAG)==mesh_tracks.has(text.sha256_text()))
 			if bytes.decode_u32(28)&Profiles.MESH_FLAG:
 				var packet:=Marshalls.base64_to_raw(mesh_tracks[text.sha256_text()])
@@ -751,6 +796,9 @@ func _check_particle_pack(path: String) -> void:
 			checked+=1
 			largest=maxi(largest,bytes.size())
 	assert(checked==643 and births==178708)
+	if not materials.is_empty():
+		assert(blends==[0,64,131,3,10] and painted_frames==10071 and animated_surfaces==7)
+		print("Verified 208 mesh materials and seven surfaces with animated color in 10071 existing keys.")
 	if not links.is_empty():
 		assert(link_cues==243 and link_bytes==12288)
 		print("Verified 243 linked particle cues in %d bytes." % link_bytes)
