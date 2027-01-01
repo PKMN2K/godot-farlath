@@ -168,6 +168,19 @@ base for each batch. Clipped texture polygons, meshes and beam strips
 keep their triangle lists. If allocating the table would dip into the
 2 MiB reserve, the renderer keeps the six-vertex path for plain sprites.
 
+Both standalone builds also index attack meshes. For example, Surf's
+wave still draws 684 triangles in its original order, but it writes 434
+vertices per instance instead of 2,052. Each page upload rebuilds the
+corner lookup, including when the stream reuses an address. A point can
+be shared only with the same UV and joint or blend ID. The renderer
+resamples the pose, attachment, tint and UV transform for every instance.
+
+The optional mesh buffer holds up to 20,480 indices and 8,192 source
+corners. It keeps the same 2 MiB reserve as the particle buffer. Small
+meshes (under 96 corners), meshes without repeats and any range that
+does not fit use the original triangle path. Update both ARM programs
+and rebuild the games. No move reimport or new data tables are required.
+
 The offline converter samples the emitter volume, burst cadence and
 particle lifetime from the private bank. Child particles start at the
 parent position when the trigger fires. Field effects use the arena

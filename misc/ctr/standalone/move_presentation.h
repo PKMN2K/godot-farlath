@@ -1971,6 +1971,57 @@ struct MovePresentation {
 };
 static_assert(sizeof(MovePresentation) == 32 && sizeof(MoveCue) == 20 && sizeof(MoveVertex) == 8, "MFX1 layout");
 
+// Reuse only topology across frames. A source corner identifies both a
+// point (including UVs) and its joint or blend. Each instance still computes
+// its own pose, attachment, texture transform and tint.
+struct AttackMeshIndex {
+	static constexpr unsigned ELEMENTS = 20480, SOURCES = 8192;
+	struct Range {
+		uint16_t first, offset, count;
+	};
+	uint16_t elements[ELEMENTS];
+	uint16_t sources[SOURCES];
+	Range ranges[512];
+	unsigned used, points;
+
+	Range append(const uint16_t *faces, unsigned count, const AttackSkeleton *rig) {
+		// Small meshes can share an existing triangle batch. Keep the
+		// same path for custom pages that exceed either pool.
+		if (count < 96 || count > ELEMENTS - used) {
+			return {};
+		}
+		AttackCorners corners(faces, rig);
+		unsigned n = 0;
+		for (unsigned j = 0; j < count; ++j) {
+			unsigned prev = corners.source(j);
+			if (prev != j) {
+				elements[used + j] = elements[used + prev];
+			} else {
+				if (points + n == SOURCES) {
+					return {};
+				}
+				sources[points + n] = j;
+				elements[used + j] = n++;
+			}
+		}
+		if (n == count) {
+			return {};
+		}
+		Range range = { uint16_t(used), uint16_t(points), uint16_t(n) };
+		used += count;
+		points += n;
+		return range;
+	}
+
+	void prepare(const MovePresentation &fx) {
+		used = points = 0;
+		for (unsigned i = 0; i < fx.count; ++i) {
+			const MoveCue &cue = fx.cues()[i];
+			ranges[i] = append(fx.faces() + cue.first, cue.count, fx.skeleton(i));
+		}
+	}
+};
+
 // Keep the last two validated pages at opposite ends of the same
 // decode buffer when they fit. A large page can still use the full
 // allocation. Offsets and lengths come from the immutable directory.

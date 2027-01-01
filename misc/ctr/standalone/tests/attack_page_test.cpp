@@ -824,6 +824,51 @@ static void check_attack_corners() {
 	}
 }
 
+static void check_attack_mesh_index() {
+	static AttackMeshIndex mesh = {};
+	struct {
+		AttackSkeleton rig;
+		uint8_t ids[99];
+	} model = {};
+	model.rig.corners = 99;
+	model.rig.joints = 2;
+	uint16_t faces[99];
+	for (unsigned i = 0; i < 99; ++i) {
+		faces[i] = (i % 5 == 0) ? 257 : (i % 3);
+		model.ids[i] = (i / 6) & 1;
+	}
+	// A joint seam and hash collisions must survive expansion in order.
+	// The next range starts at an odd element and has its own vertex base.
+	for (int pass = 0; pass < 2; ++pass) {
+		auto range = mesh.append(faces, 99, &model.rig);
+		assert(range.first == pass * 99 && range.count > 1 && range.count < 99);
+		assert(range.offset == pass * range.count);
+		for (unsigned j = 0; j < 99; ++j) {
+			unsigned local = mesh.elements[range.first + j];
+			assert(local < range.count);
+			unsigned source = mesh.sources[range.offset + local];
+			assert(source <= j && faces[source] == faces[j] && model.ids[source] == model.ids[j]);
+		}
+		model.rig.joints = 1;
+		model.rig.blends = 2;
+	}
+
+	// Neither a fallback nor a partially filled range consumes capacity.
+	mesh.used = AttackMeshIndex::ELEMENTS - 99;
+	mesh.points = AttackMeshIndex::SOURCES - 1;
+	assert(!mesh.append(faces, 99, nullptr).count);
+	assert(mesh.used == AttackMeshIndex::ELEMENTS - 99 && mesh.points == AttackMeshIndex::SOURCES - 1);
+	mesh.points = 0;
+	assert(!mesh.append(faces, 3, nullptr).count);
+	assert(mesh.append(faces, 99, nullptr).count);
+	assert(mesh.used == AttackMeshIndex::ELEMENTS && !mesh.append(faces, 99, nullptr).count);
+	mesh.used = mesh.points = 0;
+	for (unsigned i = 0; i < 99; ++i) {
+		faces[i] = i;
+	}
+	assert(!mesh.append(faces, 99, nullptr).count && !mesh.used && !mesh.points);
+}
+
 static void check_attack_cache() {
 	AttackCache cache = {};
 	// Two different moves, including a bank offset beyond 4 GiB.
@@ -1377,6 +1422,7 @@ int main() {
 	check_attack_skeleton();
 	check_attack_clock();
 	check_attack_corners();
+	check_attack_mesh_index();
 	check_attack_cache();
 	check_attack_prefetch();
 	check_oversized_prefetch();
