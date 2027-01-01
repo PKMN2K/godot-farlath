@@ -34,6 +34,24 @@
 #include <stdint.h>
 #include <string.h>
 
+// An idle-to-hit transition has no overlap. Keep the first read as
+// small as a sequential refill even when every lane changes clip.
+// Both samples needed to interpolate the pose must be ready together.
+struct PoseRead {
+	int from, end;
+
+	PoseRead(int first, int samples, int capacity, bool overlap, bool battle) {
+		from = first + int(overlap);
+		end = first + capacity;
+		if (battle && end > from + 2) {
+			end = from + 2;
+		}
+		if (end > samples) {
+			end = samples;
+		}
+	}
+};
+
 // A partner is a triangle list. Adjacent faces can share the work of
 // posing a corner even across a UV seam. Store only backward references
 // into this mesh. The destination range is new for every sampled pose.
@@ -120,26 +138,34 @@ static inline void pack_hud(uint16_t *dst, const uint16_t *src) {
 	}
 }
 
-// During a strike only the progress bar moves on the lower screen.
-// Each LCD back buffer needs its own complete draw, including the
-// first time the result becomes visible. A new strike has a new origin.
+// The area below the move name is blank until impact. Each back buffer
+// can add the result once without repainting the portrait and banner.
 struct AttackPanel {
-	const uint16_t *buffers[2];
+	enum Draw { FULL, ADD_RESULT, PROGRESS };
+	struct Buffer {
+		const uint16_t *lcd;
+		bool result;
+	};
+	Buffer buffers[2];
 	uint64_t origin;
-	bool result;
 
-	bool reuse(const uint16_t *lcd, uint64_t start, bool visible) {
-		if (origin != start || result != visible) {
-			buffers[0] = buffers[1] = nullptr;
+	Draw update(const uint16_t *lcd, uint64_t start, bool visible) {
+		if (origin != start) {
+			buffers[0] = buffers[1] = {};
 			origin = start;
-			result = visible;
 		}
-		if (lcd == buffers[0] || lcd == buffers[1]) {
-			return true;
+		for (auto &buffer : buffers) {
+			if (buffer.lcd == lcd) {
+				if (buffer.result == visible) {
+					return PROGRESS;
+				}
+				buffer.result = visible;
+				return visible ? ADD_RESULT : FULL;
+			}
 		}
 		buffers[1] = buffers[0];
-		buffers[0] = lcd;
-		return false;
+		buffers[0] = { lcd, visible };
+		return FULL;
 	}
 };
 

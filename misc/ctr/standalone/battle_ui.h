@@ -253,6 +253,9 @@ static void field_pages(void) {
 static bool attack_result_visible() {
 	return !playing_attack() || (fight.strike + 1 >= move_hits && attack_clock.frame >= active_presentation->impact);
 }
+static void combat_result() {
+	center(bottom, 160, 160, detail_line, 1, GOLD, 49);
+}
 static void combat_progress() {
 	rect(bottom, 18, 207, 284, 2, INK);
 	rect(bottom, 18, 207, (int)(284 * progress()), 2, MINT);
@@ -277,7 +280,7 @@ static void combat_hud(void) {
 	creature(bottom, id, 160, species[id].art ? 105 : 119, 69, subject->training.shiny);
 	center(bottom, 160, 133, feedback, strlen(feedback) <= 24 ? 2 : 1, WHITE, 49);
 	if (attack_result_visible()) {
-		center(bottom, 160, 160, detail_line, 1, GOLD, 49);
+		combat_result();
 	}
 	if (phase == THROW) {
 		int n = bound(((int)(clock_ms - beat_start) - 760) / 440, 0, attempt.shakes);
@@ -434,8 +437,8 @@ static void battle(void) {
 	static AttackPanel panel_cache;
 	duel_scene();
 	const bool attack = arena_active && playing_attack() && !arrival_samples;
-	const bool reuse = attack && panel_cache.reuse(bottom, attack_clock.origin, attack_result_visible());
-	if (!reuse) {
+	const auto draw = attack ? panel_cache.update(bottom, attack_clock.origin, attack_result_visible()) : AttackPanel::FULL;
+	if (draw == AttackPanel::FULL) {
 		rect(bottom, 0, 0, 320, 240, NIGHT);
 	}
 	if (arrival_samples) {
@@ -454,7 +457,10 @@ static void battle(void) {
 			battle_stats(&lead, 216, 179, true);
 		}
 	}
-	if (reuse) {
+	if (draw != AttackPanel::FULL) {
+		if (draw == AttackPanel::ADD_RESULT) {
+			combat_result();
+		}
 		combat_progress();
 		return;
 	}

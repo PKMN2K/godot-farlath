@@ -781,9 +781,9 @@ until the displayed HP, occupied lanes or result visibility change.
 Each new strike and each scene change invalidates the overlay. All HUD
 uploads use the same tiled converter, including the return to commands.
 It clears old coverage before writing occupied tiles. The touch screen
-draws the full attack panel once per back buffer and redraws each when
-the result becomes visible. The progress bar and move effects update
-on every submitted scene.
+draws the full attack panel once per back buffer. At impact it writes
+the result into the blank line on each buffer as that buffer comes up.
+The progress bar and move effects update on every submitted scene.
 
 For animated battlers the runtime can allocate a two-byte lookup per
 triangle corner. With two more bytes per corner in GPU memory it can
@@ -795,10 +795,11 @@ skinning calculations when the first lookup fits. If neither table
 fits, the renderer poses each corner independently.
 
 Streamed clips use the existing 48 KiB per lane. Throughout battle,
-each refill reads at most three samples and reuses the last validated
-sample where the windows overlap. This limits reads when several
-targets react and when they return to idle together. Outside battle
-a window can still hold up to 16 samples, depending on the rig.
+each refill reads at most two new samples. Starting a reaction needs
+both samples for interpolation. A sequential refill can keep the last
+validated sample and read two more. This bounds the work when several
+targets start reacting together. Outside battle a window can still
+hold up to 16 samples, depending on the rig.
 
 On the regular-checks results screen hold L, R and X and press Select.
 The diagnostic runs Scratch, Needle Arm, Hyper Beam and Ice Punch in
@@ -826,6 +827,23 @@ battle with another move between uses. Compare the same team and inputs
 in both builds. When two consecutive messages are identical, separate
 the moves at the progress bar reset. Include the time spent waiting for
 the next scene in the measured window.
+
+For the fixed-hit trial, record both displays losslessly at 60 Hz.
+Use the first refresh with the Surf message as START and the first
+refresh after it as END. Both are zero-based indexes into the recording.
+For a native 400 by 480 recording with the upper screen first, run
+these commands from the standalone directory.
+
+```sh
+ffmpeg -i capture.mkv -vf crop=400:240:0:0,format=bgr0 -fps_mode passthrough -f framemd5 upper.md5
+python3 tests/surf_capture.py mte-attack-frames.csv upper.md5 START END
+```
+
+The check pairs the changes in the upper image with submitted scenes.
+It rejects ambiguous counts, missing frames, mistimed results and any
+single image held for over two refreshes on frames 58 through 61.
+The touch screen must stay out of the hash because the progress bar
+could change while the upper image is stationary.
 
 ### Skeletal motion for attack models
 
@@ -1070,7 +1088,7 @@ The standard compiler reads the active project's six data tables and referenced 
 
 Both CIA modes use the little-endian MTEZ header. Its 36 bytes contain the magic, eight-byte build ID, 64-bit stream and audio lengths, 32-bit resident length and 32-bit storage mode. Mode 0 appends the stream to world.bin in a single RomFS, up to 1.5 GiB including 1 GiB of IMA audio. Mode 1 uses secondary NCCHs and PCM. The runtime also recognizes earlier unpaged worlds and MTEL.
 
-The resident prefix includes battle tables, map metadata, event kinds and references, evolution rules and indexes. The stream contains audio, partners, field art, map pages and trainer weights and poses, in order. The ARM reader checks the final offset and validates page contents when fetched. The three-page cache keeps the current map and the first two unique outgoing warp targets. The renderer keeps current terrain and actor meshes, reuses shared resources on transitions, and reads at most three pose samples per window in battle or up to 16 outside battle.
+The resident prefix includes battle tables, map metadata, event kinds and references, evolution rules and indexes. The stream contains audio, partners, field art, map pages and trainer weights and poses, in order. The ARM reader checks the final offset and validates page contents when fetched. The three-page cache keeps the current map and the first two unique outgoing warp targets. The renderer keeps current terrain and actor meshes, reuses shared resources on transitions, and reads at most two new pose samples per refill in battle or up to 16 outside battle.
 
 **Build → Memory Usage Monitor…** measures the same compiler output without rendering audio or packaging a CIA. The CLI prints the report as JSON on the last line. Page sizes exclude allocator overhead. Texture estimates include power-of-two rounding and exclude the engine's fixed buffers.
 

@@ -70,21 +70,15 @@ static const float *pose_window(int id, int slot, int first) {
 	next = (next + 1) % LANES;
 	w->clip = NULL;
 	w->first = first;
-	int frames = min2(WINDOW, WINDOW_JOINTS / rig->bones);
-	// Spread moves can start several reactions together, then return
-	// the whole field to idle on the first scene after the final pose.
-	// Keep both transitions bounded and carry the validated overlap.
-	if (mode == BATTLE) {
-		frames = min2(frames, 3);
-	}
-	w->end = min2(clip->samples, first + frames);
+	const int capacity = min2(WINDOW, WINDOW_JOINTS / rig->bones);
+	const PoseRead read(first, clip->samples, capacity, overlap != nullptr, mode == BATTLE);
+	w->end = read.end;
 	if (overlap) {
 		memmove(w->values, overlap, stride * sizeof(float));
 	}
-	int from = first + (overlap != nullptr);
-	float *dst = w->values + (from - first) * stride;
-	int n = (w->end - from) * stride;
-	if (!stream_read(partner_data[id].clip[slot] + from * stride * sizeof(float), dst, n * sizeof(float))) {
+	float *dst = w->values + (read.from - first) * stride;
+	int n = (read.end - read.from) * stride;
+	if (!stream_read(partner_data[id].clip[slot] + read.from * stride * sizeof(float), dst, n * sizeof(float))) {
 		return NULL;
 	}
 	for (int i = 0; i < n; i++) {

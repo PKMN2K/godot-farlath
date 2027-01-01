@@ -755,21 +755,51 @@ static void check_attack_cache() {
 	assert(cache.find(full) < 0);
 }
 
+static void check_pose_reads() {
+	// The first hit has no idle pose to carry over. Even five targets
+	// reacting together need only the interpolation pair per rig.
+	for (int capacity : { 4, 8, 16 }) {
+		PoseRead hit(0, 21, capacity, false, true);
+		assert(hit.from == 0 && hit.end == 2);
+		PoseRead next(1, 21, capacity, true, true);
+		assert(next.from == 2 && next.end == 4);
+		PoseRead rewind(0, 21, capacity, false, true);
+		assert(rewind.from == 0 && rewind.end == 2);
+		for (int first = 0; first < 21; ++first) {
+			for (bool overlap : { false, true }) {
+				PoseRead read(first, 21, capacity, overlap, true);
+				assert(read.from == first + int(overlap));
+				assert(read.end <= 21 && read.end - first <= capacity);
+				assert(read.end >= read.from && read.end - read.from <= 2);
+				assert(read.end >= first + (first < 20 ? 2 : 1));
+			}
+		}
+		// Field animations still use the full window.
+		PoseRead field(2, 21, capacity, false, false);
+		assert(field.from == 2 && field.end == 2 + capacity);
+	}
+}
+
 static void check_attack_plates() {
 	AttackPanel panel = {};
 	uint16_t lcd[3] = {};
 	for (uint64_t strike : { 12u, 14u }) {
-		for (bool impact : { false, true }) {
-			assert(!panel.reuse(lcd, strike, impact));
-			assert(!panel.reuse(lcd + 1, strike, impact));
-			assert(panel.reuse(lcd, strike, impact));
-			assert(panel.reuse(lcd + 1, strike, impact));
-		}
+		assert(panel.update(lcd, strike, false) == AttackPanel::FULL);
+		assert(panel.update(lcd + 1, strike, false) == AttackPanel::FULL);
+		assert(panel.update(lcd, strike, false) == AttackPanel::PROGRESS);
+		assert(panel.update(lcd + 1, strike, false) == AttackPanel::PROGRESS);
+		// A repeated buffer cannot mark the other one as updated.
+		assert(panel.update(lcd, strike, true) == AttackPanel::ADD_RESULT);
+		assert(panel.update(lcd, strike, true) == AttackPanel::PROGRESS);
+		assert(panel.update(lcd + 1, strike, true) == AttackPanel::ADD_RESULT);
+		assert(panel.update(lcd + 1, strike, true) == AttackPanel::PROGRESS);
 	}
-	// A fresh buffer must get the portrait and the full result.
-	assert(!panel.reuse(lcd + 2, 14, true));
-	assert(panel.reuse(lcd + 2, 14, true));
-	assert(!panel.reuse(lcd, 14, true));
+	// A fresh buffer needs the entire panel even on the impact frame.
+	assert(panel.update(lcd + 2, 14, true) == AttackPanel::FULL);
+	assert(panel.update(lcd + 2, 14, true) == AttackPanel::PROGRESS);
+	assert(panel.update(lcd, 14, true) == AttackPanel::FULL);
+	assert(panel.update(lcd, 14, false) == AttackPanel::FULL);
+	assert(panel.update(lcd, 15, true) == AttackPanel::FULL);
 	AttackPlates<8> plates = {};
 	int health[8] = { 72, 30, -1, 41, 18, -1, -1, -1 };
 	assert(!plates.reuse(9, false, health));
@@ -1123,6 +1153,7 @@ int main() {
 	check_attack_skeleton();
 	check_attack_clock();
 	check_attack_cache();
+	check_pose_reads();
 	check_attack_plates();
 	check_pose_corners();
 	check_mesh_uv();
