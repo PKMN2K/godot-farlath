@@ -32,7 +32,7 @@ def image_holds(hashes, start, end):
 # lasts a full source interval, even if the wave finishes earlier.
 CAPPED_RANGES = {
     "Surf": (116, 146),
-    "Earthquake": (132, 168),
+    "Earthquake": (132, 204),
     "Fire Blast": (186, 234),
     "Eruption": (96, 108),
     "Water Spout": (78, 84),

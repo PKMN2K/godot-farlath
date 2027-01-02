@@ -3064,7 +3064,7 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	}
 	end_scene(upper);
 	if (mode == BATTLE && arena_active && reuse_plates && playing_attack()) {
-		prefetch_next_attack();
+		prefetch_next_attack(two_refreshes);
 	}
 	if (door_busy()) {
 		present_door(upper, lower);

@@ -2280,7 +2280,7 @@ struct AttackClock {
 		};
 		static constexpr Profile profiles[] = {
 			{ 57, 176, 100, 60, 58, 73 }, // Surf
-			{ 89, 208, 110, 70, 66, 84 }, // Earthquake
+			{ 89, 208, 110, 70, 66, 102 }, // Earthquake
 			{ 126, 245, 130, 97, 93, 117 }, // Fire Blast
 			{ 284, 403, 110, 50, 48, 54 }, // Eruption
 			{ 323, 442, 109, 40, 39, 42 }, // Water Spout

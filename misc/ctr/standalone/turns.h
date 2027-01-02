@@ -680,7 +680,7 @@ static bool playing_attack() {
 }
 // Use the existing turn order only as a hint. Resolve the move, its
 // actual page and its effects as usual when the attacker takes its turn.
-static void prefetch_next_attack() {
+static void prefetch_next_attack(bool two_refreshes) {
 	if (stream_error || fight.post || fight.next_effect < fight.effect_count || fight.current >= fight.total) {
 		return;
 	}
@@ -696,12 +696,14 @@ static void prefetch_next_attack() {
 	if (unsigned(id) >= unsigned(num_moves) || attack_pages[id][1].length || attack_variants[id][0].length) {
 		return;
 	}
-	// Leave at least 3 ms of a 60 Hz interval for the transfer and
-	// buffer swap. Skip launch, impact and the last two source frames.
+	// Use the interval granted to this draw, before presented() chose
+	// the next one. A two-refresh draw can still fetch a block after
+	// the first VBlank. Keep time for the transfer and buffer swap.
+	const unsigned budget_ms = two_refreshes && attack_clock.capped ? 25 : 13;
 	unsigned frame = attack_clock.frame;
 	if (frame < 2 || frame + 2 >= active_presentation->frames ||
 			(frame + 2 >= active_presentation->impact && frame <= active_presentation->impact + 1) ||
-			svcGetSystemTick() * 30 - motion_clock >= SYSCLOCK_ARM11 * 13ull * 30 / 1000) {
+			svcGetSystemTick() * 30 - motion_clock >= SYSCLOCK_ARM11 * 30ull * budget_ms / 1000) {
 		return;
 	}
 	attack_cache.prefetch(attack_buffer, active_presentation, attack_pages[id][0], try_stream_read);

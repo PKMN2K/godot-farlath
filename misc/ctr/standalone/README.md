@@ -809,8 +809,10 @@ the move, charge and variant on every use. Replaying a cached page
 still starts a new strike, including its sound and damage display.
 
 While one move plays, the runtime can read the next queued strike in
-blocks of up to 6 KiB after scenes that reused the HP overlay and took
-under 13 ms to render. It avoids launch, impact and the final two
+blocks of up to 6 KiB after scenes that reused the HP overlay. A
+paced two-refresh draw at the 40 FPS cap has up to 25 ms for drawing
+before this transfer. Other draws retain the 13 ms cutoff. The
+loader avoids launch, impact and the final two
 source frames. Charging moves and variants keep the normal loading path.
 
 When both pages cannot fit together, the runtime tries once per battle
@@ -919,7 +921,7 @@ Check result offsets from the first image, starting at zero.
 
 | Move | Sequence | Frames at 30 Hz | Images | Result offset | Duration in refreshes |
 | --- | ---: | --- | ---: | ---: | ---: |
-| Earthquake | 208 | 66–83 | 140 | 140 | 220 |
+| Earthquake | 208 | 66–101 | 134 | 140 | 220 |
 | Fire Blast | 245 | 93–116 | 165 | 194 | 260 |
 | Eruption | 403 | 48–53 | 144 | 100 | 220 |
 | Water Spout | 442 | 39–41 | 144 | 80 | 218 |
