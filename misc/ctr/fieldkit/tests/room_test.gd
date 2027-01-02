@@ -154,6 +154,7 @@ func run() -> void:
 	check(not doc.load_maps(true),"Reopen linked floors")
 	var compiler := Build.new()
 	check(compiler.measure(),"Compile map pages "+compiler.error)
+	check(compiler.stair_links,"Room painter links survive expansion and select the current stair runtime")
 	check(compiler.object_ids.size()>5 and compiler.room_models.size()>compiler.object_ids.size(),"Model and floor bindings")
 	check(Context.read_table("adventure").standalone.assets.is_empty(),"No generated IDs persisted")
 	var preview := preload("res://mte/zone_preview.gd").new()

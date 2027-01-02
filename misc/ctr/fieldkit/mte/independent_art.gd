@@ -81,16 +81,22 @@ func kit(relative: String) -> Dictionary:
 			return _fail("Invalid brush geometry.")
 		var points := PackedFloat32Array()
 		var height := 0.0
+		var floor_min := 0.0
 		for face in n:
 			for j in 16:
 				var value := src.get_float()
 				var limit: float = 1 if j == 15 else [w,24,d,1,1][j%5]
-				if not is_finite(value) or value < -0.001 or value > limit+0.001:
+				# Only an object Y coordinate may descend below the tile.
+				var lower := -24.0 if role == 0 and j % 5 == 1 else 0.0
+				if not is_finite(value) or value < lower-0.001 or value > limit+0.001:
 					return _fail("Invalid brush coordinates.")
-				points.append(clampf(value,0,limit))
+				points.append(clampf(value,lower,limit))
 				if j % 5 == 1:
 					height = maxf(height,value)
-		brushes.append({"name":name,"role":role,"solid":bool(solid),"size":Vector3(w,height,d),"tex":atlas,"faces":points})
+					floor_min = minf(floor_min,points[-1])
+		if height - floor_min > 24.001:
+			return _fail("Object spans more than 24 tiles vertically.")
+		brushes.append({"name":name,"role":role,"solid":bool(solid),"size":Vector3(w,height-floor_min,d),"floor_min":floor_min,"tex":atlas,"faces":points})
 	if src.get_available_bytes() != 32:
 		return _fail("Unexpected data after brush library.")
 	kits[relative] = {"all":brushes}
@@ -360,6 +366,7 @@ static func thumbnail(entry: Dictionary, ground: bool, edge := 48) -> Image:
 	var z := PackedFloat32Array()
 	z.resize(edge*edge)
 	z.fill(-INF)
+	var floor_min := float(entry.get("floor_min",0.0))
 	var scale := edge / maxf(0.001,maxf(size.x,size.z*0.58+size.y*0.82))
 	for start in range(0,p.size(),16):
 		var pts: Array[Vector2] = []
@@ -369,7 +376,7 @@ static func thumbnail(entry: Dictionary, ground: bool, edge := 48) -> Image:
 			if ground:
 				pts.append(Vector2(p[j]/maxf(size.x,0.001),p[j+2]/maxf(size.z,0.001))*edge)
 			else:
-				pts.append(Vector2(edge*0.5+(p[j]-size.x*0.5)*scale,edge-((size.z-p[j+2])*0.58+p[j+1]*0.82)*scale))
+				pts.append(Vector2(edge*0.5+(p[j]-size.x*0.5)*scale,edge-((size.z-p[j+2])*0.58+(p[j+1]-floor_min)*0.82)*scale))
 			depth.append(p[j+1] if ground else p[j+1]*0.58+p[j+2]*0.82)
 			uv.append(Vector2(p[j+3],p[j+4]))
 		var a := pts[1]-pts[0]

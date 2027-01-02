@@ -21,6 +21,7 @@ var room_models := {}
 var object_ids := {}
 var object_sizes := {}
 var object_format := false
+var stair_links := false
 const Brush = preload("res://addons/map_painter/brush.gd")
 const Tiles = preload("res://addons/map_painter/tiles.gd")
 const AbilityRules = preload("ability_rules.gd")
@@ -515,7 +516,7 @@ func _party(trainer: Dictionary, ids: Array, alternative: int) -> void:
 		_word(member.level)
 		if multi: _word(item_keys.find(member.get("held",""))+1)
 
-func _map(row: Dictionary, species: Array, items: Array, trainers: Array, key: String, all_maps: Dictionary) -> bool:
+func _map(row: Dictionary, species: Array, items: Array, trainers: Array, key: String, all_maps: Dictionary, assets: Dictionary = {}) -> bool:
 	var w := int(row.bounds[2]-row.bounds[0])
 	var h := int(row.bounds[3]-row.bounds[1])
 	if w < 1 or h < 1 or w > 256 or h > 256 or row.events.size() > Scenery.MAX_EVENTS or row.get("encounters",[]).size() > 128:
@@ -612,7 +613,14 @@ func _map(row: Dictionary, species: Array, items: Array, trainers: Array, key: S
 			if low!=pos or high!=pos:
 				sight = [low.x+256*high.x,low.y+256*high.y]
 				radius = 257
-		if event.kind=="warp": radius |= Zones.door_flags(all_maps,key,event)
+		if event.kind=="warp":
+			var stair := Zones.stair_link(all_maps,key,event,assets)
+			if stair:
+				stair_links = true
+				radius = Zones.STAIR_LINK
+				sight = stair
+			else:
+				radius |= Zones.door_flags(all_maps,key,event)
 		elif event.get("proximity",false)==true: radius |= 512
 		var layer := ["auto","deck","water","both"].find(event.get("layer","auto"))
 		if layer<0 or not event.get("checkpoint",true) is bool: return _fail("Check event layer or checkpoint for "+event.id)
@@ -956,6 +964,7 @@ func compile_world() -> bool:
 
 func _compile_world(stream: Large) -> bool:
 	large = stream
+	stair_links = false
 	battle_profiles.clear()
 	ruby_attacks=false
 	attack_sockets=false
@@ -1207,7 +1216,7 @@ func _compile_world(stream: Large) -> bool:
 		var row: Dictionary = maps[key]
 		if row.get("world",{}).get("move_environment",0)!=0: move_environments=true
 		Zones.write(buffer,row,map_indices,map_indices[key],map_indices[cfg.home],_text)
-		if not _map(row,species.keys(),items.keys(),trainers.keys(),key,maps):
+		if not _map(row,species.keys(),items.keys(),trainers.keys(),key,maps,data.assets):
 			return false
 	_account("Map and event index")
 	if not _evolutions(species,moves,items,maps):
@@ -1286,7 +1295,7 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 	var startup_audio := audio.links.values().any(func(link): return link.area=="startup")
 	var installed_book := tools_dir.path_join("mte-notebook-icons.elf")
 	var paired: bool = data.get("render_fps",60)==30
-	var need_current := paired or startup_audio or ruby_attacks or attack_sockets or move_environments or summary_models or not battle_profiles.is_empty()
+	var need_current := stair_links or paired or startup_audio or ruby_attacks or attack_sockets or move_environments or summary_models or not battle_profiles.is_empty()
 	if notebook_icons or (need_current and not field_program.is_empty()) or (presentations and not field_program.is_empty() and FileAccess.file_exists(installed_book)):
 		# The old embedded notebook program predates KMI1. Load the matching
 		# runtime from the installed SDK only, never from a project path.
@@ -1301,6 +1310,8 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 			return _fail("Cannot verify and stage the project field runtime.")
 		if report.is_valid(): report.call("Using approved project field runtime")
 	var runtime := FileAccess.get_file_as_bytes(elf).hex_encode() if need_current or wide_icons else ""
+	if stair_links and not runtime.contains("MTE-OR-STAIRS/1".to_ascii_buffer().hex_encode()):
+		return _fail("Install the matching ARM programs for interior stairs, then rebuild both floors.")
 	if paired and not runtime.contains("MTE-OR-FPS30/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the matching 30 FPS standalone and notebook runtimes, then rebuild.")
 	if attack_sockets and not runtime.contains("MTE-OR-ANCHOR/1".to_ascii_buffer().hex_encode()):

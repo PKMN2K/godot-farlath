@@ -151,7 +151,8 @@ typedef struct {
 	int reward, n, pairs, triples, ai, bag[4];
 	Member party[6];
 } Trainer;
-enum { SINGLE_DOOR = 8192,
+enum { STAIR_LINK = 258,
+	SINGLE_DOOR = 8192,
 	NORTH_MAT = 16384 };
 enum { TALK,
 	HEAL,
@@ -577,7 +578,8 @@ static int load_world(void) {
 	}
 	// A single optional tag precedes Lua, UI and world records.
 	static const volatile char rate_protocol[] = "MTE-OR-FPS30/1";
-	if (rate_protocol[0] != 'M') {
+	static const volatile char stair_protocol[] = "MTE-OR-STAIRS/1";
+	if (rate_protocol[0] != 'M' || stair_protocol[0] != 'M') {
 		return 0;
 	}
 	render_fps = format == FPS30_MAGIC ? 30 : (format == FPS40_MAGIC ? 40 : 60);
@@ -1925,7 +1927,7 @@ static void arrive(void) {
 		const Event *v = m->events + j;
 		int x = game.x - v->x, y = game.y - v->y;
 		if (warp_at(v, game.x, game.y)) {
-			if (v->range & SINGLE_DOOR) {
+			if ((v->range & SINGLE_DOOR) || stair_link(*v)) {
 				if (face == door_approach(*v)) {
 					begin_door(j);
 				}

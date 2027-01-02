@@ -40,6 +40,8 @@ enum { KEY_DUP = 1,
 	KEY_DDOWN = 4,
 	KEY_DLEFT = 8,
 	INDOORS = 1,
+	WARP = 3,
+	STAIR_LINK = 258,
 	SINGLE_DOOR = 8192,
 	NORTH_MAT = 16384,
 	SYSCLOCK_ARM11 = 100 };
@@ -48,6 +50,7 @@ struct circlePosition {
 };
 struct Event {
 	int x, y, range, ref, dx, dy;
+	int kind = WARP, sx = 0, sy = 0;
 };
 struct Map {
 	int flags, n;
@@ -153,6 +156,48 @@ static void geometry() {
 	assert(!m.find(v, 24, 1, 3, -1)); // other placement
 }
 
+static void floor_change(int from, int to) {
+	door_pass = {};
+	stream_error = false;
+	maps[0].flags = INDOORS;
+	outside = { 3, 5, STAIR_LINK | (1 << 10), 1, 7, 8, WARP, from, to };
+	inside = { 7, 7, STAIR_LINK, 0, 3, 6, WARP, to, from };
+	assert(stair_link(outside) && stair_link(inside));
+	game = { 0, 3, 5 };
+	walk.x = 3;
+	walk.z = 5;
+	int count = transfers, audio = sounds;
+	assert(!door_input(KEY_DRIGHT, {}) && !door_input(KEY_DDOWN, {}));
+	assert(door_input(KEY_DUP, {}) && door_busy());
+	frame(8);
+	assert(top[0] && top[0] != 0xffff && !door_pass.swing && !door_pass.outside());
+	if (from) {
+		assert((walk.x > 3) == !!(from & 1));
+		assert((door_pass.lift > 0) == (from <= 2));
+	}
+	frame(3);
+	assert(!top[0] && transfers == count);
+	frame(1);
+	assert(!top[0] && transfers == count + 1 && game.map == 1);
+	frame(15);
+	assert(!door_busy() && walk.x == 7 && walk.z == 8 && !door_pass.lift && face == 0);
+	assert(door_input(KEY_DUP, {}) && !door_busy());
+	assert(!door_input(0, {}) && !door_pass.latch);
+	game.y = 7;
+	walk.z = 7;
+	assert(door_input(KEY_DUP, {}));
+	frame(11);
+	frame(1);
+	frame(15);
+	assert(!door_busy() && game.map == 0 && game.y == 6 && game.x == 3 && sounds == audio + 2);
+	assert(transfers == count + 2);
+	inside.range = 257;
+	assert(!stair_link(inside));
+	inside.range = STAIR_LINK;
+	inside.kind = 0;
+	assert(!stair_link(inside));
+}
+
 int main() {
 	geometry();
 	game = { 0, 3, 5 };
@@ -179,4 +224,9 @@ int main() {
 	stream_error = true;
 	frame(1);
 	assert(!door_busy() && game.map == 1);
+	floor_change(1, 3);
+	floor_change(2, 4);
+	floor_change(0, 0);
+	floor_change(3, 1);
+	floor_change(4, 2);
 }

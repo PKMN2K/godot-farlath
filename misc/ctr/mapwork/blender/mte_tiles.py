@@ -180,7 +180,7 @@ def meshes(scene):
     return groups
 
 
-def convert(scene, max_side=16):
+def convert(scene, max_side=16, *, standalone=False):
     from mathutils import Vector
 
     unit = float(scene.get("mte_tile_size", 1.0))
@@ -249,6 +249,15 @@ def convert(scene, max_side=16):
             raise ValueError(f"{name} has a high relief. Mark it as an object or flatten the tile.")
         if not kind and ext.z * scale > 24:
             raise ValueError(f"Reduce {name}'s height or increase mte_tile_size")
+        # Preserve legacy bottom anchoring unless a standalone object explicitly
+        # names its floor plane in world-space Blender units.
+        floor_z = low.z
+        if "mte_floor_z" in root:
+            if not standalone or kind:
+                raise ValueError(f"{name}: mte_floor_z requires a standalone object brush")
+            floor_z = float(root["mte_floor_z"])
+            if not math.isfinite(floor_z) or not low.z <= floor_z <= high.z:
+                raise ValueError(f"{name}: mte_floor_z must lie within the mesh's vertical bounds")
         verts = []
         for pos, points, slot, shade in tris:
             row = []
@@ -263,7 +272,7 @@ def convert(scene, max_side=16):
                 else:
                     px, py, pz = (
                         (w - ext.x * scale) * 0.5 + x * scale,
-                        (p.z - low.z) * scale,
+                        (p.z - floor_z) * scale,
                         (d - ext.y * scale) * 0.5 + z * scale,
                     )
                 row.extend((px, py, pz, 2.5 + 59 * u, 2.5 + 59 * v))
@@ -322,7 +331,7 @@ if __name__ == "__main__":
             bpy.ops.wm.obj_import(
                 filepath=str(source), use_split_objects=True, use_split_groups=objects < 2, validate_meshes=True
             )
-        data = convert(bpy.context.scene, 64 if standalone else 16)
+        data = convert(bpy.context.scene, 64 if standalone else 16, standalone=standalone)
         with destination.open("xb") as f:
             f.write(data)
     except Exception as exc:

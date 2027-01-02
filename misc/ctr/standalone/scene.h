@@ -1347,17 +1347,25 @@ static void shore(int x, int z, int dx, int dz, int id) {
 		taper(cx, .172f, cz, .068f, .068f, .03f, .068f, 0xfce6ae);
 	}
 }
+// The field beyond a map is water only outdoors. Preserve real water
+// inside the map, including any pools in a cave or a room.
+static bool shore_neighbor(const Map *m, int x, int z) {
+	if ((m->flags & INDOORS) && (x < 0 || z < 0 || x >= m->w || z >= m->h)) {
+		return false;
+	}
+	return ground_kind[land(m, x, z)] == 5;
+}
 static void shore_edges(const Map *m, int x, int z, int id) {
-	if (ground_kind[land(m, x - 1, z)] == 5) {
+	if (shore_neighbor(m, x - 1, z)) {
 		shore(x, z, -1, 0, id);
 	}
-	if (ground_kind[land(m, x + 1, z)] == 5) {
+	if (shore_neighbor(m, x + 1, z)) {
 		shore(x, z, 1, 0, id);
 	}
-	if (ground_kind[land(m, x, z - 1)] == 5) {
+	if (shore_neighbor(m, x, z - 1)) {
 		shore(x, z, 0, -1, id);
 	}
-	if (ground_kind[land(m, x, z + 1)] == 5) {
+	if (shore_neighbor(m, x, z + 1)) {
 		shore(x, z, 0, 1, id);
 	}
 }
@@ -1482,6 +1490,20 @@ static const float propSize[] = { 0, 0, 0, 0, 0, 0, 0, 2.53f, 1.38f, 2.78f, .86f
 static const float propWidth[] = { 0, 0, 0, 0, 0, 0, 0, .65f, .26f, .93f, .2f, .24f };
 
 #include "door_render.h"
+// A flight fills a cut in the floor. Hiding it like a tree would expose
+// the void below the landing when the player steps onto the first tread.
+static bool stair_flight(const Map *m, int col, int row, int width) {
+	if (!(m->flags & INDOORS)) {
+		return false;
+	}
+	for (int i = 0; i < m->n; ++i) {
+		const Event &e = m->events[i];
+		if (stair_link(e) && e.y == row && e.sx && ((e.sx & 1) ? col == e.x + 1 : col + width == e.x)) {
+			return true;
+		}
+	}
+	return false;
+}
 static void draw_objects(const Map *m, int left, int right, int back, int front) {
 	// Binary search for the first anchor whose footprint can reach the view.
 	int first = 0, end = m->placement_count;
@@ -1512,7 +1534,7 @@ static void draw_objects(const Map *m, int left, int right, int back, int front)
 		// depth buffer so the lintel occludes only the parts behind it.
 		if (door_pass.swing && i == active_building) {
 			draw_building(id, x, height_at(m, x, z), z, brush->scale);
-		} else if (extended_object(brush->descriptor) || (visible(x, z, fmaxf(width, height)) && !obstructs(x, z, width, height))) {
+		} else if (extended_object(brush->descriptor) || (visible(x, z, fmaxf(width, height)) && (!obstructs(x, z, width, height) || stair_flight(m, col, row, w)))) {
 			place_mesh(id, x, height_at(m, x, z), z, 0, brush->scale);
 		}
 	}
@@ -1729,6 +1751,9 @@ static void event_shapes(const Map *m, float player_x, float player_z) {
 		}
 		float y = height_at(m, x, z, event_layer(v) == 2 || (event_layer(v) == 3 && travel == 4));
 		if (v->kind == WARP) {
+			if (stair_link(*v)) {
+				continue; // The modeled stair and runner already mark this exit.
+			}
 			if (v->range & SINGLE_DOOR) {
 				door_threshold(*v, y, start);
 				continue;
@@ -1889,6 +1914,9 @@ static void world_view(void) {
 	scenery(m);
 	vertexLimit = CAPACITY - reserve;
 	event_shapes(m, x, z);
+	if (door_busy() && door_pass.stairs) {
+		height += door_pass.lift;
+	}
 	if (search.active && search.timer.visible()) {
 		// An NPC draw leaves its local transform bound. The marker uses map coordinates.
 		transform(0, 0, 0, 0, 1);

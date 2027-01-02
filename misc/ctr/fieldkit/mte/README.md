@@ -162,6 +162,14 @@ Walk north into the front door. Walk south across the indoor exit mat to return.
 * **New from 3DS** writes a native door and exit for new connections. The game supplies the movement and fade. Use an area with a registered house door or place a building with its own door to get the moving panel. Existing props and unrelated native warps stay in place.
 * **Standalone** detects paired one-tile entrances at build time. It swings a matching panel and its fittings together. It leaves models without a separable door intact and uses a walk and fade. Older rooms that land the player below the exit keep their original approach from below. Stairs, wide links and one-way warps keep their own transitions.
 
+### Linked stairs in both standalone builds
+
+Walk north onto a linked stair. The player steps toward the flight, both displays fade, and the player emerges one tile south of the opposite stair. Release Up before walking back. Standard and large builds use this automatically for matching up and down stairs on two indoor maps. There is no floating warp marker on either landing.
+
+Use **Add linked floor** or **Match unlinked stairs** with the room painter. For existing custom flights, place a walkable **Stair runner** beside the solid **Stairs up** or **Downstairs** brush on the same row. The compiler also recognizes **Stairs down**. It checks these strings in the brush labels, the side of each flight, and the return link. Keep each trigger one tile wide and each arrival one tile south of the other trigger. [Recessed brushes](RECESSED_OBJECTS.md) let the upper flight extend below the floor.
+
+Leave the transition on automatic. An explicit warp, wide trigger or one-way link retains its normal behavior. Update the editor and its installed ARM programs together, then rebuild the CIA. Previously compiled event data stays unchanged.
+
 ### Paint rooms, caves and dungeons
 
 1. In **World → Zone Manager**, choose **New map** and set **Environment** to **Indoor** or **Cave / Dungeon**. For an existing map, select it and choose **Rooms & caves**. The same window opens from Maps & terrain. Environment in the painter changes the default wall and ambient brightness. Use Map Properties to change gameplay settings on an existing map.

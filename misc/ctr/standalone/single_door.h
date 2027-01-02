@@ -40,7 +40,12 @@ struct DoorPassage {
 	static constexpr int DURATION = 22, FADE = 9;
 	Phase phase;
 	int tick, target, dx, dy, street_x, street_z, facing;
-	bool entering, legacy, latch;
+	bool entering, legacy, latch, stairs;
+	int departure, arrival;
+	float lift;
+	int duration() const {
+		return stairs ? (phase == ARRIVE ? 15 : 11) : DURATION;
+	}
 	float start_x, start_z, swing;
 	uint64_t stamp;
 
@@ -49,7 +54,7 @@ struct DoorPassage {
 		return v * v * (3 - 2 * v);
 	}
 	float progress() const {
-		float t = float(tick) / DURATION;
+		float t = float(tick) / duration();
 		return phase == LEAVE ? t : 1 - t;
 	}
 	int gain() const {
@@ -59,11 +64,11 @@ struct DoorPassage {
 		if (phase == BLACK) {
 			return 0;
 		}
-		int light = phase == LEAVE ? DURATION - tick : tick;
+		int light = phase == LEAVE ? duration() - tick : tick;
 		return light >= FADE ? 32 : (32 * light + FADE / 2) / FADE;
 	}
 	bool outside() const {
-		return (phase == LEAVE && entering) || (phase == ARRIVE && !entering);
+		return !stairs && ((phase == LEAVE && entering) || (phase == ARRIVE && !entering));
 	}
 };
 static DoorPassage door_pass;
@@ -71,7 +76,13 @@ static DoorPassage door_pass;
 static bool door_busy() {
 	return door_pass.phase != DoorPassage::IDLE;
 }
+static bool stair_link(const Event &e) {
+	return e.kind == WARP && (e.range & 1023) == STAIR_LINK;
+}
 static int door_approach(const Event &e) {
+	if (stair_link(e)) {
+		return 2;
+	}
 	return (maps[game.map].flags & INDOORS) && !(e.range & NORTH_MAT) ? 0 : 2;
 }
 static void begin_door(int j) {
@@ -85,6 +96,11 @@ static void begin_door(int j) {
 	auto &d = door_pass;
 	d = {};
 	d.phase = DoorPassage::LEAVE;
+	d.stairs = stair_link(e);
+	if (d.stairs) {
+		d.departure = e.sx;
+		d.arrival = e.sy;
+	}
 	d.entering = !(maps[game.map].flags & INDOORS);
 	d.legacy = e.range & NORTH_MAT;
 	d.facing = door_approach(e);
@@ -126,7 +142,7 @@ static bool door_input(uint32_t held, circlePosition pad) {
 	const Map &m = maps[game.map];
 	for (int j = 0; j < m.n; j++) {
 		const Event &e = m.events[j];
-		if ((e.range & SINGLE_DOOR) && warp_at(&e, game.x, game.y) && dir == door_approach(e)) {
+		if (((e.range & SINGLE_DOOR) || stair_link(e)) && warp_at(&e, game.x, game.y) && dir == door_approach(e)) {
 			begin_door(j);
 			return true;
 		}
@@ -148,12 +164,39 @@ static void advance_door() {
 		d.stamp = motion_clock;
 		d.tick = 0;
 	}
-	d.tick = min2(DoorPassage::DURATION, (motion_clock - d.stamp) / SYSCLOCK_ARM11);
+	d.tick = min2(d.duration(), (motion_clock - d.stamp) / SYSCLOCK_ARM11);
 	d.swing = d.outside() ? DoorPassage::ease(2 * d.progress()) : 0;
 	walk.stamp = motion_clock;
 }
 
+// Motion stays on the runner and first tread. The destination tile remains
+// south of the return trigger and the streamed world swaps only at black.
+static void stair_pose() {
+	auto &d = door_pass;
+	bool leave = d.phase == DoorPassage::LEAVE;
+	int side = leave ? d.departure : d.arrival;
+	float t = d.progress();
+	float turn = side ? DoorPassage::ease(fmaxf(0, (t - (leave ? 0.f : .55f)) / (leave ? 1.f : .45f))) : 0.f;
+	float dir = (side & 1) ? 1.f : -1.f;
+	float reach = .85f * turn;
+	float settle = leave ? 1 - DoorPassage::ease(t * 3) : 0;
+	walk.x = game.x + reach * dir + (d.start_x - game.x) * settle;
+	walk.z = game.y + (leave ? (d.start_z - game.y) * settle : -DoorPassage::ease(t / (side ? .55f : 1.f)));
+	d.lift = (side <= 2 ? .24f : -.11f) * DoorPassage::ease(fmaxf(0, (reach - .41f) / .31f));
+	face = leave ? 2 : 0;
+	float swivel = DoorPassage::ease(turn * 3.f);
+	walk.heading = walk.course = (face - dir * swivel) * 1.57079633f;
+	walk.cycle = float(d.tick) / d.duration() * (leave ? 1.f : 1.8f);
+	walk.moving = true;
+	walk.sneaking = false;
+	follow_player();
+}
+
 static void door_pose(float offset, float depth) {
+	if (door_pass.stairs) {
+		stair_pose();
+		return;
+	}
 	const auto &d = door_pass;
 	bool leave = d.phase == DoorPassage::LEAVE;
 	float v = d.progress();
@@ -192,7 +235,7 @@ static void present_door(Pixel *upper, Pixel *lower) {
 	auto &d = door_pass;
 	fade_door(upper, 400 * 240, d.gain());
 	fade_door(lower, 320 * 240, d.gain());
-	if (d.tick != DoorPassage::DURATION) {
+	if (d.tick != d.duration()) {
 		return;
 	}
 	if (d.phase == DoorPassage::LEAVE) {

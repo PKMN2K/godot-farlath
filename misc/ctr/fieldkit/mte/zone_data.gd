@@ -143,6 +143,60 @@ static func door_flags(maps: Dictionary, id: String, e: Dictionary) -> int:
 			return SINGLE_DOOR | (NORTH_MAT if floor_side==1 else 0)
 	return 0
 
+# 257 is a rectangular warp. A paired stair uses 258 and stores the
+# approach on this floor and the destination in the two unused sight words.
+const STAIR_LINK := 258
+const STRAIGHT := 0
+const UP_EAST := 1
+const UP_WEST := 2
+const DOWN_EAST := 3
+const DOWN_WEST := 4
+
+static func _stair_at(row: Dictionary, e: Dictionary, assets: Dictionary) -> Vector2i:
+	if e.kind!="warp" or e.get("transition","auto")!="auto" or not row.get("world",{}).get("indoor",false):
+		return Vector2i.ZERO
+	var at := Vector2i(floori(e.at[0]),floori(e.at[1]))
+	if e.has("zone"):
+		var z: Array = e.zone
+		if Vector2i(ceili(z[0]-.5),ceili(z[1]-.5))!=at or Vector2i(ceili(z[2]-.5),ceili(z[3]-.5))!=at+Vector2i.ONE:
+			return Vector2i.ZERO
+	if row.has("rooms"):
+		var tile := Rooms.tile(row.rooms,at-Vector2i(row.bounds[0],row.bounds[1]))
+		if tile in ["u","v"]:
+			return Vector2i(1 if tile=="u" else -1,STRAIGHT)
+	# Earlier custom interiors use a runner and a separate, solid flight.
+	# Require both adjoining parts. A decorative rug alone is not a stair.
+	var runner := false
+	var flight := Vector2i.ZERO
+	for obj in row.get("scenery",[]):
+		if int(obj[1])!=at.y: continue
+		var ref: Dictionary = assets.get("prop:"+str(int(obj[2])),{})
+		var name := str(ref.get("label","")).to_lower()
+		var dims: Array = ref.get("footprint",[])
+		if dims.size()<3: continue
+		if int(obj[0])==at.x and not dims[2] and "stair runner" in name:
+			runner = true
+		if not dims[2]: continue
+		var east := int(obj[0])==at.x+1
+		if not east and int(obj[0])+int(dims[0])!=at.x: continue
+		if "stairs up" in name:
+			flight = Vector2i(1,UP_EAST if east else UP_WEST)
+		elif "downstairs" in name or "stairs down" in name:
+			flight = Vector2i(-1,DOWN_EAST if east else DOWN_WEST)
+	return flight if runner else Vector2i.ZERO
+
+static func stair_link(maps: Dictionary, id: String, e: Dictionary, assets: Dictionary) -> Array:
+	if e.kind!="warp" or e.map==id: return []
+	var source := _stair_at(maps[id],e,assets)
+	if source.x==0: return []
+	var dest: Dictionary = maps[e.map]
+	for back in dest.events:
+		if back.kind!="warp" or back.map!=id or _landing(e,back)!=1 or _landing(back,e)!=1: continue
+		var other := _stair_at(dest,back,assets)
+		if other.x==-source.x:
+			return [source.y,other.y]
+	return []
+
 static func connect_pair(maps: Dictionary, a: String, ap: Vector2i, b: String, bp: Vector2i) -> String:
 	if not maps.has(a) or not maps.has(b) or a==b:
 		return "Choose two different maps."

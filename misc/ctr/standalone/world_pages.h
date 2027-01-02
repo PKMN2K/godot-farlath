@@ -183,10 +183,14 @@ static bool read_page(Map *m, bool modern) {
 		if ((v->range & NORTH_MAT) && !(v->range & SINGLE_DOOR)) {
 			return false;
 		}
-		if ((v->range & SINGLE_DOOR) && (v->range & 1023) == 257) {
+		if ((v->range & SINGLE_DOOR) && (v->range & 1023) >= 257) {
 			return false;
 		}
-		if ((v->range & 1023) > (v->kind == WARP ? 257 : 768) || ((v->range & 4096) && v->kind != HEAL)) {
+		if (v->kind == WARP && (v->range & 1023) == STAIR_LINK &&
+				(!(m->flags & INDOORS) || v->sx < 0 || v->sx > 4 || v->sy < 0 || v->sy > 4 || v->dy < 1)) {
+			return false;
+		}
+		if ((v->range & 1023) > (v->kind == WARP ? STAIR_LINK : 768) || ((v->range & 4096) && v->kind != HEAL)) {
 			return false;
 		}
 		if (v->kind == WARP && (v->range & 1023) == 257 && ((v->sx & 255) > (v->sx >> 8) || (v->sy & 255) > (v->sy >> 8) || v->sx >> 8 >= m->w || v->sy >> 8 >= m->h)) {
