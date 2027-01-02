@@ -356,7 +356,8 @@ static void render_summary();
 
 static bool can_stage_entry() {
 	return !stream_error && render_fps == 30 && paged_world && last_art > art_count && !door_busy() &&
-			(mode == ENTER_BATTLE || mode == FIELD || mode == FIELD_MENU || (mode == TITLE && !cover) || mode == APPROACH || (mode == MESSAGE && follow == BATTLE));
+			(mode == ENTER_BATTLE || mode == FIELD || mode == FIELD_MENU || mode == SCANNER ||
+					mode == RODS || mode == FISHING || (mode == TITLE && !cover) || mode == APPROACH || (mode == MESSAGE && follow == BATTLE));
 }
 static void begin_scene(void) {
 	C3D_FrameBegin(0);
@@ -2244,11 +2245,18 @@ static EntryRoster<LANES> battle_roster(bool group, int near_id, int far_id) {
 	return target;
 }
 
+static bool staged_for(const EntryRoster<LANES> &target) {
+	return entry_plan.active && !entry_plan.failed && entry_plan.target.covers(target, entry_plan.lane);
+}
+
 static bool needs_entry() {
 	if (!paged_world || last_art <= art_count || visible_map != game.map || door_busy()) {
 		return false;
 	}
 	const auto target = battle_roster(arena_active, lead.id, enemy.id);
+	if (staged_for(target)) {
+		return false;
+	}
 	if (!entry_plan.active || entry_plan.target.common(target) != LANES) {
 		return true;
 	}
@@ -2333,16 +2341,47 @@ static bool predict_entry(EntryRoster<LANES> &target) {
 		for (int i = 0; i < lanes && i < rival.n; ++i) {
 			target.add((advanced ? FOES : 1) + i, species[rival.party[i].id].art, false);
 		}
-	} else if (map.ne) {
-		// Pick the most frequent local encounter without rolling a spawn.
+	}
+	if (map.ne) {
+		// A trainer can stand beside grass. Also stage the most likely
+		// wild formation, including its last guest and any second ally.
 		int best = 0;
 		for (int i = 1; i < map.ne; ++i) {
 			if (map.wild[i].weight > map.wild[best].weight) {
 				best = i;
 			}
 		}
-		target.add(advanced ? FOES : 1, species[map.wild[best].id].art, false);
-	} else {
+		const auto primary = target;
+		const int code = advanced && map.methods ? map.methods[best] : 0;
+		const int guest = encounter_guest(code);
+		const int first = species[map.wild[best].id].art;
+		if (trainer < 0) {
+			target.add(advanced ? FOES : 1, first, false);
+		} else {
+			target.append(first, false);
+		}
+		if (guest >= 0) {
+			target.append(species[guest].art, false);
+		}
+		if (group_size(code) == 2) {
+			for (int i = 1; i < team_size(); ++i) {
+				if (roster.team[i].hp) {
+					target.append(species[roster.team[i].id].art, roster.team[i].training.shiny);
+					break;
+				}
+			}
+		}
+		// Optional meshes must not push a valid trainer plan over its limit.
+		int vertices = staticEnd;
+		for (int id : target.ids) {
+			if (id) {
+				vertices += 3 * art[id].count;
+			}
+		}
+		if (trainer >= 0 && vertices > 300000) {
+			target = primary;
+		}
+	} else if (trainer < 0) {
 		return false;
 	}
 	return true;
@@ -2406,6 +2445,16 @@ static void stage_entry() {
 	EntryRoster<LANES> target = {};
 	if (mode == ENTER_BATTLE || mode == MESSAGE) {
 		target = battle_roster(arena_active, lead.id, enemy.id);
+		if (staged_for(target)) {
+			return;
+		}
+		// Preserve an in-flight read for a required member even when the
+		// speculative roster also contains an unrelated later candidate.
+		if (entry_plan.active && !entry_plan.failed && entry_plan.lane < LANES &&
+				target.contains(entry_plan.target.ids[entry_plan.lane], 0) &&
+				entry_plan.target.covers(target, LANES)) {
+			target = entry_plan.target;
+		}
 	} else if (!predict_entry(target)) {
 		if (entry_plan.active) {
 			drop_partners();
@@ -2518,6 +2567,27 @@ static void stage_entry() {
 static bool prepare_partners(bool group, int near_id, int far_id) {
 	const auto target = battle_roster(group, near_id, far_id);
 	const auto &ids = target.ids;
+	if (mode == BATTLE && staged_for(target)) {
+		// FrameBegin has retired the last field draw. Discard any unused
+		// guesses, including a partial one, without moving live meshes or
+		// invalidating pointers into the shared weights buffer.
+		cancel_entry();
+		partner_end = staticEnd;
+		for (int id : previous) {
+			if (!id) {
+				continue;
+			}
+			if (target.contains(id, 0)) {
+				partner_end = max2(partner_end, meshes[id].start + meshes[id].n);
+			} else {
+				Battler::release(id);
+				release_mesh(id);
+				motions[id].weights = nullptr;
+			}
+		}
+		memcpy(previous, ids, sizeof ids);
+		partners_ready = true;
+	}
 	if (partners_ready && !memcmp(ids, previous, sizeof ids)) {
 		entry_plan = {};
 		cursor3d = partner_end;

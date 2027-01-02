@@ -55,6 +55,39 @@ struct EntryRoster {
 		ids[lane] = id;
 		variants[lane] |= shiny ? 2 : 1;
 	}
+	// Extra field candidates follow the primary roster. Never displace
+	// an existing lane or make a second copy of a shared mesh.
+	void append(int id, bool shiny) {
+		int next = 0;
+		for (int i = 0; i < N; ++i) {
+			if (id && ids[i] == id) {
+				variants[i] |= shiny ? 2 : 1;
+				return;
+			}
+			if (ids[i]) {
+				next = i + 1;
+			}
+		}
+		if (next < N) {
+			add(next, id, shiny);
+		}
+	}
+	bool contains(int id, unsigned banks, int complete = N) const {
+		for (int i = 0; i < complete; ++i) {
+			if (id && ids[i] == id && (variants[i] & banks) == banks) {
+				return true;
+			}
+		}
+		return false;
+	}
+	bool covers(const EntryRoster &actual, int complete) const {
+		for (int i = 0; i < N; ++i) {
+			if (actual.ids[i] && !contains(actual.ids[i], actual.variants[i], complete)) {
+				return false;
+			}
+		}
+		return true;
+	}
 	int common(const EntryRoster &other) const {
 		int i = 0;
 		while (i < N && ids[i] == other.ids[i] && variants[i] == other.variants[i]) {

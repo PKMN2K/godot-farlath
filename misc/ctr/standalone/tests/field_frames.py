@@ -55,7 +55,7 @@ def check_entry(upper, lower, start, end):
     return first, events[-1]
 
 
-def check_wild(upper, lower, start, end, pair=False):
+def check_wild(upper, lower, start, end, pair=False, fight_by=None):
     """Check the last step, any camera push-in, both send-outs and arrival at Fight."""
     if len(upper) != len(lower) or not 0 < start < end < len(upper):
         raise ValueError("Supply matching LCD captures with a complete wild entry.")
@@ -65,6 +65,8 @@ def check_wild(upper, lower, start, end, pair=False):
     # The last map marker update can precede the first portrait. Work
     # backwards from Fight, requiring a full uninterrupted progress run.
     command = changes[-1]
+    if fight_by is not None and command > fight_by:
+        raise ValueError(f"Fight at refresh {command} missed the deadline by {command - fight_by} refreshes.")
     first = command
     for i in reversed(changes[:-1]):
         if first - i != 2:
@@ -91,7 +93,10 @@ if __name__ == "__main__":
     parser.add_argument("--entry", type=int, nargs=2, metavar=("START", "END"))
     parser.add_argument("--wild", type=int, nargs=2, metavar=("START", "END"))
     parser.add_argument("--pair", action="store_true", help="Expect the arena lead timing with --wild.")
+    parser.add_argument("--fight-by", type=int, help="Last allowed zero-based Fight refresh for a matched wild replay.")
     args = parser.parse_args()
+    if args.fight_by is not None and not args.wild:
+        parser.error("--fight-by requires --wild.")
     if args.pair and not args.wild:
         parser.error("--pair requires --wild.")
     if not args.walk and not args.entry and not args.wild:
@@ -102,7 +107,7 @@ if __name__ == "__main__":
             first, stop = check_walk(top, bottom, start, end, tiles)
             print(f"{tiles} tiles, {7 * tiles} poses over {stop - first} refreshes, starting at {first}.")
         if args.wild:
-            first, command = check_wild(top, bottom, *args.wild, args.pair)
+            first, command = check_wild(top, bottom, *args.wild, args.pair, args.fight_by)
             print(f"Wild entry passed. First send-out at {first}, command at {command}.")
         if args.entry:
             first, command = check_entry(top, bottom, *args.entry)

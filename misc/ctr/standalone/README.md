@@ -37,7 +37,9 @@ ffmpeg -i capture.mkv -vf crop=320:240:40:240 -fps_mode passthrough -f framemd5 
 python3 tests/field_frames.py upper.md5 lower.md5 --walk 270 390 6 --walk 406 559 8
 ```
 
-At 30 FPS the runtime uses the refresh between paired draws to prepare the lead and the nearest unbeaten trainer. If there is no such trainer it estimates the most frequent local wild species. Prediction never consumes a random roll. After encounter generation the actual party and opponents determine the mesh order and regular or shiny texture banks. An identical plan keeps its in-flight read. A changed lineup keeps the fully prepared prefix, then loads the remaining lanes. Duplicate species share one mesh.
+At 30 FPS the runtime uses the refresh between paired draws to prepare the lead, the nearest unbeaten trainer and the most heavily weighted local wild formation. Extra candidates include a guest and the first available second ally for a double encounter, subject to lane and mesh limits. Preparation continues through DexNav, rod selection and fishing. It never rolls a spawn. The first field tick after closing DexNav counts the stationary closing image toward an immediate D-pad turn. A neutral tick consumes this allowance. Tile travel still takes seven walking poses.
+
+Once the encounter is known, match completed meshes by art ID and required regular or shiny texture banks, independently of lane order. A battle with all required models ready starts immediately, even during an unrelated speculative read. Retire unused meshes after the field draw completes. Keep a required in-flight read when the predicted set covers the actual roster. Other changes reuse the fully prepared matching prefix.
 
 A low-priority worker opens, reads and closes independent RomFS handles. It validates Large content banks without evicting foreground handles. Texture uploads can span several 3 MiB read windows. The render thread builds at most 2,400 faces and copies at most 2 MiB of texture data per preparation step. For a cold entry the field camera pushes in while the roster finishes loading. Battle input, cries and send-out timing start at the cut. A failed preparation or a wait of 120 game updates returns control to the ordinary loader, so slow media, memory pressure and larger lineups can still pause.
 
@@ -51,15 +53,17 @@ In Azahar 2127.1.1 each build showed 98 walking images in 196 refreshes and 49 s
 
 #### Wild entries at 30 FPS
 
-Use a private Willow Ford copy with a fixed 100% grass encounter rate for these checks. Keep Blue with Skimper nearby so the field predicts the same two models in every run. Lead with Kotora. Test a single Skimper after five steps, then a double encounter with Gorochu as the unpredicted guest. For the early single, open DexNav, close it and step immediately into adjacent tall grass. The scanner releases the staged models. Change only the private encounter table, grass positions and guest assignment for these tests. Leave input released throughout both send-outs.
+Use a private Willow Ford copy with a fixed 100% grass encounter rate for these checks. Keep Blue with Skimper nearby so the trainer and grass share one model. Lead with Kotora. Test a single Skimper after five steps, then a double encounter with Gorochu as the wild guest outside the trainer roster. For the early single, open DexNav, close it and step immediately into adjacent tall grass. Verify that the scanner keeps the prepared models and that the encounter cuts directly to the first send-out. Change only the private encounter table, grass positions and guest assignment for these tests. Leave input released throughout both send-outs.
 
 Capture both displays and extract the hashes as above. Begin the window after the turn to face the grass and before the step that triggers the encounter. End it after at least ten refreshes of the command menu. The test checks the upper image through the approach and any camera movement. On the lower screen it checks both progress bars through the cut to Fight. The map can remain stationary during the camera movement. Adjust the bounds for the recording.
 
 ```sh
 python3 tests/field_frames.py wild-upper.md5 wild-lower.md5 --wild 334 554
-python3 tests/field_frames.py early-upper.md5 early-lower.md5 --wild 324 554
-python3 tests/field_frames.py pair-upper.md5 pair-lower.md5 --wild 334 636 --pair
+python3 tests/field_frames.py early-upper.md5 early-lower.md5 --wild 322 554 --fight-by 432
+python3 tests/field_frames.py pair-upper.md5 pair-lower.md5 --wild 334 615 --pair --fight-by 514
 ```
+
+The optional `--fight-by` argument checks the first stable command panel against a zero-based 60 Hz refresh deadline. Use identical launch and input timings. The Azahar 2127.1.1 checks used libretro joypad inputs A [140,147), X [174,180), B [228,234). For the early case use Select [270,277), B [312,315), Left [314,351). For the pair use Left [320,409). In the final captures both early games reached Fight at 431, compared with 481 and 480 previously. The pair reached Fight at 489 and 490, compared with 580 and 576. Both displays kept the full progress sequence of 49 single or 46 double battle frames. The upper display changed every two refreshes throughout the checked entry windows. Media speed and other lineups can still affect the fallback path.
 
 At the optional 40 FPS cap Citro3D counts two out of every three VBlanks. The game samples that counter after input and audio. If it has not advanced, `PLAY_HOLD` keeps both front buffers visible and waits for the next VBlank without drawing or swapping. A late frame draws once with the latest state. The launcher still waits once per loop.
 

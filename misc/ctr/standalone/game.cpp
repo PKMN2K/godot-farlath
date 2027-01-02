@@ -3049,6 +3049,7 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		command_start = clock_ms;
 	}
 	if (mode != FIELD || previous_mode != FIELD) {
+		walk.scanner_return = paired && previous_mode == SCANNER && mode == FIELD;
 		walk.stamp = motion_clock;
 		walk.moving = false;
 		walk.turn = 0;

@@ -58,7 +58,7 @@ typedef struct {
 	int trick, wheelie;
 	bool crossing, slipping, repel_expired, slow_water;
 	int dx, dz, turn, align;
-	bool moving, sneaking;
+	bool moving, sneaking, scanner_return;
 } Walker;
 static Walker walk;
 static void arrive(void);
@@ -426,6 +426,11 @@ static void advance_step(int tag) {
 }
 static void field_tick(uint32_t held, circlePosition pad) {
 	bool continuous = walk.moving;
+	// The stationary field frame on closing DexNav counts toward the
+	// turn-in-place delay only for an immediate direction change. Consume
+	// the credit even on neutral input. Walking still takes seven ticks.
+	const bool returning = walk.scanner_return;
+	walk.scanner_return = false;
 	walk.moving = walk.sneaking = false;
 	if (!(held & KEY_B) && !walk.trick) {
 		walk.wheelie = 0;
@@ -506,7 +511,7 @@ static void field_tick(uint32_t held, circlePosition pad) {
 		face_direction(dx, dz);
 		walk.course = walk.heading;
 		if (!continuous && before != face) {
-			walk.turn = 3;
+			walk.turn = returning ? 2 : 3;
 		}
 		if (walk.turn) {
 			--walk.turn;

@@ -645,7 +645,20 @@ static void check_motion(void) {
 		field_tick(KEY_DRIGHT, neutral);
 	}
 	REQUIRE(face == 1 && !step && game.x == ox && field_log.repel == 4);
-	face = 3;
+	// Returning directly from DexNav spends one stationary frame on
+	// closing. A neutral tick must not shorten a later turn.
+	walk.scanner_return = true;
+	field_tick(0, neutral);
+	REQUIRE(!walk.scanner_return);
+	field_tick(KEY_DLEFT, neutral);
+	REQUIRE(walk.turn == 2 && !step);
+	field_tick(0, neutral);
+	face = 1;
+	walk.scanner_return = true;
+	field_tick(KEY_DLEFT, neutral);
+	REQUIRE(walk.turn == 1 && !walk.scanner_return && !step);
+	field_tick(KEY_DLEFT, neutral);
+	REQUIRE(face == 3 && !walk.turn && !step && game.x == ox && field_log.repel == 4);
 	// Rendering twice at the same time cannot consume a second tick.
 	motion_clock += SYSCLOCK_ARM11;
 	walk_input(KEY_DLEFT, neutral);

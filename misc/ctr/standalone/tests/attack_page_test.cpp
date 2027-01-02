@@ -897,6 +897,29 @@ static void check_entry_roster() {
 	swapped.add(0, 302, false);
 	swapped.add(3, 301, false);
 	assert(swapped.common(predicted) == 0);
+	// The actual roster can be in a different order or omit a trainer.
+	assert(predicted.covers(swapped, 4));
+	assert(!predicted.covers(swapped, 3));
+	assert(!predicted.covers(actual, 8));
+	predicted.append(303, false);
+	assert(predicted.ids[4] == 303);
+	EntryRoster<8> pair = {};
+	pair.add(0, 301, false);
+	pair.add(3, 303, false);
+	assert(!predicted.covers(pair, 4));
+	assert(predicted.covers(pair, 5));
+	assert(predicted.covers(swapped, 4)); // No wait for a speculative guest.
+	pair.add(7, 303, true);
+	assert(!predicted.covers(pair, 5)); // A regular bank cannot serve a shiny.
+	predicted.append(303, true);
+	assert(predicted.covers(pair, 5) && !predicted.ids[5]);
+	predicted.append(304, false);
+	predicted.append(305, false);
+	predicted.append(306, false);
+	predicted.append(307, false);
+	assert(predicted.ids[7] == 306 && !predicted.contains(307, 1));
+	predicted.append(304, true);
+	assert(predicted.contains(304, 3));
 }
 
 static void check_entry_reads() {
