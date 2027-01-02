@@ -911,6 +911,32 @@ for default-cap Surf, other battle sizes and edited frame counts
 or impact times. The triple-battle pose cache can reuse hit clips
 within its existing 2 MiB limit.
 
+The following original triple attacks also use fixed intervals at
+the 40 FPS cap. The ranges are inclusive source frame numbers.
+Within the range and on the final pose, allow two 60 Hz refreshes
+per source frame. Elsewhere present twice every three refreshes.
+Check result offsets from the first image, starting at zero.
+
+| Move | Sequence | Frames at 30 Hz | Images | Result offset | Duration in refreshes |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Earthquake | 208 | 66–83 | 140 | 140 | 220 |
+| Fire Blast | 245 | 93–116 | 165 | 194 | 260 |
+| Eruption | 403 | 48–53 | 144 | 100 | 220 |
+| Water Spout | 442 | 39–41 | 144 | 80 | 218 |
+| Judgment | 568 | 105–107 | 225 | 212 | 340 |
+| Bulldoze | 642 | 42–80 | 100 | 20 | 170 |
+| Psystrike | 659 | 87–104 | 187 | 182 | 290 |
+
+Bulldoze shows its result before the large ground wave. During
+testing, check the wave separately from the first result. For
+each attack the move ID, sequence, source length and impact must
+all match. Other timelines keep elapsed-time sampling.
+
+Both streamed CIA builds share one rig for identical animated
+GLB assignments, including their rendering settings. Each species
+keeps its own size and camera profile. Check a trainer with multiple
+species using one binding, then repeat with separate overrides.
+
 Triple Synchronoise (move 485, sequence 604) uses a fixed schedule
 in both builds for the 85-frame attack with impact on frame 26.
 Frame zero lasts two refreshes. Frames 1 through 24 each have a
@@ -998,11 +1024,11 @@ same way. For Fire Blast use three confirmed hits. For Synchronoise
 the targets must share a type with the attacker. Include all three
 exclusive end offsets after `--synchronoise-end`. The checker requires
 the exact sequence of one- and two-refresh holds for Synchronoise.
-Add `--cap 40` for a capped game to check the exact timing of both
-Surf and Synchronoise. Keep recording at 60 Hz. Other moves allow
-two refreshes of variation around 200 for default-cap Surf, 108 for Scratch,
-170 for Bulldoze, 220 for Earthquake or Eruption and
-260 for Fire Blast. It rejects a hold over two refreshes anywhere in
+Use `--psystrike-end`, `--water-spout-end` or `--judgment-end` for those moves.
+Add `--cap 40` to check every interval for the fixed schedules above.
+Keep recording at 60 Hz. The default cap allows two refreshes of
+variation around the nominal duration for moves other than
+Synchronoise. The checker rejects a hold over two refreshes anywhere in
 the turn, including a repeated upper image across a move boundary
 even if the lower message changes.
 

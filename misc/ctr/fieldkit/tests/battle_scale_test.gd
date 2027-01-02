@@ -33,6 +33,19 @@ func _initialize() -> void:
 		check(Sizes.resolve(body,bad,{}).has("error"),"reject invalid profile")
 	var model := {"size":body,"battle_profile":cm}
 	var b := Build.new()
+	var animated := {"file":"models/duo.glb","animated":true}
+	var assets := {
+		"species:a":animated,
+		"species:b":animated.duplicate(),
+		"species:c":{"file":"models/duo.glb","animated":true,"watercolor":false},
+		"species:d":{"file":"models/duo.glb"},
+		"species:e":{"file":"models/other.glb","animated":true},
+	}
+	var aliases := {}
+	var owners := b._partner_slots(assets,assets.keys(),17,aliases)
+	check(owners==["species:a","species:c","species:d","species:e"],"preserve distinct bindings")
+	check(aliases["species:a"]==["species:b"] and b.asset_ids["species:b"]==17,"share one animated rig")
+	check(b.asset_ids["species:e"]==20,"contiguous partner descriptors")
 	check(b._measure("actor:guest",model,{}) and b.battle_profiles.is_empty(),"no trainer changes")
 	check(b._measure("species:a",model,{"a":{}}) and b._measure("species:b",model,{"b":{"battle_size":0}}),"forms")
 	check(b.battle_profiles.a["class"]==1 and b.battle_profiles.b["class"]==0 and b.battle_profiles.a.span==b.battle_profiles.b.span,"shared geometry, separate forms")

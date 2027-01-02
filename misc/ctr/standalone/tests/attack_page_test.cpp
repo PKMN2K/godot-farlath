@@ -1271,51 +1271,70 @@ static void check_pose_corners() {
 	assert(indices[4] == 0 && indices[6] == 5);
 }
 
-static void check_surf_clock() {
+static void check_capped_triple_clock() {
 	alignas(4) static uint8_t page[132000];
 	auto &fx = *reinterpret_cast<MovePresentation *>(page);
-	fx = { 0x3158464d, 100, 0, 0, 0, 0, 60, MovePresentation::RUBY };
-	auto &track = *const_cast<AttackTrack *>(fx.track());
-	track = { 176, 4, 0, 57 };
+	// Expected offsets are in display refreshes, independent of the
+	// clock's interval decisions. The last image never interpolates.
+	struct Trial {
+		unsigned serial, sequence, frames, impact, begin, end, images;
+	};
+	const Trial trials[] = {
+		{ 57, 176, 100, 60, 116, 146, 128 },
+		{ 89, 208, 110, 70, 132, 168, 140 },
+		{ 126, 245, 130, 97, 186, 234, 165 },
+		{ 284, 403, 110, 50, 96, 108, 144 },
+		{ 323, 442, 109, 40, 78, 84, 144 },
+		{ 449, 568, 170, 106, 210, 216, 225 },
+		{ 523, 642, 85, 10, 84, 162, 100 },
+		{ 540, 659, 145, 91, 174, 210, 187 },
+	};
 	AttackClock clock = {};
-	for (unsigned skew : { 0u, 3u, 17u, 1000u }) {
-		clock.restart(100);
-		clock.first_scene(100 + skew, 4);
-		clock.pace_triple(fx, true);
-		assert(clock.paced && clock.capped);
-		unsigned refresh = 0, scenes = 0, source = 0;
-		for (unsigned tick = 0; tick < 200; ++tick) {
-			// Build expectations by selecting display offsets, independently
-			// of the runtime's choice of interval for each submitted pose.
-			if (tick >= 116 && tick < 146 ? tick % 2 != 0 : tick % 3 == 1) {
-				continue;
+	for (const Trial &trial : trials) {
+		fx = { 0x3158464d, trial.frames, 0, 0, 0, 0, trial.impact, MovePresentation::RUBY };
+		auto &track = *const_cast<AttackTrack *>(fx.track());
+		track = { trial.sequence, 4, 0, trial.serial };
+		const unsigned duration = 2 * trial.frames;
+		for (unsigned skew : { 0u, 3u, 17u, 1000u }) {
+			clock.restart(100);
+			clock.first_scene(100 + skew, 4);
+			clock.pace_triple(fx, true);
+			assert(clock.paced && clock.capped);
+			unsigned refresh = 0, scenes = 0, source = 0;
+			for (unsigned tick = 0; tick < duration; ++tick) {
+				const bool whole = (tick >= trial.begin && tick < trial.end) || tick >= duration - 2;
+				if (whole ? tick % 2 != 0 : tick % 3 == 1) {
+					continue;
+				}
+				assert(refresh == tick);
+				for (unsigned poll = 0; poll < 2; ++poll) {
+					const unsigned delay = (tick % 7 == 0) ? skew : 0;
+					assert(!clock.advance(100 + tick * 2 + delay + poll, 4, fx.frames));
+					AttackSample pose = clock.sample(fx.frames);
+					assert(pose.frame == tick / 2 && pose.fraction == .5f * (tick & 1));
+					assert((pose.frame >= fx.impact) == (tick >= 2 * trial.impact));
+				}
+				if (clock.frame == source) {
+					++source;
+				}
+				clock.presented(fx);
+				refresh += clock.two_refreshes ? 2 : 1;
+				++scenes;
 			}
-			assert(refresh == tick);
-			for (unsigned poll = 0; poll < 2; ++poll) {
-				assert(!clock.advance(100 + tick * 2 + skew + poll, 4, fx.frames));
-				AttackSample pose = clock.sample(fx.frames);
-				assert(pose.frame == tick / 2 && pose.fraction == .5f * (tick & 1));
-				assert((pose.frame >= fx.impact) == (tick >= 120));
-			}
-			if (clock.frame == source) {
-				++source;
-			}
-			clock.presented(fx);
-			refresh += clock.two_refreshes ? 2 : 1;
-			++scenes;
+			assert(source == trial.frames && scenes == trial.images && refresh == duration);
+			assert(clock.advance(100 + duration * 2 + skew, 4, fx.frames));
+			assert(clock.frame == trial.frames && clock.fraction == 0);
 		}
-		assert(source == 100 && scenes == 128 && refresh == 200);
-		assert(clock.advance(500 + skew, 4, fx.frames));
-	}
-	clock.restart(0);
-	clock.pace_triple(fx, false);
-	assert(!clock.paced && !clock.capped && !clock.two_refreshes);
-	for (auto field : { &track.serial, &track.sequence, &fx.impact, &fx.frames, &fx.reserved }) {
-		uint32_t saved = *field;
-		*field = 0;
-		clock.pace_triple(fx, true);
-		assert(!clock.paced);
-		*field = saved;
+		clock.restart(0);
+		clock.pace_triple(fx, false);
+		assert(!clock.paced && !clock.capped && !clock.two_refreshes);
+		for (auto field : { &track.serial, &track.sequence, &fx.impact, &fx.frames, &fx.reserved }) {
+			uint32_t saved = *field;
+			*field = 0;
+			clock.pace_triple(fx, true);
+			assert(!clock.paced);
+			*field = saved;
+		}
 	}
 }
 
@@ -1666,7 +1685,7 @@ static void check_particle_links() {
 int main() {
 	check_particle_links();
 	check_attack_skeleton();
-	check_surf_clock();
+	check_capped_triple_clock();
 	check_synchronoise_clock();
 	check_attack_clock();
 	check_attack_corners();

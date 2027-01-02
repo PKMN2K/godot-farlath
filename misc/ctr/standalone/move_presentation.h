@@ -2252,6 +2252,7 @@ struct AttackCache {
 struct AttackClock {
 	uint64_t origin, timeline;
 	unsigned frame, limit;
+	unsigned dense_begin, dense_end;
 	float fraction, limit_fraction;
 	bool paced, capped, two_refreshes;
 
@@ -2272,11 +2273,36 @@ struct AttackClock {
 	// Choose once after the first draw. Custom timelines and other
 	// attacks keep the wall-clock sampler.
 	void pace_triple(const MovePresentation &fx, bool limit_fps) {
+		// Half-open source frame ranges that need the full 30 Hz budget.
+		// Bulldoze needs this later, as the ground wave spreads.
+		struct Profile {
+			unsigned serial, sequence, frames, impact, begin, end;
+		};
+		static constexpr Profile profiles[] = {
+			{ 57, 176, 100, 60, 58, 73 }, // Surf
+			{ 89, 208, 110, 70, 66, 84 }, // Earthquake
+			{ 126, 245, 130, 97, 93, 117 }, // Fire Blast
+			{ 284, 403, 110, 50, 48, 54 }, // Eruption
+			{ 323, 442, 109, 40, 39, 42 }, // Water Spout
+			{ 449, 568, 170, 106, 105, 108 }, // Judgment
+			{ 485, 604, 85, 26, 25, 85 }, // Synchronoise
+			{ 523, 642, 85, 10, 42, 81 }, // Bulldoze
+			{ 540, 659, 145, 91, 87, 105 }, // Psystrike
+		};
+		paced = capped = false;
 		const AttackTrack *track = fx.ruby() ? fx.track() : nullptr;
-		const bool synchronoise = track && track->serial == 485 && track->sequence == 604 && fx.frames == 85 && fx.impact == 26;
-		const bool surf = track && track->serial == 57 && track->sequence == 176 && fx.frames == 100 && fx.impact == 60;
-		paced = synchronoise || (limit_fps && surf);
-		capped = paced && limit_fps;
+		if (!track || (!limit_fps && track->sequence != 604)) {
+			return;
+		}
+		for (const Profile &profile : profiles) {
+			if (track->serial == profile.serial && track->sequence == profile.sequence && fx.frames == profile.frames && fx.impact == profile.impact) {
+				paced = true;
+				capped = limit_fps;
+				dense_begin = profile.begin;
+				dense_end = profile.end;
+				return;
+			}
+		}
 	}
 	bool advance(uint64_t now, unsigned ticks, unsigned length) {
 		if (paced) {
@@ -2304,10 +2330,10 @@ struct AttackClock {
 			// launch and for each pose in a dense part of the move.
 			// Outside it the 40 FPS cap presents twice per three ticks.
 			unsigned tick = 2 * frame + unsigned(fraction != 0);
-			// Surf needs a full interval for the switch into the hit
-			// poses and the breaking wave. Resume interpolation at 73.
-			const bool dense = fx.track()->sequence == 176 ? (frame >= 58 && frame < 73) : frame + 1 >= fx.impact;
-			two_refreshes = !tick || dense || (capped && tick % 3 == 0);
+			// The last pose has no next key. Present it once for a full
+			// source interval instead of submitting a duplicate half pose.
+			const bool dense = frame >= dense_begin && frame < dense_end;
+			two_refreshes = !tick || dense || frame + 1 == fx.frames || (capped && tick % 3 == 0);
 			tick += two_refreshes ? 2 : 1;
 			limit = tick / 2;
 			limit_fraction = tick & 1 ? .5f : 0.f;

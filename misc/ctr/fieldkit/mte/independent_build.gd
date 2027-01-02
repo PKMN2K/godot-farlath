@@ -229,7 +229,32 @@ func _measure(slot: String, entry: Dictionary, species: Dictionary) -> bool:
 	battle_profiles[id] = profile
 	return true
 
-func _partners(data: Dictionary, slots: Array, species: Dictionary) -> bool:
+# Share the streamed rig and pose cache only for identical animated
+# bindings. Species records, including scale and camera overrides, stay
+# independent. Keep the first assignment in project order as the owner.
+func _partner_slots(assets: Dictionary, slots: Array, first_id: int, aliases: Dictionary) -> Array:
+	var owners := {}
+	var unique := []
+	for slot in slots:
+		var ref: Dictionary = assets[slot]
+		var path: String = ref.get("file","")
+		if ref.get("animated",false) and path.ends_with(".glb"):
+			if not owners.has(path): owners[path] = []
+			var shared := false
+			for owner in owners[path]:
+				if ref == assets[owner]:
+					asset_ids[slot] = asset_ids[owner]
+					aliases[owner].append(slot)
+					shared = true
+					break
+			if shared: continue
+			owners[path].append(slot)
+			aliases[slot] = []
+		asset_ids[slot] = first_id + unique.size()
+		unique.append(slot)
+	return unique
+
+func _partners(data: Dictionary, slots: Array, species: Dictionary, aliases := {}) -> bool:
 	# Keep only dimensions and clip descriptors resident. Process one model
 	# at a time, including its baked poses, even for a full species library.
 	summary_models = false
@@ -245,6 +270,8 @@ func _partners(data: Dictionary, slots: Array, species: Dictionary) -> bool:
 		var model := rig.load_model(ref,"",true) if animated else source.resolve(ref,slot)
 		if model.is_empty(): return _fail(slot+": "+(rig.error if animated else source.error))
 		if not _measure(slot,model,species): return false
+		for other in aliases.get(slot,[]):
+			if not _measure(other,model,species): return false
 		var world := buffer
 		buffer = StreamPeerBuffer.new()
 		world_triangles = 0
@@ -304,8 +331,8 @@ func _art(data: Dictionary,species: Dictionary,maps: Dictionary) -> bool:
 			else:
 				asset_ids[slot] = entries.size()+1
 				entries.append(slot)
-	for i in partners.size():
-		asset_ids[partners[i]] = entries.size()+1+i
+	var aliases := {}
+	partners = _partner_slots(data.assets,partners,entries.size()+1,aliases)
 	if entries.size() > 255:
 		return _fail("Used %d of 255 graphics. Reduce painted terrain variants or field artwork. The first 11 brush slots are reserved." % entries.size())
 	# Partner payloads immediately follow audio, preserving the 64-bit offsets
@@ -315,7 +342,7 @@ func _art(data: Dictionary,species: Dictionary,maps: Dictionary) -> bool:
 		var saved := buffer
 		buffer = StreamPeerBuffer.new()
 		var before := large.size
-		var ok := _partners(data,partners,species)
+		var ok := _partners(data,partners,species,aliases)
 		descriptors = buffer.data_array
 		buffer = saved
 		if not ok: return false
