@@ -25,7 +25,21 @@ def image_holds(hashes, start, end):
     return [sum(1 for _ in group) for _, group in groupby(images[start:end])]
 
 
-def check_turn(hashes, start, actions):
+def synchronoise_ticks(cap):
+    """Offsets in a 60 Hz recording, including the exclusive end."""
+    if cap not in (40, 60):
+        raise ValueError(f"Unexpected Synchronoise cap {cap}.")
+    windup = [tick for tick in range(2, 50) if cap == 60 or tick % 3 != 1]
+    return [0, *windup, *range(50, 171, 2)]
+
+
+def check_synchronoise_holds(holds, cap):
+    ticks = synchronoise_ticks(cap)
+    if holds != [b - a for a, b in zip(ticks, ticks[1:])]:
+        raise ValueError(f"Synchronoise display timing changed at the {cap} FPS cap.")
+
+
+def check_turn(hashes, start, actions, cap=60):
     """Each action gives the move and the exclusive end from the lower screen."""
     if not actions or any(a[1] >= b[1] for a, b in zip(actions, actions[1:])):
         raise ValueError("Supply move boundaries in increasing order.")
@@ -39,7 +53,7 @@ def check_turn(hashes, start, actions):
         if abs(count - expected) > 2:
             raise ValueError(f"{name} lasted {count} refreshes. Expected about {expected}.")
         longest = 0
-        images = 0
+        durations = []
         while position < end:
             duration = next(holds)
             if position + duration > end:
@@ -47,9 +61,11 @@ def check_turn(hashes, start, actions):
             if duration > 2:
                 raise ValueError(f"{name} held one image for {duration} refreshes at recording index {position}.")
             longest = max(longest, duration)
-            images += 1
+            durations.append(duration)
             position += duration
-        print(f"{name} showed {images} upper images in {count} refreshes. Longest hold was {longest}.")
+        if name == "Synchronoise":
+            check_synchronoise_holds(durations, cap)
+        print(f"{name} showed {len(durations)} upper images in {count} refreshes. Longest hold was {longest}.")
 
 
 def check(log, hashes, start, end):
@@ -83,6 +99,7 @@ if __name__ == "__main__":
     parser.add_argument("start", type=int, help="First refresh with the Surf message, zero-based")
     parser.add_argument("end", type=int, help="First refresh after the message disappears")
     parser.add_argument("--surf-reset", type=int, nargs="+", default=[], help="First refresh of each additional Surf")
+    parser.add_argument("--cap", type=int, choices=(40, 60), default=60, help="Game FPS cap in the 60 Hz recording")
     group = parser.add_mutually_exclusive_group()
     for move in WINDOWS:
         if move != "Surf":
@@ -102,7 +119,7 @@ if __name__ == "__main__":
         with args.hashes.open(encoding="utf-8") as hashes:
             if following:
                 surfs = [("Surf", end) for end in [*args.surf_reset, args.end]]
-                check_turn(hashes, args.start, surfs + following)
+                check_turn(hashes, args.start, surfs + following, args.cap)
             else:
                 with args.log.open(newline="", encoding="utf-8-sig") as log:
                     check(log, hashes, args.start, args.end)

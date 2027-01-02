@@ -2253,11 +2253,13 @@ struct AttackClock {
 	uint64_t origin, timeline;
 	unsigned frame, limit;
 	float fraction, limit_fraction;
+	bool paced, capped, two_refreshes;
 
 	void restart(uint64_t now) {
 		origin = timeline = now;
 		frame = limit = 0;
 		fraction = limit_fraction = 0;
+		paced = capped = two_refreshes = false;
 	}
 	// Initial pose reads and atlas uploads can take longer than a
 	// whole source frame. Do not spend that excess before frame zero
@@ -2267,7 +2269,18 @@ struct AttackClock {
 			timeline = now - ticks;
 		}
 	}
+	// Choose once after the first draw. Custom timelines and other
+	// attacks keep the wall-clock sampler.
+	void pace_triple(const MovePresentation &fx, bool limit_fps) {
+		paced = fx.frames == 85 && fx.impact == 26 && fx.ruby() && fx.track()->serial == 485 && fx.track()->sequence == 604;
+		capped = paced && limit_fps;
+	}
 	bool advance(uint64_t now, unsigned ticks, unsigned length) {
+		if (paced) {
+			frame = limit;
+			fraction = limit_fraction;
+			return frame >= length;
+		}
 		uint64_t elapsed = now > timeline ? now - timeline : 0;
 		uint64_t due = elapsed / ticks;
 		if (due > limit) {
@@ -2283,6 +2296,17 @@ struct AttackClock {
 		return frame >= length;
 	}
 	void presented(const MovePresentation &fx) {
+		if (paced) {
+			// One tick is half a source frame. Give launch and the
+			// dense wave two refreshes per pose. The windup uses
+			// every refresh, or two out of three at the 40 FPS cap.
+			unsigned tick = 2 * frame + unsigned(fraction != 0);
+			two_refreshes = !tick || frame + 1 >= fx.impact || (capped && tick % 3 == 0);
+			tick += two_refreshes ? 2 : 1;
+			limit = tick / 2;
+			limit_fraction = tick & 1 ? .5f : 0.f;
+			return;
+		}
 		limit = frame + 1;
 		// Never advance more than one pose, even across a fractional
 		// sample. The final pose has no following key to interpolate.

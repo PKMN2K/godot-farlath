@@ -30,6 +30,8 @@ def check(log, hashes=None, windows=()):
         if actual != sequence:
             raise ValueError(f"Expected {name} (sequence {sequence}), got {actual}.")
         frames = []
+        samples = []
+        cap = None
         for row in rows:
             refresh = int(row["Refresh"])
             frame = int(row["Frame"])
@@ -39,6 +41,18 @@ def check(log, hashes=None, windows=()):
             if int(row["Impact"]) != impact or int(row["Visible"]) != int(frame >= impact):
                 raise ValueError(f"Unexpected impact or result visibility for {name} at frame {frame}.")
             frames.append(frame)
+            if sequence == 604:
+                if cap is None:
+                    cap = int(row["Cap"])
+                if cap != int(row["Cap"]):
+                    raise ValueError("FPS cap changed during Synchronoise.")
+                samples.append((frame, int(row["FractionQ16"])))
+        if sequence == 604:
+            from surf_capture import check_synchronoise_holds, synchronoise_ticks
+
+            ticks = synchronoise_ticks(cap)
+            if samples != [(tick // 2, (tick % 2) * 32768) for tick in ticks[:-1]]:
+                raise ValueError("Unexpected Synchronoise frame or interpolation fraction.")
         # Interpolation can submit the same source frame more than once.
         if [frame for frame, _ in groupby(frames)] != list(range(length)):
             raise ValueError(f"Expected every {name} frame from 0 through {length - 1} in order.")
@@ -53,6 +67,8 @@ def check(log, hashes=None, windows=()):
             holds = image_holds(hashes, start, end)
             if len(holds) != len(frames):
                 raise ValueError(f"Cannot align {len(holds)} upper images with {len(frames)} submissions for {name}.")
+            if sequence == 604:
+                check_synchronoise_holds(holds, cap)
             for frame, hold in zip(frames, holds):
                 if hold > 2:
                     raise ValueError(f"{name} frame {frame} held one image for {hold} display refreshes.")

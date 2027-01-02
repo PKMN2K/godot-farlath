@@ -2927,6 +2927,18 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		}
 		return 0;
 	}
+	// The dual-screen loop keeps both back buffers on PLAY_HOLD.
+	// When a two-refresh interval finished early, present that completed
+	// pair now without stepping the attack or redrawing either screen.
+	static bool queued_scene;
+	if (queued_scene) {
+		queued_scene = false;
+		pump_sound();
+		return 0;
+	}
+	const bool paced = mode == BATTLE && arena_active && playing_attack() && attack_clock.paced;
+	const bool two_refreshes = paced && attack_clock.two_refreshes;
+	const uint32_t start_refresh = two_refreshes ? C3D_FrameCounter(0) : 0;
 	frame++;
 	motion_clock = svcGetSystemTick() * 30;
 	clock_ms = motion_clock / (30ull * SYSCLOCK_ARM11 / 1000);
@@ -2988,7 +3000,7 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	}
 	// Citro3D advances its presentation counter twice per three VBlanks
 	// at 40 FPS. Keep input, clocks and audio running on held refreshes.
-	if (limit_fps) {
+	if (limit_fps && !paced) {
 		static uint32_t last_present;
 		uint32_t present = C3D_FrameCounter(0);
 		if (frame != 1 && present == last_present) {
@@ -3013,6 +3025,9 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		if (playing_attack()) {
 			if (!attack_clock.limit) {
 				attack_clock.first_scene(svcGetSystemTick() * 30, SYSCLOCK_ARM11);
+				if (arena_active && fight.foes == 3) {
+					attack_clock.pace_triple(*active_presentation, limit_fps);
+				}
 			}
 			attack_clock.presented(*active_presentation);
 		}
@@ -3054,5 +3069,15 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	if (door_busy()) {
 		present_door(upper, lower);
 	}
-	return 0;
+	// Budget the interval following the previous image. A draw that
+	// crossed VBlank has already used the extra refresh.
+	queued_scene = two_refreshes && C3D_FrameCounter(0) == start_refresh;
+	if (limit_fps) {
+		// Count raw refreshes while the move applies its own 40 Hz cap.
+		bool next_paced = mode == BATTLE && arena_active && playing_attack() && attack_clock.paced;
+		if (paced != next_paced) {
+			C3D_FrameRate(next_paced ? 60.f : 40.f);
+		}
+	}
+	return queued_scene ? PLAY_HOLD : 0;
 }

@@ -2041,6 +2041,7 @@ static void impact(float a, Point from, Point to, float height) {
 }
 #include "arena_scene.h"
 static void drop_partners(void) {
+	battle_poses.clear();
 	release_move_texture();
 	for (int i = 0; i < LANES; i++) {
 		int id = previous[i];

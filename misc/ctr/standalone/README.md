@@ -901,6 +901,17 @@ and a visible result starting at the specified impact frame of each
 move. These are submissions. Measure display holds separately using
 the lossless capture procedure below.
 
+Triple Synchronoise (move 485, sequence 604) uses a fixed schedule
+in both builds for the 85-frame attack with impact on frame 26.
+Frame zero lasts two refreshes. Frames 1 through 24 each have a
+half-frame sample at the default cap. The wave plays frames 25
+through 84 at 30 Hz. Expect 109 submissions in 170 refreshes, with
+the result visible at offset 52. The optional 40 FPS cap uses two
+of every three windup refreshes for 93 submissions in the same time.
+Regenerate the diagnostic log for this check. The checker compares
+each Frame and FractionQ16 pair against the schedule for the logged
+cap. Supply the upper-screen hashes and windows to check every hold.
+
 For a playback comparison, use the same project, emulator clock and
 camera settings for both builds. Count unique source frame numbers
 within each sequence. Count a repeated sample only once, even if the
@@ -974,9 +985,12 @@ python3 tests/surf_capture.py upper.md5 SURF1 BULL1 --surf-reset SURF2 SURF3 --b
 
 Use `--eruption-end`, `--fire-blast-end` or `--synchronoise-end` in the
 same way. For Fire Blast use three confirmed hits. For Synchronoise
-the targets must share a type with the attacker. The check allows two
-refreshes of variation per move around 200 for Surf, 108 for Scratch,
-170 for Bulldoze or Synchronoise, 220 for Earthquake or Eruption and
+the targets must share a type with the attacker. Include all three
+exclusive end offsets after `--synchronoise-end`. The checker requires
+the exact sequence of one- and two-refresh holds. Add `--cap 40` for
+a capped game and keep recording at 60 Hz. Other moves allow two
+refreshes of variation around 200 for Surf, 108 for Scratch,
+170 for Bulldoze, 220 for Earthquake or Eruption and
 260 for Fire Blast. It rejects a hold over two refreshes anywhere in
 the turn, including a repeated upper image across a move boundary
 even if the lower message changes.

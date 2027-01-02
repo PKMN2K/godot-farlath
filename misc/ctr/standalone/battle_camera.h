@@ -427,8 +427,12 @@ static void fit_attack(float u) {
 			float front = camSin * x + camRight * z;
 			float side = camRight * x - camSin * z;
 			float up = camCos * y - camElev * front;
-			float extent = cameraLens * fmaxf(.6f * fabsf(side), fabsf(up)) / .93f;
-			distance = fmaxf(distance, camCos * front + camElev * y + extent);
+			float horizontal = .6f * fabsf(side), vertical = fabsf(up);
+			float extent = cameraLens * (horizontal > vertical ? horizontal : vertical) / .93f;
+			float required = camCos * front + camElev * y + extent;
+			if (required > distance) {
+				distance = required;
+			}
 		}
 	}
 	if (distance > camDist) {

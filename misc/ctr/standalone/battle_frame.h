@@ -32,6 +32,7 @@
 #define BATTLE_FRAME_H
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 // An idle-to-hit transition has no overlap. Keep the first read as
@@ -48,6 +49,74 @@ struct PoseRead {
 		}
 		if (end > samples) {
 			end = samples;
+		}
+	}
+};
+
+// Retain only validated samples that a triple battle actually read.
+// Each nonzero entry is a one-based float offset into the shared pool.
+struct BattlePoseCache {
+	static constexpr int FLOATS = 2 * 1024 * 1024 / sizeof(float);
+	struct Entry {
+		const void *clip;
+		int stride;
+		int offsets[301];
+	};
+	Entry entries[16];
+	float *data;
+	int count, used;
+	bool attempted;
+
+	void clear() {
+		free(data);
+		data = nullptr;
+		count = used = 0;
+		attempted = false;
+	}
+
+	Entry *find(const void *clip, int stride) {
+		for (int i = 0; i < count; ++i) {
+			if (entries[i].clip == clip) {
+				return entries[i].stride == stride ? entries + i : nullptr;
+			}
+		}
+		if (!attempted) {
+			attempted = true;
+			data = static_cast<float *>(malloc(FLOATS * sizeof(float)));
+		}
+		if (!data || count == 16 || !clip || stride < 1 || stride > FLOATS - used) {
+			return nullptr;
+		}
+		entries[count] = { clip, stride, {} };
+		return entries + count++;
+	}
+
+	bool read(const Entry &entry, int from, int end, float *dst) const {
+		if (from < 0 || end > 301 || from >= end) {
+			return false;
+		}
+		for (int i = from; i < end; ++i) {
+			int offset = entry.offsets[i];
+			if (!offset) {
+				return false;
+			}
+			memcpy(dst, data + (offset - 1), entry.stride * sizeof(float));
+			dst += entry.stride;
+		}
+		return true;
+	}
+
+	void remember(Entry &entry, int from, int end, const float *src) {
+		if (from < 0 || end > 301 || from >= end) {
+			return;
+		}
+		for (int i = from; i < end; ++i) {
+			if (!entry.offsets[i] && entry.stride <= FLOATS - used) {
+				memcpy(data + used, src, entry.stride * sizeof(float));
+				entry.offsets[i] = used + 1;
+				used += entry.stride;
+			}
+			src += entry.stride;
 		}
 	}
 };

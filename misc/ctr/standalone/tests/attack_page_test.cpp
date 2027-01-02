@@ -1246,7 +1246,83 @@ static void check_pose_corners() {
 	assert(indices[4] == 0 && indices[6] == 5);
 }
 
+static void check_pose_cache() {
+	BattlePoseCache cache = {};
+	float src[] = { 1, 2, 3, 4, 5, 6 };
+	float dst[6] = {};
+	auto entry = cache.find(src, 3);
+	assert(entry && cache.find(src, 3) == entry && !cache.find(src, 4));
+	cache.remember(*entry, 299, 300, src);
+	assert(!cache.read(*entry, 299, 301, dst));
+	cache.remember(*entry, 299, 301, src);
+	assert(cache.used == 6 && cache.read(*entry, 299, 301, dst));
+	assert(!memcmp(src, dst, sizeof(src)));
+	assert(!cache.read(*entry, 0, 1, dst) && !cache.read(*entry, 300, 302, dst));
+	assert(!cache.find(dst, BattlePoseCache::FLOATS));
+	cache.used = BattlePoseCache::FLOATS - 3;
+	cache.remember(*entry, 0, 2, src);
+	assert(cache.used == BattlePoseCache::FLOATS && !cache.read(*entry, 0, 2, dst));
+	assert(cache.read(*entry, 0, 1, dst));
+	cache.clear();
+	assert(!cache.count && !cache.used && !cache.data && !cache.attempted);
+	int clips[17] = {};
+	for (int i = 0; i < 16; ++i) {
+		assert(cache.find(clips + i, 12));
+	}
+	assert(!cache.find(clips + 16, 12));
+	cache.clear();
+}
+
+static void check_synchronoise() {
+	alignas(4) static uint8_t page[132000];
+	auto &fx = *reinterpret_cast<MovePresentation *>(page);
+	fx = { 0x3158464d, 85, 0, 0, 0, 0, 26, MovePresentation::RUBY };
+	auto &track = *const_cast<AttackTrack *>(fx.track());
+	track = { 604, 4, 0, 485 };
+	AttackClock clock = {};
+	for (bool capped : { false, true }) {
+		for (unsigned delay : { 0u, 2u, 13u, 1000u }) {
+			clock.restart(10);
+			assert(!clock.paced && !clock.two_refreshes);
+			clock.first_scene(10 + delay, 4);
+			clock.pace_triple(fx, capped);
+			assert(clock.paced && clock.capped == capped);
+			unsigned scenes = 0, next = 0, source = 0;
+			for (unsigned tick = 0; tick < 170; ++tick) {
+				if (tick != 0 && (tick < 50 ? (capped ? tick % 3 == 1 : tick == 1) : tick % 2 == 1)) {
+					continue;
+				}
+				assert(next == tick);
+				assert(!clock.advance(10 + tick * delay, 4, fx.frames));
+				assert(!clock.advance(11 + tick * delay, 4, fx.frames));
+				auto sample = clock.sample(fx.frames);
+				assert(sample.frame == tick / 2 && sample.fraction == (tick % 2) * .5f);
+				assert((sample.frame >= fx.impact) == (tick >= 52));
+				if (sample.frame == source) {
+					++source;
+				}
+				clock.presented(fx);
+				next += clock.two_refreshes ? 2 : 1;
+				++scenes;
+			}
+			assert(next == 170 && source == fx.frames && scenes == (capped ? 93u : 109u));
+			assert(clock.advance(10, 4, fx.frames));
+			assert(clock.progress(fx.frames) == 1.f);
+		}
+	}
+	clock.restart(0);
+	for (auto value : { &track.serial, &track.sequence, &fx.frames, &fx.impact, &fx.reserved }) {
+		unsigned saved = *value;
+		*value = 0;
+		clock.pace_triple(fx, false);
+		assert(!clock.paced);
+		*value = saved;
+	}
+}
+
 static void check_attack_clock() {
+	check_pose_cache();
+	check_synchronoise();
 	alignas(4) static uint8_t page[132000];
 	auto &fx = *reinterpret_cast<MovePresentation *>(page);
 	fx = { 0x3158464d, 54, 2, 0, 0, 0, 25, MovePresentation::RUBY };

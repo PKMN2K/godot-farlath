@@ -31,6 +31,8 @@
 #ifndef TRAINER_SKIN_H
 #define TRAINER_SKIN_H
 
+static BattlePoseCache battle_poses;
+
 // One small window per active lane keeps interpolated poses contiguous
 // even when two consecutive samples straddle a content boundary.
 static const float *pose_window(int id, int slot, int first) {
@@ -78,14 +80,32 @@ static const float *pose_window(int id, int slot, int first) {
 	}
 	float *dst = w->values + (read.from - first) * stride;
 	int n = (read.end - read.from) * stride;
+	// Keep the same two-sample window on a miss. Cache only the
+	// frequently revisited clips, without speculative file reads.
+	BattlePoseCache::Entry *cached = nullptr;
+	if (mode == BATTLE && arena_active && fight.foes == 3 &&
+			(slot == PET_IDLE || slot == PET_ALT || (slot >= PET_SPECIAL && slot < PET_SPECIAL + 3))) {
+		cached = battle_poses.find(clip, stride);
+		if (cached && battle_poses.read(*cached, read.from, read.end, dst)) {
+			w->clip = clip;
+			return w->values;
+		}
+	}
 	if (!stream_read(partner_data[id].clip[slot] + read.from * stride * sizeof(float), dst, n * sizeof(float))) {
 		return NULL;
 	}
 	for (int i = 0; i < n; i++) {
-		if (!(dst[i] >= -100000 && dst[i] <= 100000)) {
+		// IEEE-754 magnitudes sort as unsigned words. This also
+		// rejects infinities and NaNs without two float comparisons.
+		uint32_t bits;
+		memcpy(&bits, dst + i, sizeof(bits));
+		if ((bits & 0x7fffffff) > 0x47c35000) {
 			stream_error = true;
 			return NULL;
 		}
+	}
+	if (cached) {
+		battle_poses.remember(*cached, read.from, read.end, dst);
 	}
 	w->clip = clip;
 	return w->values;
@@ -161,24 +181,34 @@ static int skin_vertices(int id, int slot, float sample) {
 		if (mesh->normals) {
 			normal = read_vector(src->rgba);
 		}
-		for (int j = 0; j < 4; j++) {
-			if (!skin->weight[j]) {
-				continue;
-			}
-			const float *m = palette + skin->joint[j] * 12;
-			float w = skin->weight[j] * (1.f / 255.f);
-			q.x += w * (m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3]);
-			q.y += w * (m[4] * p.x + m[5] * p.y + m[6] * p.z + m[7]);
-			q.z += w * (m[8] * p.x + m[9] * p.y + m[10] * p.z + m[11]);
+		// Validated weights sum to 255. A rigid corner needs just
+		// one transform and no weighted accumulation.
+		if (skin->weight[0] == 255) {
+			const float *m = palette + skin->joint[0] * 12;
+			q.x = m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3];
+			q.y = m[4] * p.x + m[5] * p.y + m[6] * p.z + m[7];
+			q.z = m[8] * p.x + m[9] * p.y + m[10] * p.z + m[11];
 			if (mesh->normals) {
-				// Skin the extrusion as a direction, without translation.
-				posed.x += w * (m[0] * normal.x + m[1] * normal.y + m[2] * normal.z);
-				posed.y += w * (m[4] * normal.x + m[5] * normal.y + m[6] * normal.z);
-				posed.z += w * (m[8] * normal.x + m[9] * normal.y + m[10] * normal.z);
+				posed.x = m[0] * normal.x + m[1] * normal.y + m[2] * normal.z;
+				posed.y = m[4] * normal.x + m[5] * normal.y + m[6] * normal.z;
+				posed.z = m[8] * normal.x + m[9] * normal.y + m[10] * normal.z;
 			}
-			// Validated weights sum to 255. A rigid vertex is done.
-			if (skin->weight[j] == 255) {
-				break;
+		} else {
+			for (int j = 0; j < 4; j++) {
+				if (!skin->weight[j]) {
+					continue;
+				}
+				const float *m = palette + skin->joint[j] * 12;
+				float w = skin->weight[j] * (1.f / 255.f);
+				q.x += w * (m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3]);
+				q.y += w * (m[4] * p.x + m[5] * p.y + m[6] * p.z + m[7]);
+				q.z += w * (m[8] * p.x + m[9] * p.y + m[10] * p.z + m[11]);
+				if (mesh->normals) {
+					// Skin the extrusion as a direction, without translation.
+					posed.x += w * (m[0] * normal.x + m[1] * normal.y + m[2] * normal.z);
+					posed.y += w * (m[4] * normal.x + m[5] * normal.y + m[6] * normal.z);
+					posed.z += w * (m[8] * normal.x + m[9] * normal.y + m[10] * normal.z);
+				}
 			}
 		}
 		uint32_t color = src->rgba;

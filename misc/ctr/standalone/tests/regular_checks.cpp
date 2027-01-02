@@ -2568,7 +2568,7 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	if (frame > 30 && !problem && ruby_pages && !interactive && !preview && (held & KEY_SELECT)) {
 		if ((held & (KEY_L | KEY_R)) == (KEY_L | KEY_R) && (held & (KEY_START | KEY_X))) {
 			selection = held & KEY_START ? MovePreview::CENTER : MovePreview::COMBINERS;
-			log_size = snprintf(result_log, sizeof result_log, "Refresh,Sequence,Lanes,Frame,Impact,Visible\n");
+			log_size = snprintf(result_log, sizeof result_log, "Refresh,Sequence,Lanes,Frame,Impact,Visible,FractionQ16,Cap\n");
 		} else if ((held & (KEY_L | KEY_R | KEY_Y)) == (KEY_L | KEY_R | KEY_Y)) {
 			selection = MovePreview::MATERIAL;
 		} else if ((held & (KEY_L | KEY_Y)) == (KEY_L | KEY_Y)) {
@@ -2598,8 +2598,9 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	if (preview) {
 		if (log_frame_timing(selection) && r != PLAY_HOLD && mode == BATTLE && playing_attack()) {
 			const auto &page = *active_presentation;
-			int len = snprintf(result_log + log_size, sizeof result_log - log_size, "%u,%u,%d,%u,%u,%d\n",
-					unsigned(frame), unsigned(page.track()->sequence), fight.foes, attack_clock.frame, unsigned(page.impact), int(attack_result_visible()));
+			int len = snprintf(result_log + log_size, sizeof result_log - log_size, "%u,%u,%d,%u,%u,%d,%u,%d\n",
+					unsigned(frame), unsigned(page.track()->sequence), fight.foes, attack_clock.frame, unsigned(page.impact), int(attack_result_visible()),
+					unsigned(attack_clock.fraction * 65536.f), limit_fps ? 40 : 60);
 			if (len <= 0 || size_t(len) >= sizeof result_log - log_size) {
 				say("Motion checks", "Frame log full.", FIELD);
 				preview = false;
