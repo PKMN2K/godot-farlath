@@ -1338,6 +1338,34 @@ static void check_capped_triple_clock() {
 	}
 }
 
+static void check_source_clock() {
+	// Every lane layout uses the same 30 Hz path, including edited moves.
+	// No sequence lookup, fractional key or credit for an input-only poll.
+	AttackClock clock = {};
+	for (unsigned length : { 1u, 3u, 54u, 85u, 100u, 109u, 110u, 130u, 145u, 170u, 311u }) {
+		MovePresentation fx = { 0x3158464d, length, 0, 0, 0, 0, length / 2, MovePresentation::RUBY };
+		for (unsigned delay : { 0u, 3u, 1000u }) {
+			clock.restart(100);
+			clock.first_scene(100 + delay, 4);
+			clock.pace_source(fx);
+			for (unsigned i = 0; i < length; ++i) {
+				for (unsigned poll = 0; poll < 3; ++poll) {
+					assert(!clock.advance(100 + i * 4 + delay + poll, 4, length));
+					AttackSample pose = clock.sample(length);
+					assert(pose.frame == i && pose.fraction == 0.f);
+					assert(clock.progress(length) == float(i) / length);
+				}
+				clock.presented(fx);
+				assert(clock.two_refreshes && clock.limit == i + 1 && clock.limit_fraction == 0.f);
+			}
+			assert(clock.advance(100 + length * 4, 4, length));
+			assert(clock.progress(length) == 1.f);
+		}
+	}
+	clock.restart(0);
+	assert(!clock.paced && !clock.capped && !clock.two_refreshes);
+}
+
 static void check_synchronoise_clock() {
 	alignas(4) static uint8_t page[132000];
 	auto &fx = *reinterpret_cast<MovePresentation *>(page);
@@ -1686,6 +1714,7 @@ int main() {
 	check_particle_links();
 	check_attack_skeleton();
 	check_capped_triple_clock();
+	check_source_clock();
 	check_synchronoise_clock();
 	check_attack_clock();
 	check_attack_corners();

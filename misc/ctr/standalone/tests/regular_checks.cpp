@@ -2600,7 +2600,7 @@ extern "C" int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 			const auto &page = *active_presentation;
 			int len = snprintf(result_log + log_size, sizeof result_log - log_size, "%u,%u,%d,%u,%u,%d,%u,%d\n",
 					unsigned(frame), unsigned(page.track()->sequence), fight.foes, attack_clock.frame, unsigned(page.impact), int(attack_result_visible()),
-					unsigned(attack_clock.fraction * 65536.f), limit_fps ? 40 : 60);
+					unsigned(attack_clock.fraction * 65536.f), int(render_fps));
 			if (len <= 0 || size_t(len) >= sizeof result_log - log_size) {
 				say("Motion checks", "Frame log full.", FIELD);
 				preview = false;

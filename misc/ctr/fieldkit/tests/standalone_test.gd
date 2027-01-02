@@ -77,12 +77,18 @@ func check_field_settings() -> void:
 func check_frame_rate(page, store) -> void:
 	var initial := Context.read_table("adventure")
 	var rate: OptionButton = page.fields.render_fps
-	check(rate.get_selected_id()==60 and not page.dirty(),"Existing projects use full refresh")
-	for value in [0,30,40.5,61,"40",true,null]:
+	check(rate.get_selected_id()==30 and not page.dirty(),"New projects use 30 FPS")
+	var legacy := initial.duplicate(true)
+	legacy.standalone.erase("render_fps")
+	check(store.save_independent(legacy,initial),store.error)
+	page._load_form()
+	check(page.fields.render_fps.get_selected_id()==60 and not page.dirty(),"Untagged projects use full refresh")
+	initial = Context.read_table("adventure")
+	for value in [0,29,30.5,31,40.5,61,"30","40",true,null]:
 		var invalid := initial.duplicate(true)
 		invalid.standalone.render_fps = value
 		check(not store.save_independent(invalid,initial),"Accepted invalid frame rate "+str(value))
-	for fps in [40,60]:
+	for fps in [30,40,60,30]:
 		rate = page.fields.render_fps
 		rate.select(rate.get_item_index(fps))
 		rate.item_selected.emit(rate.selected)
@@ -97,8 +103,9 @@ func check_frame_rate(page, store) -> void:
 			check(build._compile_world(stream),build.error)
 			var bytes := build.buffer.data_array
 			check(bytes.decode_u32(32)==int(not inline_data),"Preserve CIA storage mode")
-			check((bytes.decode_u32(36)==0x3034544d)==(fps==40),"MT40 tag in both CIA modes")
-			check(bytes.decode_u32(40 if fps==40 else 36)==0x3745544d,"World version after frame rate")
+			if fps != 60:
+				check(bytes.decode_u32(36)==(0x3033544d if fps==30 else 0x3034544d),"Rate tag in both CIA modes")
+			check(bytes.decode_u32(36 if fps==60 else 40)==0x3745544d,"World version after frame rate")
 	check(page.cfg.standalone.uid==initial.standalone.uid,"Changing frame rate preserves installation ID")
 
 func _run() -> void:

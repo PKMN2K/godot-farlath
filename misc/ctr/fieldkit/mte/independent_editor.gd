@@ -142,8 +142,9 @@ func _load_form() -> void:
 	_text(left,"Game title",cfg,"title",63)
 	_text(left,"Publisher",cfg.standalone,"publisher",63)
 	var rate := OptionButton.new()
-	rate.add_item("Default (up to 60 FPS)",60)
+	rate.add_item("30 FPS (default)",30)
 	rate.add_item("40 FPS",40)
+	rate.add_item("Up to 60 FPS",60)
 	rate.select(rate.get_item_index(int(cfg.standalone.get("render_fps",60))))
 	rate.tooltip_text = "Both CIA builds use this target for both screens. Gameplay speed stays the same."
 	rate.item_selected.connect(func(index):

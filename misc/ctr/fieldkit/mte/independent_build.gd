@@ -14,6 +14,7 @@ const Rig = preload("trainer_rig.gd")
 const Art = preload("independent_art.gd")
 const BattleScale = preload("battle_scale.gd")
 const Scenery = preload("res://addons/map_painter/scenery.gd")
+const FPS30_MAGIC := 0x3033544d # MT30, one frame every two display refreshes.
 const FPS40_MAGIC := 0x3034544d # MT40, optional render cap before UI and world data.
 const OBJECT_MAGIC := 0x4f45544d # MTEO, optional paged scenery and 10-bit event references.
 var room_models := {}
@@ -1073,6 +1074,9 @@ func _compile_world(stream: Large) -> bool:
 	var lua := preload("lua_program.gd").new()
 	lua.collect(data,maps,moves,items,trainers,species,battle,types)
 	if lua.check(): return _fail(lua.error)
+	# Both CIA layouts carry the presentation setting in the MTEZ envelope.
+	# Keep the unwrapped legacy world payload compatible with its readers.
+	if large and data.get("render_fps",60)==30: _word(FPS30_MAGIC)
 	if data.get("render_fps",60)==40: _word(FPS40_MAGIC)
 	if not lua.bytes.is_empty():
 		_account("Stream header")
@@ -1281,7 +1285,8 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 	# use the standard program and keep the same species data.
 	var startup_audio := audio.links.values().any(func(link): return link.area=="startup")
 	var installed_book := tools_dir.path_join("mte-notebook-icons.elf")
-	var need_current := startup_audio or ruby_attacks or attack_sockets or move_environments or summary_models or not battle_profiles.is_empty()
+	var paired: bool = data.get("render_fps",60)==30
+	var need_current := paired or startup_audio or ruby_attacks or attack_sockets or move_environments or summary_models or not battle_profiles.is_empty()
 	if notebook_icons or (need_current and not field_program.is_empty()) or (presentations and not field_program.is_empty() and FileAccess.file_exists(installed_book)):
 		# The old embedded notebook program predates KMI1. Load the matching
 		# runtime from the installed SDK only, never from a project path.
@@ -1296,6 +1301,8 @@ func _package(folder: String, target: String, big: bool, report: Callable) -> bo
 			return _fail("Cannot verify and stage the project field runtime.")
 		if report.is_valid(): report.call("Using approved project field runtime")
 	var runtime := FileAccess.get_file_as_bytes(elf).hex_encode() if need_current or wide_icons else ""
+	if paired and not runtime.contains("MTE-OR-FPS30/1".to_ascii_buffer().hex_encode()):
+		return _fail("Install the matching 30 FPS standalone and notebook runtimes, then rebuild.")
 	if attack_sockets and not runtime.contains("MTE-OR-ANCHOR/1".to_ascii_buffer().hex_encode()):
 		return _fail("Install the current standalone and notebook runtimes for animated attack attachments, then rebuild.")
 	if move_environments and not runtime.contains("MTE-OR-ENV/1".to_ascii_buffer().hex_encode()):

@@ -38,11 +38,20 @@ static bool ui_blit(Pixel *dst, const uint8_t *src, int w, int h, int x, int y, 
 		return false;
 	}
 	int right = min2(x + width, dst == top ? 400 : 320), last = min2(y + height, 240);
+	// Scale each visible column once. The ARM11 would otherwise perform
+	// a software division per destination pixel on the move selection page.
+	int left = max2(x, 0);
+	uint16_t columns[400];
+	if (width != w) {
+		for (int i = left; i < right; ++i) {
+			columns[i] = (i - x) * w / width;
+		}
+	}
 	for (int j = max2(y, 0); j < last; j++) {
-		const uint8_t *row = src + 4 * w * ((j - y) * h / height);
-		int u = max2(0, -x) * w;
-		for (int i = max2(x, 0); i < right; i++, u += w) {
-			int sx = width == w ? i - x : u / width;
+		int sy = height == h ? j - y : (j - y) * h / height;
+		const uint8_t *row = src + 4 * w * sy;
+		for (int i = left; i < right; ++i) {
+			int sx = width == w ? i - x : columns[i];
 			const uint8_t *p = row + 4 * (flip ? w - 1 - sx : sx);
 			unsigned a = p[3];
 			if (!a) {

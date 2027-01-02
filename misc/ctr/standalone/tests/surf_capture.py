@@ -59,6 +59,8 @@ def check_capped_holds(name, holds):
 
 def synchronoise_ticks(cap):
     """Offsets in a 60 Hz recording, including the exclusive end."""
+    if cap == 30:
+        return list(range(0, WINDOWS["Synchronoise"] + 1, 2))
     if cap not in (40, 60):
         raise ValueError(f"Unexpected Synchronoise cap {cap}.")
     windup = [tick for tick in range(2, 50) if cap == 60 or tick % 3 != 1]
@@ -69,6 +71,11 @@ def check_synchronoise_holds(holds, cap):
     ticks = synchronoise_ticks(cap)
     if holds != [b - a for a, b in zip(ticks, ticks[1:])]:
         raise ValueError(f"Synchronoise display timing changed at the {cap} FPS cap.")
+
+
+def check_source_holds(name, holds):
+    if holds != [2] * (WINDOWS[name] // 2):
+        raise ValueError(f"{name} must show each 30 FPS pose for exactly two refreshes.")
 
 
 def check_turn(hashes, start, actions, cap=60):
@@ -95,7 +102,9 @@ def check_turn(hashes, start, actions, cap=60):
             longest = max(longest, duration)
             durations.append(duration)
             position += duration
-        if name in CAPPED_RANGES and cap == 40:
+        if cap == 30:
+            check_source_holds(name, durations)
+        elif name in CAPPED_RANGES and cap == 40:
             check_capped_holds(name, durations)
         if name == "Synchronoise":
             check_synchronoise_holds(durations, cap)
@@ -118,7 +127,11 @@ def check(log, hashes, start, end):
         raise ValueError(
             f"Cannot align {len(holds)} upper images with {len(rows)} submissions. Check the capture bounds."
         )
-    if any(row.get("Cap") == "40" for row in rows):
+    if any(row.get("Cap") == "30" for row in rows):
+        check_source_holds("Surf", holds)
+        if any(row["Cap"] != "30" or int(row["FractionQ16"]) != 0 for row in rows):
+            raise ValueError("Expected only whole Surf frames at 30 FPS.")
+    elif any(row.get("Cap") == "40" for row in rows):
         if any(row.get("Cap") != "40" for row in rows):
             raise ValueError("FPS cap changed during Surf.")
         check_capped_holds("Surf", holds)
@@ -140,7 +153,7 @@ if __name__ == "__main__":
     parser.add_argument("start", type=int, help="First refresh with the Surf message, zero-based")
     parser.add_argument("end", type=int, help="First refresh after the message disappears")
     parser.add_argument("--surf-reset", type=int, nargs="+", default=[], help="First refresh of each additional Surf")
-    parser.add_argument("--cap", type=int, choices=(40, 60), default=60, help="Game FPS cap in the 60 Hz recording")
+    parser.add_argument("--cap", type=int, choices=(30, 40, 60), default=60, help="Game FPS cap in the 60 Hz recording")
     group = parser.add_mutually_exclusive_group()
     for move in WINDOWS:
         if move != "Surf":

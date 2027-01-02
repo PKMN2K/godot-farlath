@@ -41,7 +41,7 @@ static func template(title: String) -> Dictionary:
 	second.base.def = 61
 	var adventure := {"title":title,"home":"start","players":{"hero":"Alex"},
 		"starters":["dew"],"counters":{"dew":"moss"},"inventory":{"tonic":3,"prism":4},
-		"funds":500,"intro":"","standalone":{"uid":new_id(),"publisher":"Independent","assets":{}}}
+		"funds":500,"intro":"","standalone":{"uid":new_id(),"publisher":"Independent","render_fps":30,"assets":{}}}
 	var partners := {"dew":first,"moss":second}
 	adventure.standalone.battle = Battle.defaults(partners)
 	return {
@@ -104,8 +104,8 @@ static func validate(cfg: Dictionary, maps: Dictionary, species: Dictionary, ite
 	var scripts := preload("lua_program.gd").validate(data)
 	if scripts: return scripts
 	var fps = data.get("render_fps",60)
-	if not is_integer(fps,60) or int(fps) not in [40,60]:
-		return "Choose the default frame rate or 40 FPS."
+	if not is_integer(fps,60) or int(fps) not in [30,40,60]:
+		return "Choose 30, 40 or 60 FPS."
 	var home_issue := HomeArt.validate(data.get("home_menu",{}))
 	if home_issue: return home_issue
 	var uid: String = data.uid

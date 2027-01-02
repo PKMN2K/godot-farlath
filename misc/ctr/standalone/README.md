@@ -21,13 +21,25 @@ godot --headless --path misc/ctr/fieldkit --script res://mte/ctr_cli.gd -- new /
 godot --headless --path misc/ctr/fieldkit --script res://mte/ctr_cli.gd -- cia /tmp/cove/project.mteproj /tmp/cove.cia
 ```
 
-### Optional 40 FPS target
+### Standalone frame rate
 
-The compiler writes the optional four-byte `MT40` tag immediately before the UI or world tags, after the 36-byte MTEZ header for either CIA mode. The default omits the tag. Use the matching ARM runtime when enabling this option. Save data and storage modes are unchanged.
+New projects target 30 FPS. Existing projects keep their saved selection. To switch an existing project, choose **Game Settings → General → Frame rate → 30 FPS (default)**, save settings and rebuild both CIA modes with matching editor and ARM programs. The ROM hack and save format are unchanged.
 
-Citro3D counts two out of every three VBlanks at 40 FPS. The game samples that counter after input and audio. If it has not advanced, `PLAY_HOLD` keeps both front buffers visible and waits for the next VBlank without drawing or swapping. A late frame draws once with the latest state. The launcher still waits once per loop.
+The optional four-byte `MT30` or `MT40` tag follows the 36-byte MTEZ header in both CIA modes, before Lua, UI or world records. Untagged projects retain the original up-to-60 FPS behavior. The compiler checks the selected executable for `MTE-OR-FPS30/1` before packaging a 30 FPS game.
 
-For a private comparison, save each rate in **Game Settings → General** and run the gameplay check below into separate directories. Compare the two CIA modes at full emulation speed. Check walking time, button presses, touch input and audio in the field and battle. Count actual buffer swaps over 600 refreshes in a light scene. Expect about 400 at the cap and up to 600 at the default.
+At 30 FPS the field, menus, dialogue and battles share a two-refresh presentation interval on both LCDs. An early draw queues a paired swap. Input and audio still run on the intervening refresh. A draw that already crossed VBlank consumes that interval. A busy scene may still run below target. Reuse indexed corners for animated field meshes within a fixed budget and cache the static lower-screen panels. Map tiles, party state, counters and markers remain live.
+
+For a field check, record both LCDs losslessly at 60 Hz without frame blending. Walk in a straight line on level ground with no running, menu, NPC overlap, changing HUD or camera cut. Use the lower map to count completed steps. The retail field measurement below gives seven ticks per tile. Check the upper image changes every two refreshes and map updates every 14. The example uses a 400 × 480 stacked capture with the lower LCD centered and two walks of six and eight tiles. Adjust the zero-based, end-exclusive windows for each recording. Include the full first and last steps.
+
+```sh
+ffmpeg -i capture.mkv -vf crop=400:240:0:0 -fps_mode passthrough -f framemd5 upper.md5
+ffmpeg -i capture.mkv -vf crop=320:240:40:240 -fps_mode passthrough -f framemd5 lower.md5
+python3 tests/field_frames.py upper.md5 lower.md5 --walk 270 390 6 --walk 406 559 8
+```
+
+Both Willow Ford captures in Azahar 2127.1.1 passed these windows with 98 walking images over 196 refreshes per build. This checks field cadence only. Inspect battle entry, effects and other transitions separately.
+
+At the optional 40 FPS cap Citro3D counts two out of every three VBlanks. The game samples that counter after input and audio. If it has not advanced, `PLAY_HOLD` keeps both front buffers visible and waits for the next VBlank without drawing or swapping. A late frame draws once with the latest state. The launcher still waits once per loop.
 
 ### Imported ground
 
@@ -810,7 +822,7 @@ still starts a new strike, including its sound and damage display.
 
 While one move plays, the runtime can read the next queued strike in
 blocks of up to 6 KiB after scenes that reused the HP overlay. A
-paced two-refresh draw at the 40 FPS cap has up to 25 ms for drawing
+paced two-refresh draw under a render cap has up to 25 ms for drawing
 before this transfer. Other draws retain the 13 ms cutoff. The
 loader avoids launch, impact and the final two
 source frames. Charging moves and variants keep the normal loading path.
@@ -903,14 +915,21 @@ and a visible result starting at the specified impact frame of each
 move. These are submissions. Measure display holds separately using
 the lossless capture procedure below.
 
+At 30 FPS all lane counts and edited timelines use one whole source
+frame per presentation. Expect 1,044 submissions across the nine
+original trials, zero interpolation fractions and 2,088 refreshes
+of attack playback when the target is met. Surf has 100 submissions
+and Synchronoise has 85. The first visible results should occur at
+refresh offsets 120 and 52 respectively.
+
 At the optional 40 FPS cap, triple Surf (move 57, sequence 176)
 uses 128 submissions in 200 display refreshes. The 100-frame page
 with impact on frame 60 uses two of every three refreshes before
 frame 58 and from frame 73 onward. During the change to hit poses
 and the breaking wave, each source frame lasts two refreshes.
 Expect the result at offset 120. The game keeps the usual clock
-for default-cap Surf, other battle sizes and edited frame counts
-or impact times. The triple-battle pose cache can reuse hit clips
+for Surf at 60 FPS and for other battle sizes or edited
+timelines at 40 FPS. The triple-battle pose cache can reuse hit clips
 within its existing 2 MiB limit.
 
 The following original triple attacks also use fixed intervals at
@@ -942,7 +961,7 @@ species using one binding, then repeat with separate overrides.
 Triple Synchronoise (move 485, sequence 604) uses a fixed schedule
 in both builds for the 85-frame attack with impact on frame 26.
 Frame zero lasts two refreshes. Frames 1 through 24 each have a
-half-frame sample at the default cap. The wave plays frames 25
+half-frame sample at 60 FPS. The wave plays frames 25
 through 84 at 30 Hz. Expect 109 submissions in 170 refreshes, with
 the result visible at offset 52. The optional 40 FPS cap uses two
 of every three windup refreshes for 93 submissions in the same time.
@@ -1028,7 +1047,8 @@ exclusive end offsets after `--synchronoise-end`. The checker requires
 the exact sequence of one- and two-refresh holds for Synchronoise.
 Use `--psystrike-end`, `--water-spout-end` or `--judgment-end` for those moves.
 Add `--cap 40` to check every interval for the fixed schedules above.
-Keep recording at 60 Hz. The default cap allows two refreshes of
+Use `--cap 30` for one two-refresh hold per source frame.
+Keep recording at 60 Hz. The 60 FPS option allows two refreshes of
 variation around the nominal duration for moves other than
 Synchronoise. The checker rejects a hold over two refreshes anywhere in
 the turn, including a repeated upper image across a move boundary

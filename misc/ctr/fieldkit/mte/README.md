@@ -34,9 +34,9 @@ Use regular Git blobs up to 100 MiB and single-volume ZIPs with stored or deflat
 
 ## Standalone frame rate
 
-Choose **Game Settings → General → Frame rate**. Select **40 FPS**, click **Save settings**, then rebuild with **Build .cia** or **Build large .cia**. The setting applies to both screens, including battles. Choose **Default (up to 60 FPS)** to restore the original behavior. New and existing projects start with the default.
+New standalone projects target **30 FPS** on both screens. For an existing project, open **Game Settings → General → Frame rate**, select **30 FPS (default)** and click **Save settings**. Rebuild with **Build .cia** and **Build large .cia**. Install the matching standalone and notebook runtimes with the editor. The compiler checks the selected program for 30 FPS support.
 
-The 40 FPS target alternates one and two display refreshes per frame. It can reduce rendering work when a scene runs above 40 FPS. Heavy scenes may run below the target. Input, game logic and audio continue on the usual update loop.
+The setting covers the field, menus and battles. Each new image targets two display refreshes. Busy scenes may take longer. Existing projects keep their saved setting and projects without a setting retain the original limit of up to 60 FPS. The ROM hack uses its original timing.
 
 ## UI Artwork
 

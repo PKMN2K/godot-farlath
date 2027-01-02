@@ -661,6 +661,28 @@ static int prepare_meshes(void) {
 	if (paged_world && !prepare_objects(&maps[game.map])) {
 		return 0;
 	}
+	// Reuse a transformed corner across triangles on the player and
+	// animated NPCs. Indices are mesh-relative and survive map repacks.
+	// Cap optional lookups across the whole field, including retained art.
+	if (render_fps == 30) {
+		int remaining = 3 * MODEL_TRIANGLES;
+		for (int id = 1; id <= art_count; ++id) {
+			if (meshes[id].pose_source) {
+				remaining -= meshes[id].n;
+			}
+		}
+		for (int id = 1; id <= art_count; ++id) {
+			Mesh &mesh = meshes[id];
+			if (!motions[id].weights || !mesh.n || mesh.n > remaining || mesh.pose_source) {
+				continue;
+			}
+			mesh.pose_source = static_cast<uint16_t *>(malloc(mesh.n * sizeof(uint16_t)));
+			if (mesh.pose_source) {
+				index_pose_corners(mesh.pose_source, stream + mesh.start, motions[id].weights, mesh.n, mesh.normals);
+				remaining -= mesh.n;
+			}
+		}
+	}
 	staticEnd = cursor3d;
 	if (staticEnd) {
 		GSPGPU_FlushDataCache(stream, staticEnd * sizeof(WorldVertex));

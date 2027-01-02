@@ -2270,6 +2270,13 @@ struct AttackClock {
 			timeline = now - ticks;
 		}
 	}
+	// The global 30 FPS mode presents one whole key per pair of LCD
+	// refreshes for every attack, regardless of move ID or lane count.
+	void pace_source(const MovePresentation &fx) {
+		paced = capped = true;
+		dense_begin = 0;
+		dense_end = fx.frames;
+	}
 	// Choose once after the first draw. Custom timelines and other
 	// attacks keep the wall-clock sampler.
 	void pace_triple(const MovePresentation &fx, bool limit_fps) {

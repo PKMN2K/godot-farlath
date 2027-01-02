@@ -59,6 +59,39 @@ static int lcd_index(int x, int y) {
 
 #include "../ui_art.h"
 
+static void check_scaled_art(void) {
+	static uint8_t art[190 * 60 * 4];
+	static Pixel actual[400 * 240];
+	for (unsigned i = 0; i < 190 * 60; ++i) {
+		art[i * 4] = i % 190;
+		art[i * 4 + 1] = i / 190;
+		art[i * 4 + 2] = 255;
+		art[i * 4 + 3] = 255;
+	}
+	// Move buttons, mirrored headers, clipping on all four sides and
+	// a full-width scaled upper image. Compare against direct sampling.
+	const int cases[][4] = { { 7, 56, 150, 43 }, { -12, -5, 190, 60 }, { 305, 207, 108, 65 }, { 0, 0, 400, 240 } };
+	for (unsigned n = 0; n < sizeof(cases) / sizeof(cases[0]); ++n) {
+		const int x = cases[n][0], y = cases[n][1], w = cases[n][2], h = cases[n][3];
+		top = n == 3 ? actual : NULL;
+		for (int flip = 0; flip < 2; ++flip) {
+			memset(actual, 0, sizeof(actual));
+			assert(ui_blit(actual, art, 190, 60, x, y, w, h, flip));
+			for (int i = 0; i < 400; ++i) {
+				for (int j = 0; j < 240; ++j) {
+					Pixel expected = 0;
+					if (i < (top ? 400 : 320) && i >= x && i < x + w && j >= y && j < y + h) {
+						int sx = (i - x) * 190 / w, sy = (j - y) * 60 / h;
+						expected = ((flip ? 189 - sx : sx) >> 3 << 11) | (sy >> 2 << 5) | 31;
+					}
+					assert(actual[lcd_index(i, j)] == expected);
+				}
+			}
+		}
+	}
+	top = NULL;
+}
+
 static void check_plate_backgrounds(void) {
 	static Pixel actual[400 * 240], expected[400 * 240];
 	static uint8_t art[2][128 * 32 * 4];
@@ -120,6 +153,7 @@ static void tap(int x, int y, int expected) {
 }
 
 int main(void) {
+	check_scaled_art();
 	check_plate_backgrounds();
 	check_fight_button();
 	tap(0, 176, 1);

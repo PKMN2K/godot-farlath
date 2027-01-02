@@ -56,8 +56,9 @@ static_assert(MAX_SPECIES == MteLua::SPECIES_LIMIT);
 #define MAX_EVENTS 1024
 #define MAX_OBJECTS 4096
 #define MAP_MODELS 256
+#define FPS30_MAGIC 0x3033544d
 #define FPS40_MAGIC 0x3034544d
-static bool limit_fps;
+static unsigned render_fps = 60;
 #define OBJECT_MAGIC 0x4f45544d
 static bool object_format;
 static int event_stride(void) {
@@ -575,9 +576,13 @@ static int load_world(void) {
 		}
 		format = word();
 	}
-	// MT40 precedes the optional UI block and leaves legacy worlds unchanged.
-	limit_fps = format == FPS40_MAGIC;
-	if (limit_fps) {
+	// A single optional tag precedes Lua, UI and world records.
+	static const volatile char rate_protocol[] = "MTE-OR-FPS30/1";
+	if (rate_protocol[0] != 'M') {
+		return 0;
+	}
+	render_fps = format == FPS30_MAGIC ? 30 : (format == FPS40_MAGIC ? 40 : 60);
+	if (render_fps != 60) {
 		format = word();
 	}
 	if (format == MteLua::PACKET_MAGIC) {
@@ -2499,29 +2504,50 @@ static void field_menu_page(void) {
 static void nav(void) {
 	const Map *m = maps + game.map;
 	char s[64];
-	rect(bottom, 0, 0, 320, 240, NIGHT);
-	ui_put(bottom, UI_FIELD, 0, 0);
-	ui_put(bottom, UI_HEADER, 0, 0);
-	ui_draw(bottom, UI_HEADER, 160, 0, 160, 30, true);
+	// Only the artwork and panel backgrounds are immutable. Repaint
+	// the map, party state, counters and markers on every submission.
+	static Pixel base[320 * 240];
+	static bool ready;
+	if (!ready) {
+		rect(bottom, 0, 0, 320, 240, NIGHT);
+		ui_put(bottom, UI_FIELD, 0, 0);
+		ui_put(bottom, UI_HEADER, 0, 0);
+		ui_draw(bottom, UI_HEADER, 160, 0, 160, 30, true);
+		if (ui_pixels[UI_FIELD]) {
+			rect(bottom, 154, 30, 12, 151, NIGHT);
+		}
+		panel(bottom, 7, 30, 149, 151, INK);
+		panel(bottom, 164, 30, 149, 151, INK);
+		button(0, "L Party", MINT);
+		button(1, "R Bag", GOLD);
+		button(2, "X Menu", INK);
+		button(3, "Y Items", INK);
+		memcpy(base, bottom, sizeof(base));
+		ready = true;
+	} else {
+		memcpy(bottom, base, sizeof(base));
+	}
 	label(bottom, 12, 12, "START  WORLD MAP", 1, MINT, 20);
 	snprintf(s, sizeof s, "%s   /   %d", player_name, game.coins);
 	label(bottom, 155, 12, m->ne ? "SELECT   DEXNAV" : s, 1, m->ne ? GOLD : WHITE, 26);
-	if (ui_pixels[UI_FIELD]) {
-		rect(bottom, 154, 30, 12, 151, NIGHT);
-	}
-	panel(bottom, 7, 30, 149, 151, INK);
 	int mag = bound(min2(132 / m->w, 115 / m->h), 1, 10);
 	int mw = min2(132, m->w * mag), mh = min2(115, m->h * mag);
 	int start_x = bound(game.x * mag - mw / 2, 0, m->w * mag - mw);
 	int start_y = bound(game.y * mag - mh / 2, 0, m->h * mag - mh);
 	int left = 81 - mw / 2, up = 98 - mh / 2;
-	for (int y = 0; y < mh; y++) {
-		for (int x = 0; x < mw; x++) {
-			const Cell *c = cell(m, (start_x + x) / mag, (start_y + y) / mag);
-			bottom[lcd_index(left + x, up + y)] = rail(c->detail) ? RGB(0x3f536e) : slope(c->detail) ? RGB(0xc47239)
-					: c->detail == 11																 ? RGB(0x299460)
-					: c->wall && ground_kind[c->ground] != 5										 ? RGB(0x427a60)
-																									 : colors[ground_kind[c->ground]];
+	// Clip at tile boundaries so a zoomed tile takes just one lookup.
+	for (int y = 0, h; y < mh; y += h) {
+		const int row = (start_y + y) / mag;
+		h = min2(mh - y, (row + 1) * mag - start_y - y);
+		for (int x = 0, w; x < mw; x += w) {
+			const int col = (start_x + x) / mag;
+			w = min2(mw - x, (col + 1) * mag - start_x - x);
+			const Cell *c = cell(m, col, row);
+			const Pixel color = rail(c->detail) ? RGB(0x3f536e) : slope(c->detail) ? RGB(0xc47239)
+					: c->detail == 11											   ? RGB(0x299460)
+					: c->wall && ground_kind[c->ground] != 5					   ? RGB(0x427a60)
+																				   : colors[ground_kind[c->ground]];
+			rect(bottom, left + x, up + y, w, h, color);
 		}
 	}
 	for (int j = 0; j < m->n; j++) {
@@ -2544,7 +2570,6 @@ static void nav(void) {
 		center(bottom, 81, 164, m->name, 1, WHITE, 22);
 	}
 	const Species *smon = species + lead.id;
-	panel(bottom, 164, 30, 149, 151, INK);
 	const char *status = rail(terrain_here()) ? "ACRO RAIL" : slope(terrain_here()) ? (walk.slipping ? "SLIDING" : "CLIMBING")
 			: travel == 4															? (areas[game.map].underwater ? "DIVE" : "SURF")
 			: travel == 3															? (acro_bike ? "ACRO BIKE" : "MACH BIKE")
@@ -2558,10 +2583,6 @@ static void nav(void) {
 	if (search.active) {
 		tracking_panel();
 	}
-	button(0, "L Party", MINT);
-	button(1, "R Bag", GOLD);
-	button(2, "X Menu", INK);
-	button(3, "Y Items", INK);
 }
 static void atlas(void) {
 	const Map *m = maps + destination;
@@ -2911,7 +2932,7 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 			rng ^= (uint32_t)osGetTime();
 			start_party();
 			audio_start();
-			if (limit_fps) {
+			if (render_fps == 40) {
 				C3D_FrameRate(40.0f);
 			}
 		}
@@ -2931,20 +2952,27 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	// When a two-refresh interval finished early, present that completed
 	// pair now without stepping the attack or redrawing either screen.
 	static bool queued_scene;
-	if (queued_scene) {
+	const bool paired = render_fps == 30;
+	// At 30 Hz both screens share this queue for the entire game.
+	// Poll input and service the mixer on the swap-only refresh too.
+	if (queued_scene && !paired) {
 		queued_scene = false;
 		pump_sound();
 		return 0;
 	}
 	const bool paced = mode == BATTLE && arena_active && playing_attack() && attack_clock.paced;
-	const bool two_refreshes = paced && attack_clock.two_refreshes;
+	const bool two_refreshes = paired || (paced && attack_clock.two_refreshes);
 	const uint32_t start_refresh = two_refreshes ? C3D_FrameCounter(0) : 0;
 	frame++;
 	motion_clock = svcGetSystemTick() * 30;
 	clock_ms = motion_clock / (30ull * SYSCLOCK_ARM11 / 1000);
 	rng += held;
 	int previous_mode = mode;
-	if (door_busy()) {
+	// Wait for the queued black frame before swapping maps. Likewise an
+	// attack can only advance once its previous pose has been displayed.
+	if (queued_scene && (door_busy() || (mode == BATTLE && playing_attack()))) {
+		prior = held;
+	} else if (door_busy()) {
 		prior = held;
 		advance_door();
 	} else if (mode == FIELD && *lua_notice && !step && !slope(terrain_here())) {
@@ -2998,9 +3026,13 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		audio_finish();
 		return 1;
 	}
+	if (queued_scene) {
+		queued_scene = false;
+		return 0;
+	}
 	// Citro3D advances its presentation counter twice per three VBlanks
 	// at 40 FPS. Keep input, clocks and audio running on held refreshes.
-	if (limit_fps && !paced) {
+	if (render_fps == 40 && !paced) {
 		static uint32_t last_present;
 		uint32_t present = C3D_FrameCounter(0);
 		if (frame != 1 && present == last_present) {
@@ -3008,7 +3040,7 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		}
 		last_present = present;
 	}
-	// Held 40 FPS refreshes must not count as leaving the selected row.
+	// Held refreshes must not count as leaving the selected row.
 	menu_present++;
 	begin_scene();
 	if (stream_error) {
@@ -3025,8 +3057,10 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		if (playing_attack()) {
 			if (!attack_clock.limit) {
 				attack_clock.first_scene(svcGetSystemTick() * 30, SYSCLOCK_ARM11);
-				if (arena_active && fight.foes == 3) {
-					attack_clock.pace_triple(*active_presentation, limit_fps);
+				if (paired) {
+					attack_clock.pace_source(*active_presentation);
+				} else if (arena_active && fight.foes == 3) {
+					attack_clock.pace_triple(*active_presentation, render_fps == 40);
 				}
 			}
 			attack_clock.presented(*active_presentation);
@@ -3072,7 +3106,7 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	// Budget the interval following the previous image. A draw that
 	// crossed VBlank has already used the extra refresh.
 	queued_scene = two_refreshes && C3D_FrameCounter(0) == start_refresh;
-	if (limit_fps) {
+	if (render_fps == 40) {
 		// Count raw refreshes while the move applies its own 40 Hz cap.
 		bool next_paced = mode == BATTLE && arena_active && playing_attack() && attack_clock.paced;
 		if (paced != next_paced) {

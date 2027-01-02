@@ -26,6 +26,15 @@ def build(patch, tools):
         " \tend_scene(upper);\n \treturn 0;\n }",
         " \tend_scene(upper);",
     )
+    # Notebook pages also use the shared end_scene and paired LCD swap.
+    text = (
+        text.replace(" \t\t\tif (limit_fps) {", " \t\t\tif (render_fps == 40) {")
+        .replace(
+            "+\t\tif (themed && FieldPages::draw()) {\n+\t\t\tend_scene(upper);\n+\t\t\treturn 0;\n+\t\t}",
+            "+\t\tif (!themed || !FieldPages::draw()) {",
+        )
+        .replace(" \t}\n+\tpage_palette = false;", "+\t\t}\n \t}\n+\tpage_palette = false;")
+    )
     # Keep the shared move clock intact. The notebook only changes the
     # ordinary ACT delay and the palette immediately before battle().
     text = text.replace(
@@ -37,8 +46,10 @@ def build(patch, tools):
         " \t\tif (playing_attack()) {\n"
         " \t\t\tif (!attack_clock.limit) {\n"
         " \t\t\t\tattack_clock.first_scene(svcGetSystemTick() * 30, SYSCLOCK_ARM11);\n"
-        " \t\t\t\tif (arena_active && fight.foes == 3) {\n"
-        " \t\t\t\t\tattack_clock.pace_triple(*active_presentation, limit_fps);\n"
+        " \t\t\t\tif (paired) {\n"
+        " \t\t\t\t\tattack_clock.pace_source(*active_presentation);\n"
+        " \t\t\t\t} else if (arena_active && fight.foes == 3) {\n"
+        " \t\t\t\t\tattack_clock.pace_triple(*active_presentation, render_fps == 40);\n"
         " \t\t\t\t}\n"
         " \t\t\t}\n"
         " \t\t\tattack_clock.presented(*active_presentation);\n"

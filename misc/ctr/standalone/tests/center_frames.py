@@ -27,13 +27,13 @@ def check(log, hashes=None, windows=()):
     last_end = 0
     groups = groupby(csv.DictReader(log), key=lambda row: int(row["Sequence"]))
     previous = -1
+    cap = None
     for index, (name, sequence, length, impact) in enumerate(TRIALS):
         actual, rows = next(groups, (None, ()))
         if actual != sequence:
             raise ValueError(f"Expected {name} (sequence {sequence}), got {actual}.")
         frames = []
         samples = []
-        cap = None
         for row in rows:
             refresh = int(row["Refresh"])
             frame = int(row["Frame"])
@@ -46,12 +46,15 @@ def check(log, hashes=None, windows=()):
             if name in CAPPED_RANGES or name == "Synchronoise":
                 if cap is None:
                     cap = int(row["Cap"])
-                    if cap not in (40, 60):
+                    if cap not in (30, 40, 60):
                         raise ValueError(f"Unexpected FPS cap {cap} for {name}.")
                 if cap != int(row["Cap"]):
                     raise ValueError(f"FPS cap changed during {name}.")
                 samples.append((frame, int(row["FractionQ16"])))
-        if name == "Synchronoise" or (name in CAPPED_RANGES and cap == 40):
+        if cap == 30:
+            if samples != [(i, 0) for i in range(length)]:
+                raise ValueError(f"Expected one whole sample per {name} frame at 30 FPS.")
+        elif name == "Synchronoise" or (name in CAPPED_RANGES and cap == 40):
             ticks = synchronoise_ticks(cap) if name == "Synchronoise" else capped_ticks(name)
             if samples != [(tick // 2, (tick % 2) * 32768) for tick in ticks[:-1]]:
                 raise ValueError(f"Unexpected {name} frame or interpolation fraction.")
@@ -60,7 +63,7 @@ def check(log, hashes=None, windows=()):
             raise ValueError(f"Expected every {name} frame from 0 through {length - 1} in order.")
         print(f"{name} submitted {length} source frames in {len(frames)} scenes. Result on frame {impact}.")
         if hashes is not None:
-            from surf_capture import check_capped_holds, check_synchronoise_holds, image_holds
+            from surf_capture import check_capped_holds, check_source_holds, check_synchronoise_holds, image_holds
 
             start, end = windows[index]
             if start < last_end or abs(end - start - 2 * length) > 2:
@@ -69,7 +72,9 @@ def check(log, hashes=None, windows=()):
             holds = image_holds(hashes, start, end)
             if len(holds) != len(frames):
                 raise ValueError(f"Cannot align {len(holds)} upper images with {len(frames)} submissions for {name}.")
-            if name in CAPPED_RANGES and cap == 40:
+            if cap == 30:
+                check_source_holds(name, holds)
+            elif name in CAPPED_RANGES and cap == 40:
                 check_capped_holds(name, holds)
             if sequence == 604:
                 check_synchronoise_holds(holds, cap)
