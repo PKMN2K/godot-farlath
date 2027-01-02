@@ -41,24 +41,24 @@ def check(log, hashes=None, windows=()):
             if int(row["Impact"]) != impact or int(row["Visible"]) != int(frame >= impact):
                 raise ValueError(f"Unexpected impact or result visibility for {name} at frame {frame}.")
             frames.append(frame)
-            if sequence == 604:
+            if sequence in (176, 604):
                 if cap is None:
                     cap = int(row["Cap"])
                 if cap != int(row["Cap"]):
-                    raise ValueError("FPS cap changed during Synchronoise.")
+                    raise ValueError(f"FPS cap changed during {name}.")
                 samples.append((frame, int(row["FractionQ16"])))
-        if sequence == 604:
-            from surf_capture import check_synchronoise_holds, synchronoise_ticks
+        if sequence == 604 or (sequence == 176 and cap == 40):
+            from surf_capture import capped_surf_ticks, synchronoise_ticks
 
-            ticks = synchronoise_ticks(cap)
+            ticks = capped_surf_ticks() if sequence == 176 else synchronoise_ticks(cap)
             if samples != [(tick // 2, (tick % 2) * 32768) for tick in ticks[:-1]]:
-                raise ValueError("Unexpected Synchronoise frame or interpolation fraction.")
+                raise ValueError(f"Unexpected {name} frame or interpolation fraction.")
         # Interpolation can submit the same source frame more than once.
         if [frame for frame, _ in groupby(frames)] != list(range(length)):
             raise ValueError(f"Expected every {name} frame from 0 through {length - 1} in order.")
         print(f"{name} submitted {length} source frames in {len(frames)} scenes. Result on frame {impact}.")
         if hashes is not None:
-            from surf_capture import image_holds
+            from surf_capture import check_capped_surf_holds, check_synchronoise_holds, image_holds
 
             start, end = windows[index]
             if start < last_end or abs(end - start - 2 * length) > 2:
@@ -67,6 +67,8 @@ def check(log, hashes=None, windows=()):
             holds = image_holds(hashes, start, end)
             if len(holds) != len(frames):
                 raise ValueError(f"Cannot align {len(holds)} upper images with {len(frames)} submissions for {name}.")
+            if sequence == 176 and cap == 40:
+                check_capped_surf_holds(holds)
             if sequence == 604:
                 check_synchronoise_holds(holds, cap)
             for frame, hold in zip(frames, holds):

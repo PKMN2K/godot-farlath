@@ -25,6 +25,19 @@ def image_holds(hashes, start, end):
     return [sum(1 for _ in group) for _, group in groupby(images[start:end])]
 
 
+def capped_surf_ticks():
+    """40 FPS triple Surf, in 60 Hz refreshes including the exclusive end."""
+    lead = [tick for tick in range(116) if tick % 3 != 1]
+    tail = [tick for tick in range(146, 201) if tick % 3 != 1]
+    return [*lead, *range(116, 146, 2), *tail]
+
+
+def check_capped_surf_holds(holds):
+    ticks = capped_surf_ticks()
+    if holds != [b - a for a, b in zip(ticks, ticks[1:])]:
+        raise ValueError("Surf display timing changed at the 40 FPS cap.")
+
+
 def synchronoise_ticks(cap):
     """Offsets in a 60 Hz recording, including the exclusive end."""
     if cap not in (40, 60):
@@ -63,6 +76,8 @@ def check_turn(hashes, start, actions, cap=60):
             longest = max(longest, duration)
             durations.append(duration)
             position += duration
+        if name == "Surf" and cap == 40:
+            check_capped_surf_holds(durations)
         if name == "Synchronoise":
             check_synchronoise_holds(durations, cap)
         print(f"{name} showed {len(durations)} upper images in {count} refreshes. Longest hold was {longest}.")
@@ -84,6 +99,13 @@ def check(log, hashes, start, end):
         raise ValueError(
             f"Cannot align {len(holds)} upper images with {len(rows)} submissions. Check the capture bounds."
         )
+    if any(row.get("Cap") == "40" for row in rows):
+        if any(row.get("Cap") != "40" for row in rows):
+            raise ValueError("FPS cap changed during Surf.")
+        check_capped_surf_holds(holds)
+        samples = [(int(row["Frame"]), int(row["FractionQ16"])) for row in rows]
+        if samples != [(tick // 2, (tick % 2) * 32768) for tick in capped_surf_ticks()[:-1]]:
+            raise ValueError("Unexpected Surf frame or interpolation fraction.")
     impact = frames.index(60)
     print(f"Triple Surf, 100 frames in {end - start} refreshes. Pre-impact image held {holds[impact - 1]} refreshes.")
     # A stall must not simply move to the preceding pose or first reaction.

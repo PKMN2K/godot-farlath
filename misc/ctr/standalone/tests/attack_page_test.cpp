@@ -1271,6 +1271,54 @@ static void check_pose_corners() {
 	assert(indices[4] == 0 && indices[6] == 5);
 }
 
+static void check_surf_clock() {
+	alignas(4) static uint8_t page[132000];
+	auto &fx = *reinterpret_cast<MovePresentation *>(page);
+	fx = { 0x3158464d, 100, 0, 0, 0, 0, 60, MovePresentation::RUBY };
+	auto &track = *const_cast<AttackTrack *>(fx.track());
+	track = { 176, 4, 0, 57 };
+	AttackClock clock = {};
+	for (unsigned skew : { 0u, 3u, 17u, 1000u }) {
+		clock.restart(100);
+		clock.first_scene(100 + skew, 4);
+		clock.pace_triple(fx, true);
+		assert(clock.paced && clock.capped);
+		unsigned refresh = 0, scenes = 0, source = 0;
+		for (unsigned tick = 0; tick < 200; ++tick) {
+			// Build expectations by selecting display offsets, independently
+			// of the runtime's choice of interval for each submitted pose.
+			if (tick >= 116 && tick < 146 ? tick % 2 != 0 : tick % 3 == 1) {
+				continue;
+			}
+			assert(refresh == tick);
+			for (unsigned poll = 0; poll < 2; ++poll) {
+				assert(!clock.advance(100 + tick * 2 + skew + poll, 4, fx.frames));
+				AttackSample pose = clock.sample(fx.frames);
+				assert(pose.frame == tick / 2 && pose.fraction == .5f * (tick & 1));
+				assert((pose.frame >= fx.impact) == (tick >= 120));
+			}
+			if (clock.frame == source) {
+				++source;
+			}
+			clock.presented(fx);
+			refresh += clock.two_refreshes ? 2 : 1;
+			++scenes;
+		}
+		assert(source == 100 && scenes == 128 && refresh == 200);
+		assert(clock.advance(500 + skew, 4, fx.frames));
+	}
+	clock.restart(0);
+	clock.pace_triple(fx, false);
+	assert(!clock.paced && !clock.capped && !clock.two_refreshes);
+	for (auto field : { &track.serial, &track.sequence, &fx.impact, &fx.frames, &fx.reserved }) {
+		uint32_t saved = *field;
+		*field = 0;
+		clock.pace_triple(fx, true);
+		assert(!clock.paced);
+		*field = saved;
+	}
+}
+
 static void check_synchronoise_clock() {
 	alignas(4) static uint8_t page[132000];
 	auto &fx = *reinterpret_cast<MovePresentation *>(page);
@@ -1618,6 +1666,7 @@ static void check_particle_links() {
 int main() {
 	check_particle_links();
 	check_attack_skeleton();
+	check_surf_clock();
 	check_synchronoise_clock();
 	check_attack_clock();
 	check_attack_corners();

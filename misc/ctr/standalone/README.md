@@ -901,6 +901,16 @@ and a visible result starting at the specified impact frame of each
 move. These are submissions. Measure display holds separately using
 the lossless capture procedure below.
 
+At the optional 40 FPS cap, triple Surf (move 57, sequence 176)
+uses 128 submissions in 200 display refreshes. The 100-frame page
+with impact on frame 60 uses two of every three refreshes before
+frame 58 and from frame 73 onward. During the change to hit poses
+and the breaking wave, each source frame lasts two refreshes.
+Expect the result at offset 120. The game keeps the usual clock
+for default-cap Surf, other battle sizes and edited frame counts
+or impact times. The triple-battle pose cache can reuse hit clips
+within its existing 2 MiB limit.
+
 Triple Synchronoise (move 485, sequence 604) uses a fixed schedule
 in both builds for the 85-frame attack with impact on frame 26.
 Frame zero lasts two refreshes. Frames 1 through 24 each have a
@@ -987,9 +997,10 @@ Use `--eruption-end`, `--fire-blast-end` or `--synchronoise-end` in the
 same way. For Fire Blast use three confirmed hits. For Synchronoise
 the targets must share a type with the attacker. Include all three
 exclusive end offsets after `--synchronoise-end`. The checker requires
-the exact sequence of one- and two-refresh holds. Add `--cap 40` for
-a capped game and keep recording at 60 Hz. Other moves allow two
-refreshes of variation around 200 for Surf, 108 for Scratch,
+the exact sequence of one- and two-refresh holds for Synchronoise.
+Add `--cap 40` for a capped game to check the exact timing of both
+Surf and Synchronoise. Keep recording at 60 Hz. Other moves allow
+two refreshes of variation around 200 for default-cap Surf, 108 for Scratch,
 170 for Bulldoze, 220 for Earthquake or Eruption and
 260 for Fire Blast. It rejects a hold over two refreshes anywhere in
 the turn, including a repeated upper image across a move boundary

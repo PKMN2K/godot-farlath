@@ -2272,7 +2272,10 @@ struct AttackClock {
 	// Choose once after the first draw. Custom timelines and other
 	// attacks keep the wall-clock sampler.
 	void pace_triple(const MovePresentation &fx, bool limit_fps) {
-		paced = fx.frames == 85 && fx.impact == 26 && fx.ruby() && fx.track()->serial == 485 && fx.track()->sequence == 604;
+		const AttackTrack *track = fx.ruby() ? fx.track() : nullptr;
+		const bool synchronoise = track && track->serial == 485 && track->sequence == 604 && fx.frames == 85 && fx.impact == 26;
+		const bool surf = track && track->serial == 57 && track->sequence == 176 && fx.frames == 100 && fx.impact == 60;
+		paced = synchronoise || (limit_fps && surf);
 		capped = paced && limit_fps;
 	}
 	bool advance(uint64_t now, unsigned ticks, unsigned length) {
@@ -2297,11 +2300,14 @@ struct AttackClock {
 	}
 	void presented(const MovePresentation &fx) {
 		if (paced) {
-			// One tick is half a source frame. Give launch and the
-			// dense wave two refreshes per pose. The windup uses
-			// every refresh, or two out of three at the 40 FPS cap.
+			// One tick is half a source frame. Reserve two refreshes for
+			// launch and for each pose in a dense part of the move.
+			// Outside it the 40 FPS cap presents twice per three ticks.
 			unsigned tick = 2 * frame + unsigned(fraction != 0);
-			two_refreshes = !tick || frame + 1 >= fx.impact || (capped && tick % 3 == 0);
+			// Surf needs a full interval for the switch into the hit
+			// poses and the breaking wave. Resume interpolation at 73.
+			const bool dense = fx.track()->sequence == 176 ? (frame >= 58 && frame < 73) : frame + 1 >= fx.impact;
+			two_refreshes = !tick || dense || (capped && tick % 3 == 0);
 			tick += two_refreshes ? 2 : 1;
 			limit = tick / 2;
 			limit_fraction = tick & 1 ? .5f : 0.f;
