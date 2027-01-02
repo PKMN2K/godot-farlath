@@ -877,6 +877,33 @@ static void test_particle_pages() {
 	assert(!fx.valid(size) && fx.valid(size - 2 * sizeof(ParticleBirth) - sizeof(ParticleRun)));
 }
 
+static void check_entry_reads() {
+	EntryStream stream{};
+	uint8_t value = 0;
+	const uint64_t start = (1ull << 33) - 4;
+	assert(!stream.read(start, &value, 1));
+	assert(!stream.allocate(start, 0));
+	assert(!stream.allocate(start, EntryStream::LIMIT + 1));
+	assert(!stream.allocate(UINT64_MAX - 3, 8));
+	assert(stream.allocate(start, 8));
+	assert(!stream.allocate(0, 8));
+	for (unsigned i = 0; i < 8; ++i) {
+		stream.data[i] = uint8_t(i + 1);
+	}
+	assert(stream.read(start, &value, 1) && value == 1);
+	assert(stream.read(start + 7, &value, 1) && value == 8);
+	assert(!stream.read(start - 1, &value, 1));
+	assert(!stream.read(start + 8, &value, 1));
+	assert(!stream.read(start + 7, &value, 2));
+	assert(!stream.read(UINT64_MAX, &value, 1));
+	assert(!stream.read(start, &value, 9));
+	assert(value == 8);
+	stream.clear();
+	assert(!stream.read(start, &value, 1));
+	assert(stream.allocate(1, 17));
+	stream.clear();
+}
+
 static void check_uv_clipping() {
 	for (bool scroll : { false, true }) {
 		for (unsigned flips = 0; flips < 4; ++flips) {
@@ -1711,6 +1738,7 @@ static void check_particle_links() {
 }
 
 int main() {
+	check_entry_reads();
 	check_particle_links();
 	check_attack_skeleton();
 	check_capped_triple_clock();

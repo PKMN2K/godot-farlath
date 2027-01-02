@@ -164,6 +164,27 @@ static float mesh_distance(float x, float y, float z, float yaw, float pitch, fl
 	}
 	return distance;
 }
+// The compact skin list covers every distinct corner. UV seams may
+// repeat a position, but duplicates cannot expand a bounding cylinder.
+struct LandingBounds {
+	float low, high, radius;
+	void include(const Mesh &mesh, int start) {
+		const int count = mesh.indices ? mesh.unique : mesh.n;
+		for (int i = 0; i < count; ++i) {
+			const Point &p = stream[start + (mesh.indices ? mesh.pose_source[i] : i)].p;
+			const float d = p.x * p.x + p.z * p.z;
+			if (p.y < low) {
+				low = p.y;
+			}
+			if (p.y > high) {
+				high = p.y;
+			}
+			if (d > radius) {
+				radius = d;
+			}
+		}
+	}
+};
 // Sample a fixed pair of idle poses once per resident mesh. In particular,
 // fins and hovering bodies can sit well above their bind-pose box. Return
 // the scratch range right away and never advance the animation clock.
@@ -180,25 +201,20 @@ static const Mesh *idle_bounds(int art_id) {
 		return m;
 	}
 	int cursor = cursor3d, count = skin_count;
-	float low = 1e6f, high = -1e6f, r2 = 0.f;
+	LandingBounds bounds = { 1e6f, -1e6f, 0.f };
 	for (int frame = 0; frame < samples; frame += (samples + 1) / 2) {
 		int start = skin_vertices(art_id, PET_IDLE, (float)frame);
 		if (start < 0) {
 			break;
 		}
-		for (int i = 0; i < m->n; ++i) {
-			Point p = stream[start + m->corner(i)].p;
-			low = fminf(low, p.y);
-			high = fmaxf(high, p.y);
-			r2 = fmaxf(r2, p.x * p.x + p.z * p.z);
-		}
+		bounds.include(*m, start);
 		cursor3d = cursor;
 		skin_count = count;
 	}
-	if (high > low) {
-		m->idle_min = low;
-		m->idle_max = high;
-		m->idle_radius = sqrtf(r2);
+	if (bounds.high > bounds.low) {
+		m->idle_min = bounds.low;
+		m->idle_max = bounds.high;
+		m->idle_radius = sqrtf(bounds.radius);
 	}
 	return m;
 }
@@ -262,9 +278,7 @@ static void look_at(BattleView view, float lens, float bank, int near_id, int fa
 // caches the result, so the camera sees exactly the geometry that is drawn.
 // Scaling grows from the floor. Use full size here to avoid undoing the
 // send-out effect with a compensating camera zoom.
-typedef struct {
-	float low, high, radius;
-} LandingBounds;
+
 static LandingBounds landing_bounds(bool group, bool player_side, int id, float u) {
 	int art_id = species[id].art;
 	BattlePose action = group ? lane_motion(player_side ? 0 : FOES, u) : duel_motion(player_side ? &lead : &enemy, !player_side, u);
@@ -276,12 +290,7 @@ static LandingBounds landing_bounds(bool group, bool player_side, int id, float 
 		return (LandingBounds){ 0 };
 	}
 	LandingBounds shape = { 0 };
-	for (int i = 0; i < meshes[art_id].n; i++) {
-		Point v = stream[start + meshes[art_id].corner(i)].p;
-		shape.low = fminf(shape.low, v.y);
-		shape.high = fmaxf(shape.high, v.y);
-		shape.radius = fmaxf(shape.radius, v.x * v.x + v.z * v.z);
-	}
+	shape.include(meshes[art_id], start);
 	float scale = body_scale(id);
 	return (LandingBounds){ shape.low * scale, shape.high * scale, sqrtf(shape.radius) * scale };
 }

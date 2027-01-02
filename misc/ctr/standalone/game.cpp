@@ -328,9 +328,8 @@ static int read_all(Handle h, uint32_t offset, void *buf, uint32_t size) {
 static int open_world(void) {
 	// makerom places the sole file at the level-3 data offset. Its file record
 	// includes a 64-bit offset relative to that data, and a 64-bit length.
-	Handle h;
-	uint8_t path[12] = { 0 };
-	if (FSUSER_OpenFileDirectly(&h, ARCHIVE_ROMFS, (FS_Path){ PATH_EMPTY, 1, "" }, (FS_Path){ PATH_BINARY, 12, path }, FS_OPEN_READ, 0) < 0) {
+	Handle h = open_content(0);
+	if (!h) {
 		return 0;
 	}
 	uint32_t header[10], record[6];
@@ -1317,12 +1316,8 @@ typedef struct {
 static Pose poses[16];
 static Pixel scratch[400 * 240];
 static unsigned next_pose;
-static void model(Pixel *dst, int id, int x, int y, int scale, int dir, bool shiny) {
+static Pose *cached_portrait(int id, int scale, int dir, bool shiny) {
 	int cache_id = shiny ? -id : id;
-	if (!art[id].count || scale > 118) {
-		rasterize(dst, id, x, y, scale, dir, shiny);
-		return;
-	}
 	int pivot = scale / 2 + 2, base = scale * 11 / 10 + 2, w = 2 * pivot + 1, h = base + scale * 3 / 10 + 3;
 	Pose *pose = NULL;
 	for (int n = 0; n < 16; n++) {
@@ -1333,16 +1328,32 @@ static void model(Pixel *dst, int id, int x, int y, int scale, int dir, bool shi
 	}
 	if (!pose) {
 		pose = poses + (next_pose++ % 16);
-		pose->id = cache_id;
+		pose->id = 0;
 		pose->scale = scale;
 		pose->dir = dir;
 		memset(scratch, 0, w * 240 * sizeof(Pixel));
 		rasterize(scratch, id, pivot, base, scale, dir, shiny);
+		if (stream_error) {
+			return nullptr;
+		}
+		pose->id = cache_id;
 		for (int i = 0; i < w; i++) {
 			for (int j = 0; j < h; j++) {
 				pose->pixels[i * h + j] = scratch[lcd_index(i, j)];
 			}
 		}
+	}
+	return pose;
+}
+static void model(Pixel *dst, int id, int x, int y, int scale, int dir, bool shiny) {
+	if (!art[id].count || scale > 118) {
+		rasterize(dst, id, x, y, scale, dir, shiny);
+		return;
+	}
+	int pivot = scale / 2 + 2, base = scale * 11 / 10 + 2, w = 2 * pivot + 1, h = base + scale * 3 / 10 + 3;
+	const Pose *pose = cached_portrait(id, scale, dir, shiny);
+	if (!pose) {
+		return;
 	}
 	x -= pivot;
 	y -= base;
@@ -2416,11 +2427,29 @@ static void start_arrival(void) {
 	arrival_samples = max2(a, b);
 }
 #include "scene.h"
+static bool field_particles() {
+	int climate = weather[game.map];
+	return climate == 1 || climate == 3 || climate == 4 || climate == 5;
+}
+// Composite the static frame once. Weather still needs the ordinary
+// layer order, with moving particles visible through translucent edges.
+static Pixel dialogue_base[400 * 240];
+static bool use_dialogue_base() {
+	return render_fps == 30 && mode == MESSAGE && !field_particles();
+}
+static void dialogue_panel() {
+	panel(top, 6, 143, 388, 94, NIGHT);
+	panel(top, 11, 170, 378, 62, WHITE);
+	ui_dialogue();
+}
 static void field(void) {
 	const Map *m = maps + game.map;
 	world_view();
 	int climate = weather[game.map];
-	bool particles = climate == 1 || climate == 3 || climate == 4 || climate == 5;
+	bool particles = field_particles();
+	if (use_dialogue_base()) {
+		memcpy(top, dialogue_base, sizeof(dialogue_base));
+	}
 	if (particles && mode != TITLE) {
 		for (int i = 0; i < 56; i++) {
 			int x = (i * 143 + (climate == 4 ? frame * 5 : frame / 2)) % 400;
@@ -2934,6 +2963,11 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 			audio_start();
 			if (render_fps == 40) {
 				C3D_FrameRate(40.0f);
+			} else if (render_fps == 30) {
+				prepare_command_art();
+				top = dialogue_base;
+				dialogue_panel();
+				top = upper;
 			}
 		}
 	}
@@ -2952,6 +2986,9 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	// When a two-refresh interval finished early, present that completed
 	// pair now without stepping the attack or redrawing either screen.
 	static bool queued_scene;
+	if (entry_read.discard) {
+		entry_read.poll();
+	}
 	const bool paired = render_fps == 30;
 	// At 30 Hz both screens share this queue for the entire game.
 	// Poll input and service the mixer on the swap-only refresh too.
@@ -3027,6 +3064,10 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		return 1;
 	}
 	if (queued_scene) {
+		// The completed LCD pair needs no draw on this refresh.
+		if (can_stage_entry() && visible_map == game.map) {
+			stage_entry();
+		}
 		queued_scene = false;
 		return 0;
 	}
@@ -3082,9 +3123,9 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 		} else if (mode == FISHING) {
 			fishing_panel();
 		} else if (mode == MESSAGE) {
-			panel(top, 6, 143, 388, 94, NIGHT);
-			panel(top, 11, 170, 378, 62, WHITE);
-			ui_dialogue();
+			if (!use_dialogue_base()) {
+				dialogue_panel();
+			}
 			label(top, ui_pixels[UI_TALK] ? 32 : 19, 151, heading, 2, GOLD, 29);
 			lines(1);
 			if (!ui_put(top, UI_NEXT, 366, 210)) {

@@ -31,6 +31,8 @@
 #ifndef ASSET_STREAM_H
 #define ASSET_STREAM_H
 
+#include "battle_frame.h"
+
 // large_cia.gd writes a single logical byte stream in 128 MiB RomFS files.
 // Only per-file positions are narrowed. Keep four recent archives open so
 // background music and battle art can come from different parts of a title.
@@ -54,7 +56,9 @@ static unsigned next_bank, stream_key[2];
 static uint64_t stream_size;
 static bool large_build, stream_error;
 
+static void cancel_entry(bool wait);
 static void close_stream(void) {
+	cancel_entry(true);
 	if (inline_file) {
 		FSFILE_Close(inline_file);
 		inline_file = 0;
@@ -67,18 +71,33 @@ static void close_stream(void) {
 	}
 }
 
-static StreamBank *open_bank(unsigned index) {
-	for (int i = 0; i < 4; i++) {
-		if (banks[i].handle && banks[i].index == index) {
-			return &banks[i];
+static Handle open_content(unsigned index) {
+	if (!index) {
+		Handle file;
+		uint8_t path[12] = {};
+		if (FSUSER_OpenFileDirectly(&file, ARCHIVE_ROMFS, (FS_Path){ PATH_EMPTY, 1, "" }, (FS_Path){ PATH_BINARY, 12, path }, FS_OPEN_READ, 0) < 0) {
+			return 0;
 		}
+		return file;
 	}
 	// Open one installed NCCH belonging to this standalone title.
 	uint32_t archive[4] = { game.uid << 8, 0x00040000, MEDIATYPE_SD, 0 };
 	uint32_t path[5] = { 0, index, 0, 0, 0 };
 	Handle h;
 	if (FSUSER_OpenFileDirectly(&h, (FS_ArchiveID)0x2345678a, (FS_Path){ PATH_BINARY, sizeof(archive), archive }, (FS_Path){ PATH_BINARY, sizeof(path), path }, FS_OPEN_READ, 0) < 0) {
-		return NULL;
+		return 0;
+	}
+	return h;
+}
+static StreamBank *open_bank(unsigned index) {
+	for (int i = 0; i < 4; i++) {
+		if (banks[i].handle && banks[i].index == index) {
+			return &banks[i];
+		}
+	}
+	Handle h = open_content(index);
+	if (!h) {
+		return nullptr;
 	}
 	uint64_t remaining = stream_size - (uint64_t)(index - 1) * BANK_BYTES;
 	unsigned n = remaining < BANK_BYTES ? (unsigned)remaining : BANK_BYTES;
@@ -127,7 +146,110 @@ static bool try_stream_read(uint64_t at, void *dst, unsigned size) {
 	}
 	return true;
 }
+static EntryStream entry_stream;
+// Only the main thread accesses the bank ring and GPU. A single low
+// priority worker fills private storage using explicit file offsets.
+// One record can cross at most one bank boundary.
+struct EntryRead {
+	Thread thread;
+	EntryStream buffer;
+	struct Part {
+		Handle file;
+		unsigned offset, size;
+	} parts[2];
+	bool ok, discard;
+
+	static void run(void *arg) {
+		auto &job = *static_cast<EntryRead *>(arg);
+		auto *out = job.buffer.data;
+		for (const auto &part : job.parts) {
+			if (part.size && !read_all(part.file, part.offset, out, part.size)) {
+				return;
+			}
+			out += part.size;
+		}
+		job.ok = true;
+	}
+	void release() {
+		for (auto &part : parts) {
+			if (part.file) {
+				FSFILE_Close(part.file);
+			}
+		}
+		buffer.clear();
+		*this = {};
+	}
+	bool start(uint64_t at, unsigned bytes) {
+		static_assert(EntryStream::LIMIT < BANK_BYTES);
+		if (at > stream_size || bytes > stream_size - at || !buffer.allocate(at, bytes)) {
+			return false;
+		}
+		for (auto &part : parts) {
+			unsigned index = 0;
+			unsigned offset = inline_base + unsigned(at), count = bytes;
+			if (!inline_file) {
+				index = 1 + at / BANK_BYTES;
+				auto *bank = open_bank(index);
+				if (!bank) {
+					release();
+					return false;
+				}
+				unsigned pos = at % BANK_BYTES;
+				if (count > BANK_BYTES - pos) {
+					count = BANK_BYTES - pos;
+				}
+
+				offset = bank->base + pos;
+			}
+			part.file = open_content(index);
+			if (!part.file) {
+				release();
+				return false;
+			}
+			part.offset = offset;
+			part.size = count;
+			bytes -= count;
+			if (!bytes) {
+				break;
+			}
+			at += count;
+		}
+		thread = threadCreate(run, this, 8192, 0x32, 0, false);
+		if (!thread) {
+			release();
+			return false;
+		}
+		return true;
+	}
+	bool poll(bool wait = false) {
+		// A zero-time wait can return a nonnegative timeout status.
+		// Only a completed join transfers ownership of the buffer.
+		if (!thread || threadJoin(thread, wait ? UINT64_MAX : 0) != 0) {
+			return false;
+		}
+		threadFree(thread);
+		thread = nullptr;
+		if (ok && !discard) {
+			entry_stream = buffer;
+			buffer = {};
+		}
+		release();
+		return true;
+	}
+};
+static EntryRead entry_read;
+static void cancel_entry(bool wait = false) {
+	entry_stream.clear();
+	if (entry_read.thread) {
+		entry_read.discard = true;
+		entry_read.poll(wait);
+	}
+}
+
 static bool stream_read(uint64_t at, void *dst, unsigned size) {
+	if (entry_stream.read(at, dst, size)) {
+		return true;
+	}
 	if (!try_stream_read(at, dst, size)) {
 		stream_error = true;
 		return false;

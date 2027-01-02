@@ -35,6 +35,39 @@
 #include <stdlib.h>
 #include <string.h>
 
+// A staged record is readable only after the worker has finished all
+// reads. Published data owns its memory until the last texture upload.
+struct EntryStream {
+	static constexpr unsigned LIMIT = 3u << 20;
+	uint8_t *data;
+	uint64_t base;
+	unsigned length;
+
+	void clear() {
+		free(data);
+		*this = {};
+	}
+	bool allocate(uint64_t at, unsigned size) {
+		if (data || !size || size > LIMIT || at > UINT64_MAX - size) {
+			return false;
+		}
+		data = static_cast<uint8_t *>(malloc(size));
+		if (!data) {
+			return false;
+		}
+		base = at;
+		length = size;
+		return true;
+	}
+	bool read(uint64_t at, void *dst, unsigned bytes) const {
+		if (!data || bytes > length || at < base || at - base > length - bytes) {
+			return false;
+		}
+		memcpy(dst, data + unsigned(at - base), bytes);
+		return true;
+	}
+};
+
 // An idle-to-hit transition has no overlap. Keep the first read as
 // small as a sequential refill even when every lane changes clip.
 // Both samples needed to interpolate the pose must be ready together.

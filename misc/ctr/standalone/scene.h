@@ -79,6 +79,21 @@ static int cursor3d, staticEnd, vertexLimit;
 static C3D_Tex paper, overlay, texture[GRAPHICS_SLOTS];
 static Mesh meshes[GRAPHICS_SLOTS];
 static bool partners_ready;
+static int partner_end;
+static void stage_entry();
+struct EntryPlan {
+	int ids[LANES];
+	enum Step { READ,
+		MESH,
+		INDEX,
+		TEXTURES,
+		PORTRAIT,
+		BOUNDS } step;
+	int lane;
+	unsigned used;
+	bool active, failed;
+};
+static EntryPlan entry_plan;
 typedef struct {
 	const TrainerClip *clip;
 	float sample;
@@ -336,6 +351,10 @@ static int summary_art() {
 
 static void render_summary();
 
+static bool can_stage_entry() {
+	return !stream_error && render_fps == 30 && paged_world && last_art > art_count && !door_busy() &&
+			(mode == FIELD || mode == FIELD_MENU || (mode == TITLE && !cover) || mode == APPROACH || (mode == MESSAGE && follow == BATTLE));
+}
 static void begin_scene(void) {
 	C3D_FrameBegin(0);
 	// FrameBegin waits for the previous draw before recycling GPU textures.
@@ -345,11 +364,12 @@ static void begin_scene(void) {
 	if (!summary_art()) {
 		summary.id = 0;
 	}
-	if (mode != BATTLE && partners_ready && !summary.id) {
+	const bool warm = can_stage_entry();
+	if ((entry_plan.active && !warm && mode != BATTLE) || (mode != BATTLE && partners_ready && !entry_plan.active && !summary.id)) {
 		drop_partners();
 	}
 	if (paged_world && (mode != TITLE || !cover) && visible_map != game.map) {
-		if (partners_ready) {
+		if (partners_ready || entry_plan.active) {
 			drop_partners();
 		}
 		if (!prepare_meshes()) {
@@ -383,6 +403,9 @@ static void begin_scene(void) {
 	skin_count = 0;
 	cursor3d = staticEnd;
 	vertexLimit = CAPACITY - 6;
+	if (warm && entry_plan.active && !entry_plan.failed) {
+		cursor3d = partner_end;
+	}
 	showHud = true;
 	reuse_plates = false;
 	if (mode != BATTLE || !arena_active || !playing_attack() || arrival_samples) {
@@ -392,11 +415,19 @@ static void begin_scene(void) {
 	top = hud;
 }
 static void end_scene(Pixel *lcd) {
-	if (showHud) {
+	// Keep the same overlay draw across field, dialogue and battle.
+	// A clear texture is reusable until a visible HUD overwrites it.
+	static bool clear_overlay;
+	if (showHud || render_fps == 30) {
 		vertexLimit = CAPACITY;
-		if (!reuse_plates) {
+		if (!reuse_plates && (showHud || !clear_overlay)) {
 			u16 *dst = static_cast<u16 *>(overlay.data);
-			pack_hud(dst, hud);
+			if (showHud) {
+				pack_hud(dst, hud);
+			} else {
+				memset(dst, 0, 512 * 256 * sizeof(*dst));
+			}
+			clear_overlay = !showHud;
 			C3D_TexFlush(&overlay);
 		}
 		flatCamera();
@@ -466,9 +497,13 @@ static int prepare_mesh(int id, C3D_Tex *material) {
 		uint32_t color = light(0xffffff, bright);
 		for (int i = 0; i < 3; i++) {
 			const Vertex *v = f->vertices + i;
-			m->height = fmaxf(m->height, v->y / 1024.f);
+			if (v->y / 1024.f > m->height) {
+				m->height = v->y / 1024.f;
+			}
 			float x = v->x / 1024.f, z = v->z / 1024.f;
-			m->radius = fmaxf(m->radius, x * x + z * z);
+			if (x * x + z * z > m->radius) {
+				m->radius = x * x + z * z;
+			}
 			m->center_x += v->x;
 			m->center_z += v->z;
 			uint32_t rgba = m->normals ? ink_normal(v) : color;
@@ -2063,6 +2098,8 @@ static void impact(float a, Point from, Point to, float height) {
 }
 #include "arena_scene.h"
 static void drop_partners(void) {
+	cancel_entry();
+	entry_plan = {};
 	battle_poses.clear();
 	release_move_texture();
 	for (int i = 0; i < LANES; i++) {
@@ -2076,12 +2113,236 @@ static void drop_partners(void) {
 	}
 	partners_ready = false;
 }
+static Influence *partner_weights;
+static bool reserve_partners(const int (&ids)[LANES]) {
+	static unsigned capacity;
+	unsigned needed = 0;
+	for (int id : ids) {
+		if (id && motions[id].bones) {
+			needed += 3 * art[id].count;
+		}
+	}
+	if (needed > capacity) {
+		Influence *next = static_cast<Influence *>(realloc(partner_weights, needed * sizeof(Influence)));
+		if (!next) {
+			return false;
+		}
+		partner_weights = next;
+		capacity = needed;
+	}
+
+	return true;
+}
+static bool load_partner(int id, unsigned used) {
+	if (!load_art(id) || !prepare_mesh(id, partner_data[id].material_bytes ? &paper : nullptr) || !Battler::prepare(id)) {
+		return false;
+	}
+	TrainerMotion &rig = motions[id];
+	if (rig.bones) {
+		int n = 3 * art[id].count;
+		auto *dst = partner_weights + used;
+		if (!stream_read(partner_data[id].weights, dst, n * sizeof(Influence)) || !valid_weights(dst, n, rig.bones)) {
+			return false;
+		}
+		rig.weights = dst;
+	}
+	return true;
+}
+static void index_partner(int id) {
+	Mesh &mesh = meshes[id];
+	mesh.pose_source = static_cast<uint16_t *>(malloc(mesh.n * sizeof(uint16_t)));
+	if (!mesh.pose_source) {
+		return;
+	}
+	// Keep bespoke emitter surfaces on the expanded path. Their
+	// triangle corners are emission points with per-corner colors.
+	const auto *material = Battler::active[id];
+	bool indexed = material != nullptr;
+	for (unsigned i = 0; indexed && i < material->view.h->surfaces; ++i) {
+		indexed = !(material->view.surfaces[i].flags & Battler::EFFECT);
+	}
+	unsigned bytes = mesh.n * sizeof(uint16_t);
+	if (indexed && linearSpaceFree() >= (2u << 20) + bytes) {
+		mesh.indices = static_cast<uint16_t *>(linearAlloc(bytes));
+	}
+	if (mesh.indices) {
+		mesh.unique = index_battler(mesh.indices, mesh.pose_source, stream + mesh.start, motions[id].weights, mesh.n);
+		GSPGPU_FlushDataCache(mesh.indices, bytes);
+	} else {
+		index_pose_corners(mesh.pose_source, stream + mesh.start, motions[id].weights, mesh.n, mesh.normals);
+	}
+}
+static void distinct_partners(int (&ids)[LANES]) {
+	for (int i = 0; i < LANES; i++) {
+		for (int j = 0; j < i; j++) {
+			if (ids[i] == ids[j]) {
+				ids[i] = 0;
+			}
+		}
+	}
+}
+// Stage the lead and the closest unbeaten trainer without advancing
+// the encounter, the idle clocks or the RNG. Use the existing battle
+// range after the fixed map vertices, ahead of dynamic field geometry.
+static void stage_entry() {
+	cursor3d = staticEnd;
+	vertexLimit = CAPACITY - 6;
+	const Map &map = maps[game.map];
+	int trainer = -1, distance = INT_MAX;
+	if (mode == MESSAGE) {
+		trainer = trainer_id;
+	} else {
+		for (int i = 0; i < map.n; ++i) {
+			const Event &v = map.events[i];
+			if (v.kind != TRAINER || game.won[v.ref]) {
+				continue;
+			}
+			int d = abs(game.x - v.x) + abs(game.y - v.y);
+			if (d < distance) {
+				distance = d;
+				trainer = v.ref;
+			}
+		}
+	}
+	int ids[LANES] = {};
+	ids[0] = species[lead.id].art;
+	if (trainer >= 0) {
+		const Trainer &rival = trainers[trainer];
+		const int lanes = advanced ? (rival.triples ? 3 : rival.pairs ? 2
+																	  : 1)
+								   : 1;
+		for (int i = 1, k = 1; i < team_size() && k < lanes; ++i) {
+			if (roster.team[i].hp) {
+				ids[k++] = species[roster.team[i].id].art;
+			}
+		}
+		for (int i = 0; i < lanes && i < rival.n; ++i) {
+			ids[(advanced ? FOES : 1) + i] = species[rival.party[i].id].art;
+		}
+	} else if (map.ne) {
+		// Pick the most frequent local encounter without rolling a spawn.
+		int best = 0;
+		for (int i = 1; i < map.ne; ++i) {
+			if (map.wild[i].weight > map.wild[best].weight) {
+				best = i;
+			}
+		}
+		ids[advanced ? FOES : 1] = species[map.wild[best].id].art;
+	} else {
+		if (entry_plan.active) {
+			drop_partners();
+		}
+		return;
+	}
+	distinct_partners(ids);
+	EntryPlan &plan = entry_plan;
+	if (!plan.active || memcmp(plan.ids, ids, sizeof ids)) {
+		drop_partners();
+		plan.active = true;
+		memcpy(plan.ids, ids, sizeof ids);
+		int vertices = staticEnd;
+		for (int id : ids) {
+			if (!id) {
+				continue;
+			}
+			vertices += art[id].count * 3;
+			if (id <= art_count || !partner_data[id].material_bytes || vertices > 300000) {
+				plan.failed = true;
+			}
+		}
+		if (!plan.failed && !reserve_partners(ids)) {
+			plan.failed = true;
+		}
+		partner_end = staticEnd;
+	}
+	if (plan.failed || entry_read.discard) {
+		return;
+	}
+	cursor3d = partner_end;
+	if (partners_ready) {
+		return;
+	}
+	while (plan.lane < LANES && !ids[plan.lane]) {
+		++plan.lane;
+	}
+	if (plan.lane == LANES) {
+		partners_ready = true;
+		return;
+	}
+	const int id = ids[plan.lane];
+	const PartnerData &d = partner_data[id];
+	const bool shiny = plan.lane == 0 && lead.training.shiny;
+	bool ok = true;
+	switch (plan.step) {
+		case EntryPlan::READ: {
+			const unsigned bytes = d.material + d.material_bytes - d.start + (motions[id].bones ? 3 * art[id].count * sizeof(Influence) : 0);
+			if (entry_read.thread) {
+				if (!entry_read.poll()) {
+					return;
+				}
+				ok = entry_stream.data && entry_stream.base == d.start && entry_stream.length == bytes;
+			} else {
+				if (entry_read.start(d.start, bytes)) {
+					return;
+				}
+				ok = false;
+			}
+			plan.step = EntryPlan::MESH;
+			break;
+		}
+		case EntryPlan::MESH: {
+			previous[plan.lane] = id;
+			ok = load_partner(id, plan.used);
+			if (motions[id].bones) {
+				plan.used += 3 * art[id].count;
+			}
+			partner_end = cursor3d;
+			plan.step = EntryPlan::INDEX;
+			break;
+		}
+		case EntryPlan::INDEX:
+			if (motions[id].weights) {
+				index_partner(id);
+			}
+			plan.step = EntryPlan::TEXTURES;
+			break;
+		case EntryPlan::TEXTURES: {
+			const auto &view = Battler::active[id]->view;
+			for (unsigned i = 0; ok && i < view.h->surfaces; ++i) {
+				for (const auto &u : view.surfaces[i].unit) {
+					if (!Battler::texture_for(id, u, shiny)) {
+						ok = false;
+						break;
+					}
+				}
+			}
+			plan.step = EntryPlan::PORTRAIT;
+			break;
+		}
+		case EntryPlan::PORTRAIT:
+			ok = cached_portrait(id, 69, -1, shiny);
+			entry_stream.clear();
+			plan.step = EntryPlan::BOUNDS;
+			break;
+		case EntryPlan::BOUNDS:
+			idle_bounds(id);
+			++plan.lane;
+			plan.step = EntryPlan::READ;
+			break;
+	}
+	if (!ok || stream_error) {
+		// A speculative failure is not a missing-content error. Retry on demand.
+		stream_error = false;
+		drop_partners();
+		plan.active = plan.failed = true;
+		memcpy(plan.ids, ids, sizeof ids);
+		cursor3d = staticEnd;
+		return;
+	}
+}
 // Reserve the immutable field geometry. Reuse the next range until the
 // combatants change or a field frame uses that range for scenery.
 static bool prepare_partners(bool group, int near_id, int far_id) {
-	static int end;
-	static Influence *weights;
-	static unsigned capacity;
 	int ids[LANES] = { 0 };
 	if (group) {
 		for (int k = 0; k < LANES; k++) {
@@ -2096,33 +2357,17 @@ static bool prepare_partners(bool group, int near_id, int far_id) {
 			ids[1] = species[far_id].art;
 		}
 	}
-	for (int i = 0; i < LANES; i++) {
-		for (int j = 0; j < i; j++) {
-			if (ids[i] == ids[j]) {
-				ids[i] = 0;
-			}
-		}
-	}
+	distinct_partners(ids);
 	if (partners_ready && !memcmp(ids, previous, sizeof ids)) {
-		cursor3d = end;
+		entry_plan = {};
+		cursor3d = partner_end;
 		return true;
 	}
 	drop_partners();
 	// Reserve weights for the distinct animated meshes in this battle.
 	// Grow only after releasing every reference to the old storage.
-	unsigned needed = 0;
-	for (int id : ids) {
-		if (id && motions[id].bones) {
-			needed += 3 * art[id].count;
-		}
-	}
-	if (needed > capacity) {
-		Influence *next = static_cast<Influence *>(realloc(weights, needed * sizeof(Influence)));
-		if (!next) {
-			return false;
-		}
-		weights = next;
-		capacity = needed;
+	if (!reserve_partners(ids)) {
+		return false;
 	}
 	unsigned used = 0;
 	for (int i = 0; i < LANES; i++) {
@@ -2135,21 +2380,13 @@ static bool prepare_partners(bool group, int near_id, int far_id) {
 			return false;
 		}
 		previous[i] = id;
-		if (!load_art(id) || !prepare_mesh(id, partner_data[id].material_bytes ? &paper : NULL) || !Battler::prepare(id)) {
+		if (!load_partner(id, used)) {
 			drop_partners();
 			return false;
 		}
-		TrainerMotion *rig = motions + id;
-		if (!rig->bones) {
-			continue;
+		if (motions[id].bones) {
+			used += 3 * art[id].count;
 		}
-		int n = 3 * art[id].count;
-		if (!stream_read(partner_data[id].weights, weights + used, n * sizeof(Influence)) || !valid_weights(weights + used, n, rig->bones)) {
-			drop_partners();
-			return false;
-		}
-		rig->weights = weights + used;
-		used += n;
 	}
 	// Load mandatory data for every lane first. If a lookup does not
 	// fit, that battler keeps the ordinary per-corner path.
@@ -2158,34 +2395,12 @@ static bool prepare_partners(bool group, int near_id, int far_id) {
 		if (!id || !motions[id].weights) {
 			continue;
 		}
-		Mesh &mesh = meshes[id];
-		mesh.pose_source = static_cast<uint16_t *>(malloc(mesh.n * sizeof(uint16_t)));
-		if (!mesh.pose_source) {
-			continue;
-		}
-		// Keep bespoke emitter surfaces on the expanded path. Their
-		// triangle corners are emission points with per-corner colors.
-		const auto *material = Battler::active[id];
-		bool indexed = material != nullptr;
-		for (unsigned i = 0; indexed && i < material->view.h->surfaces; ++i) {
-			indexed = !(material->view.surfaces[i].flags & Battler::EFFECT);
-		}
-		unsigned bytes = mesh.n * sizeof(uint16_t);
-		if (indexed && linearSpaceFree() >= (2u << 20) + bytes) {
-			mesh.indices = static_cast<uint16_t *>(linearAlloc(bytes));
-		}
-		if (mesh.indices) {
-			mesh.unique = index_battler(mesh.indices, mesh.pose_source, stream + mesh.start, motions[id].weights, mesh.n);
-			GSPGPU_FlushDataCache(mesh.indices, bytes);
-		} else {
-			index_pose_corners(mesh.pose_source, stream + mesh.start, motions[id].weights, mesh.n, mesh.normals);
-		}
+		index_partner(id);
 	}
-	end = cursor3d;
+	partner_end = cursor3d;
 	partners_ready = true;
 	return true;
 }
-
 // Stage the skin before the HUD quad is appended. The ordinary battle
 // streamer retains one selected model until the slot changes or we leave.
 static bool prepare_summary(const Partner *p, int strip_bottom) {
@@ -2439,7 +2654,7 @@ static void duel_scene(void) {
 	// temporary form. The roster retains its original species until battle ends.
 	const Partner *thrower = arena_active && fight.actor >= 0 && fight.actor < FOES ? &unit_at(fight.actor)->p : &lead;
 	bool show_group = arena_active && !arrival_samples && phase != THROW && phase != REGISTER && phase != BREAK_OUT;
-	if (last_art > art_count && !prepare_partners(show_group, thrower->id, enemy.id)) {
+	if (last_art > art_count && !prepare_partners(show_group || (render_fps == 30 && arrival_samples && arena_active), thrower->id, enemy.id)) {
 		stream_error = true;
 		return;
 	}

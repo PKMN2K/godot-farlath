@@ -1,4 +1,4 @@
-"""Check uninterrupted D-pad walks on both screens of a lossless 60 Hz recording."""
+"""Check uninterrupted D-pad walks and trainer entry on both screens of a lossless 60 Hz recording."""
 
 import argparse
 from pathlib import Path
@@ -31,16 +31,46 @@ def check_walk(upper, lower, start, end, tiles):
     return first, stop
 
 
+def check_entry(upper, lower, start, end):
+    """A single trainer sends out a foe and the lead, then waits at Fight."""
+    if len(upper) != len(lower) or not 0 < start < end < len(upper):
+        raise ValueError("Supply matching LCD captures with a complete trainer entry.")
+    # The field map is stationary during the challenge. Both progress bars
+    # advance each frame until the first stable command panel appears.
+    events = [i for i in range(start, end) if lower[i] != lower[i - 1]]
+    if len(events) < 2 or events[0] - start < 10 or end - events[-1] < 10:
+        raise ValueError("Include trainer dialogue and the idle command menu around both send-outs.")
+    for a, b in zip(events, events[1:]):
+        if b - a != 2:
+            raise ValueError(f"Lower image at {a} lasted {b - a} refreshes during entry.")
+    # 940 ms foe and 670 ms lead, with whole display frames at each cut.
+    if not 48 <= len(events) - 1 <= 50:
+        raise ValueError(f"Expected both full send-outs, got {len(events) - 1} frames.")
+    # Anchor the upper track to the *same* transition. Include the last
+    # dialogue images and the first command images so a stalled cut fails.
+    first = events[0]
+    for i in range(first - 2 * ((first - start - 1) // 2), end - 1, 2):
+        if upper[i] == upper[i - 1] or upper[i] != upper[i + 1]:
+            raise ValueError(f"Expected a new upper image lasting two refreshes at {i}.")
+    return first, events[-1]
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("upper", type=Path)
     parser.add_argument("lower", type=Path)
-    parser.add_argument("--walk", type=int, nargs=3, action="append", required=True, metavar=("START", "END", "TILES"))
+    parser.add_argument("--walk", type=int, nargs=3, action="append", default=[], metavar=("START", "END", "TILES"))
+    parser.add_argument("--entry", type=int, nargs=2, metavar=("START", "END"))
     args = parser.parse_args()
+    if not args.walk and not args.entry:
+        parser.error("Supply --walk or --entry.")
     try:
         top, bottom = read_hashes(args.upper), read_hashes(args.lower)
         for start, end, tiles in args.walk:
             first, stop = check_walk(top, bottom, start, end, tiles)
             print(f"{tiles} tiles, {7 * tiles} poses over {stop - first} refreshes, starting at {first}.")
+        if args.entry:
+            first, command = check_entry(top, bottom, *args.entry)
+            print(f"Both send-outs passed over {command - first} refreshes. Entry at {first}, command at {command}.")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

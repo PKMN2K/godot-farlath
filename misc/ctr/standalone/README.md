@@ -37,7 +37,15 @@ ffmpeg -i capture.mkv -vf crop=320:240:40:240 -fps_mode passthrough -f framemd5 
 python3 tests/field_frames.py upper.md5 lower.md5 --walk 270 390 6 --walk 406 559 8
 ```
 
-Both Willow Ford captures in Azahar 2127.1.1 passed these windows with 98 walking images over 196 refreshes per build. This checks field cadence only. Inspect battle entry, effects and other transitions separately.
+At 30 FPS the runtime can use the refresh between paired draws to prepare the party lead and nearby trainer team. On maps without an unbeaten trainer it estimates the most likely local wild encounter. Prediction never rolls an encounter. A worker reads one record at a time into at most 3 MiB of temporary storage. The render thread prepares the mesh, textures, portrait and camera bounds in separate steps. When the actual lineup differs, the staging budget runs out or the battle starts too soon, the ordinary loader handles the encounter. Such entries can still pause.
+
+For the Willow Ford check, walk the six and eight tiles above, challenge Blue, dismiss the dialogue and release the button. Let both send-outs finish and wait at Fight. Use the same inputs for Standard and Large. The lower screen must show both progress bars at full length, then a stable command panel. The upper screen must advance every two refreshes across the dialogue, both camera cuts and the first command frames. Check the lossless captures before editing a review video.
+
+```sh
+python3 tests/field_frames.py upper.md5 lower.md5 --walk 270 390 6 --walk 406 559 8 --entry 570 830
+```
+
+In Azahar 2127.1.1 each build showed 98 walking images in 196 refreshes and 49 send-out images in 98 refreshes. The longest unchanged upper image in the matched entry window [616, 766) fell from 16 refreshes to two. This checks cadence for this single trainer encounter. Inspect the terrain, characters, move effects and other encounters separately.
 
 At the optional 40 FPS cap Citro3D counts two out of every three VBlanks. The game samples that counter after input and audio. If it has not advanced, `PLAY_HOLD` keeps both front buffers visible and waits for the next VBlank without drawing or swapping. A late frame draws once with the latest state. The launcher still waits once per loop.
 

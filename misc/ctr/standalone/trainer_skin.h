@@ -82,7 +82,9 @@ static const float *pose_window(int id, int slot, int first) {
 	w->clip = NULL;
 	w->first = first;
 	const int capacity = min2(WINDOW, WINDOW_JOINTS / rig->bones);
-	const PoseRead read(first, clip->samples, capacity, overlap != nullptr, mode == BATTLE);
+	// Bound field refills as well as battler reads at 30 FPS. An idle
+	// or walk page can otherwise consume the next paired presentation.
+	const PoseRead read(first, clip->samples, capacity, overlap != nullptr, mode == BATTLE || render_fps == 30);
 	w->end = read.end;
 	if (overlap) {
 		memmove(w->values, overlap, stride * sizeof(float));

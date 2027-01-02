@@ -397,48 +397,70 @@ static void arena_stats(void) {
 }
 // Fight is one mirrored texture plus a separate label. Bag and Party
 // bleed past the outside edges. Keep these positions in sync with ui_command_input.
-static void command_art(void) {
+static void command_art(Pixel *dst, int selection) {
 	static const Text actions[] = { "Fight", "Bag", "Party", "Run" };
 	static const Pixel accents[] = { RGB(0xf97564), GOLD, MINT, RGB(0x8ec9ff) };
 	static const int left[] = { 32, -UI_BLEED, 320 - UI_SIDE, 110 }, mid[] = { 160, 53, 267, 160 }, y[] = { UI_FIGHT_Y, UI_SIDE_Y, UI_SIDE_Y, UI_RUN_Y };
 	for (int i = 0; i < 4; i++) {
-		bool sel = i == option;
+		bool sel = i == selection;
 		int id = ui_variant(UI_FIGHT + 2 * i, sel);
 		Pixel ink = ui_text(id, sel ? NIGHT : WHITE);
-		if (ui_put(bottom, id, left[i], y[i])) {
+		if (ui_put(dst, id, left[i], y[i])) {
 			if (!i) {
-				mirror_fight_button(bottom);
+				mirror_fight_button(dst);
 			}
 		} else if (!i) {
-			oval(bottom, 160, 99, 123, 60, sel ? WHITE : accents[i]);
-			oval(bottom, 160, 99, 119, 56, sel ? accents[i] : INK);
+			oval(dst, 160, 99, 123, 60, sel ? WHITE : accents[i]);
+			oval(dst, 160, 99, 119, 56, sel ? accents[i] : INK);
 		} else {
 			int x = i == 1 ? 3 : i == 2 ? 227
 										: 112,
 				top_y = y[i] + 4;
-			panel(bottom, x, top_y, i == 3 ? 96 : 90, 235 - top_y, sel ? WHITE : accents[i]);
-			panel(bottom, x + 2, top_y + 2, i == 3 ? 92 : 86, 231 - top_y, sel ? accents[i] : INK);
+			panel(dst, x, top_y, i == 3 ? 96 : 90, 235 - top_y, sel ? WHITE : accents[i]);
+			panel(dst, x + 2, top_y + 2, i == 3 ? 92 : 86, 231 - top_y, sel ? accents[i] : INK);
 		}
-		if ((i || !ui_put(bottom, UI_FIGHT_TEXT, 120, 75)) && ui_ink[id] != 3) {
-			center(bottom, mid[i], !i ? 89 : i == 3 ? 208
-													: 201,
+		if ((i || !ui_put(dst, UI_FIGHT_TEXT, 120, 75)) && ui_ink[id] != 3) {
+			center(dst, mid[i], !i ? 89 : i == 3 ? 208
+												 : 201,
 					actions[i], i ? 2 : 3, ink, 9);
 		}
 		if (sel) {
 			int cx = !i ? 87 : mid[i], cy = !i ? 100 : y[i] + 4;
-			if (!ui_put(bottom, UI_CUR, cx - 8, cy - 8)) {
-				oval(bottom, cx, cy, 6, 6, NIGHT);
-				oval(bottom, cx, cy, 4, 4, WHITE);
+			if (!ui_put(dst, UI_CUR, cx - 8, cy - 8)) {
+				oval(dst, cx, cy, 6, 6, NIGHT);
+				oval(dst, cx, cy, 4, 4, WHITE);
 			}
 		}
 	}
+}
+// Bake only the initial selection over its solid background. Status,
+// weather, team, feedback, and touch handling stay live.
+static void command_bar(Pixel *dst) {
+	ui_put(dst, UI_BAR, 0, 0);
+	ui_draw(dst, UI_BAR, 160, 0, 160, 32, true);
+}
+static Pixel command_base[320 * 240];
+static void prepare_command_art() {
+	rect(command_base, 0, 0, 320, 240, NIGHT);
+	command_art(command_base, 0);
+	command_bar(command_base);
+	// Populate the immutable plate cache before the first command frame.
+	Pixel *saved = top;
+	top = hud;
+	memset(hud, 0, sizeof(hud));
+	ui_plate_background(false, 0, 0);
+	ui_plate_background(true, 160, 0);
+	top = saved;
 }
 static void battle(void) {
 	static AttackPanel panel_cache;
 	duel_scene();
 	const bool attack = arena_active && playing_attack() && !arrival_samples;
 	const auto draw = attack ? panel_cache.update(bottom, attack_clock.origin, attack_result_visible()) : AttackPanel::FULL;
-	if (draw == AttackPanel::FULL) {
+	const bool prepared = render_fps == 30 && !arrival_samples && !phase && menu == COMMAND && option == 0;
+	if (prepared) {
+		memcpy(bottom, command_base, sizeof(command_base));
+	} else if (draw == AttackPanel::FULL) {
 		rect(bottom, 0, 0, 320, 240, NIGHT);
 	}
 	if (arrival_samples) {
@@ -465,11 +487,12 @@ static void battle(void) {
 		return;
 	}
 	char s[100];
-	if (menu == COMMAND && !phase) {
-		command_art();
+	if (menu == COMMAND && !phase && !prepared) {
+		command_art(bottom, option);
 	}
-	ui_put(bottom, UI_BAR, 0, 0);
-	ui_draw(bottom, UI_BAR, 160, 0, 160, 32, true);
+	if (!prepared) {
+		command_bar(bottom);
+	}
 	snprintf(s, sizeof s, "TURN %02d", turns_done + 1);
 	label(bottom, 10, 4, s, 1, CYAN, 11);
 	center(bottom, 160, 4, arena_active && fight.horde ? "WILD HORDE" : arena_active && fight.foes == 3 ? "TRIPLE BATTLE"

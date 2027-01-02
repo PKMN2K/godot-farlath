@@ -17,6 +17,17 @@ def build(patch, tools):
     if hashlib.sha256(original).hexdigest() != PATCH_SHA:
         raise ValueError("Expected the approved Runtime/field.patch from KC-Notebook-Layout.")
     text = original.decode("utf-8")
+    # The notebook paints its own dialogue frame. Leave the standard
+    # background cache available only to projects using the ordinary UI.
+    text = text.replace(
+        " static void field(void) {\n \tconst Map *m = maps + game.map;\n \tworld_view();",
+        " static bool field_particles() {\n"
+        "@@ -2194,3 +2231,3 @@\n"
+        " static bool use_dialogue_base() {\n"
+        "-\treturn render_fps == 30 && mode == MESSAGE && !field_particles();\n"
+        "+\treturn !ui_pixels[UI_FIELD_PAGES] && render_fps == 30 && mode == MESSAGE && !field_particles();\n"
+        " }",
+    )
     # Keep the door preparation in the context. Anchor the palette
     # reset on end_scene so post-render work can change independently.
     text = text.replace(
