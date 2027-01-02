@@ -89,15 +89,12 @@ static Handle open_content(unsigned index) {
 	}
 	return h;
 }
-static StreamBank *open_bank(unsigned index) {
-	for (int i = 0; i < 4; i++) {
-		if (banks[i].handle && banks[i].index == index) {
-			return &banks[i];
-		}
-	}
+// Validate each installed bank on its own handle. The worker never
+// borrows or evicts the foreground loader's ring entries.
+static StreamBank read_bank(unsigned index) {
 	Handle h = open_content(index);
 	if (!h) {
-		return nullptr;
+		return {};
 	}
 	uint64_t remaining = stream_size - (uint64_t)(index - 1) * BANK_BYTES;
 	unsigned n = remaining < BANK_BYTES ? (unsigned)remaining : BANK_BYTES;
@@ -110,14 +107,26 @@ static StreamBank *open_bank(unsigned index) {
 			!read_all(h, hdr[9], tag, sizeof tag) || tag[0] != PART_MAGIC || tag[1] != stream_key[0] ||
 			tag[2] != stream_key[1] || tag[3] != index || tag[4] != n) {
 		FSFILE_Close(h);
-		return NULL;
+		return {};
+	}
+	return { h, index, hdr[9] + sizeof tag };
+}
+static StreamBank *open_bank(unsigned index) {
+	for (int i = 0; i < 4; i++) {
+		if (banks[i].handle && banks[i].index == index) {
+			return &banks[i];
+		}
+	}
+	const auto opened = read_bank(index);
+	if (!opened.handle) {
+		return nullptr;
 	}
 	StreamBank *b = banks + next_bank;
 	next_bank = (next_bank + 1) % 4;
 	if (b->handle) {
 		FSFILE_Close(b->handle);
 	}
-	*b = (StreamBank){ h, index, hdr[9] + sizeof tag };
+	*b = opened;
 	return b;
 }
 
@@ -153,29 +162,34 @@ static EntryStream entry_stream;
 struct EntryRead {
 	Thread thread;
 	EntryStream buffer;
-	struct Part {
-		Handle file;
-		unsigned offset, size;
-	} parts[2];
 	bool ok, discard;
 
 	static void run(void *arg) {
 		auto &job = *static_cast<EntryRead *>(arg);
 		auto *out = job.buffer.data;
-		for (const auto &part : job.parts) {
-			if (part.size && !read_all(part.file, part.offset, out, part.size)) {
+		uint64_t at = job.buffer.base;
+		unsigned left = job.buffer.length;
+		// Both opening and closing a RomFS handle can outlast a refresh.
+		// The directory is immutable until close_stream joins this worker.
+		while (left) {
+			const StreamBank bank = inline_file ? StreamBank{ open_content(0), 0, inline_base } : read_bank(1 + at / BANK_BYTES);
+			if (!bank.handle) {
 				return;
 			}
-			out += part.size;
+			const unsigned pos = inline_file ? unsigned(at) : at % BANK_BYTES;
+			const unsigned count = !inline_file && left > BANK_BYTES - pos ? BANK_BYTES - pos : left;
+			bool success = read_all(bank.handle, bank.base + pos, out, count);
+			FSFILE_Close(bank.handle);
+			if (!success) {
+				return;
+			}
+			out += count;
+			at += count;
+			left -= count;
 		}
 		job.ok = true;
 	}
 	void release() {
-		for (auto &part : parts) {
-			if (part.file) {
-				FSFILE_Close(part.file);
-			}
-		}
 		buffer.clear();
 		*this = {};
 	}
@@ -183,36 +197,6 @@ struct EntryRead {
 		static_assert(EntryStream::LIMIT < BANK_BYTES);
 		if (at > stream_size || bytes > stream_size - at || !buffer.allocate(at, bytes)) {
 			return false;
-		}
-		for (auto &part : parts) {
-			unsigned index = 0;
-			unsigned offset = inline_base + unsigned(at), count = bytes;
-			if (!inline_file) {
-				index = 1 + at / BANK_BYTES;
-				auto *bank = open_bank(index);
-				if (!bank) {
-					release();
-					return false;
-				}
-				unsigned pos = at % BANK_BYTES;
-				if (count > BANK_BYTES - pos) {
-					count = BANK_BYTES - pos;
-				}
-
-				offset = bank->base + pos;
-			}
-			part.file = open_content(index);
-			if (!part.file) {
-				release();
-				return false;
-			}
-			part.offset = offset;
-			part.size = count;
-			bytes -= count;
-			if (!bytes) {
-				break;
-			}
-			at += count;
 		}
 		thread = threadCreate(run, this, 8192, 0x32, 0, false);
 		if (!thread) {

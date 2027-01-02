@@ -37,7 +37,9 @@ ffmpeg -i capture.mkv -vf crop=320:240:40:240 -fps_mode passthrough -f framemd5 
 python3 tests/field_frames.py upper.md5 lower.md5 --walk 270 390 6 --walk 406 559 8
 ```
 
-At 30 FPS the runtime can use the refresh between paired draws to prepare the party lead and nearby trainer team. On maps without an unbeaten trainer it estimates the most likely local wild encounter. Prediction never rolls an encounter. A worker reads one record at a time into at most 3 MiB of temporary storage. The render thread prepares the mesh, textures, portrait and camera bounds in separate steps. When the actual lineup differs, the staging budget runs out or the battle starts too soon, the ordinary loader handles the encounter. Such entries can still pause.
+At 30 FPS the runtime uses the refresh between paired draws to prepare the lead and the nearest unbeaten trainer. If there is no such trainer it estimates the most frequent local wild species. Prediction never consumes a random roll. After encounter generation the actual party and opponents determine the mesh order and regular or shiny texture banks. An identical plan keeps its in-flight read. A changed lineup keeps the fully prepared prefix, then loads the remaining lanes. Duplicate species share one mesh.
+
+A low-priority worker opens, reads and closes independent RomFS handles. It validates Large content banks without evicting foreground handles. Texture uploads can span several 3 MiB read windows. The render thread builds at most 2,400 faces and copies at most 2 MiB of texture data per preparation step. For a cold entry the field camera pushes in while the roster finishes loading. Battle input, cries and send-out timing start at the cut. A failed preparation or a wait of 120 game updates returns control to the ordinary loader, so slow media, memory pressure and larger lineups can still pause.
 
 For the Willow Ford check, walk the six and eight tiles above, challenge Blue, dismiss the dialogue and release the button. Let both send-outs finish and wait at Fight. Use the same inputs for Standard and Large. The lower screen must show both progress bars at full length, then a stable command panel. The upper screen must advance every two refreshes across the dialogue, both camera cuts and the first command frames. Check the lossless captures before editing a review video.
 
@@ -46,6 +48,18 @@ python3 tests/field_frames.py upper.md5 lower.md5 --walk 270 390 6 --walk 406 55
 ```
 
 In Azahar 2127.1.1 each build showed 98 walking images in 196 refreshes and 49 send-out images in 98 refreshes. The longest unchanged upper image in the matched entry window [616, 766) fell from 16 refreshes to two. This checks cadence for this single trainer encounter. Inspect the terrain, characters, move effects and other encounters separately.
+
+#### Wild entries at 30 FPS
+
+Use a private Willow Ford copy with a fixed 100% grass encounter rate for these checks. Keep Blue with Skimper nearby so the field predicts the same two models in every run. Lead with Kotora. Test a single Skimper after five steps, then a double encounter with Gorochu as the unpredicted guest. For the early single, open DexNav, close it and step immediately into adjacent tall grass. The scanner releases the staged models. Change only the private encounter table, grass positions and guest assignment for these tests. Leave input released throughout both send-outs.
+
+Capture both displays and extract the hashes as above. Begin the window after the turn to face the grass and before the step that triggers the encounter. End it after at least ten refreshes of the command menu. The test checks the upper image through the approach and any camera movement. On the lower screen it checks both progress bars through the cut to Fight. The map can remain stationary during the camera movement. Adjust the bounds for the recording.
+
+```sh
+python3 tests/field_frames.py wild-upper.md5 wild-lower.md5 --wild 334 554
+python3 tests/field_frames.py early-upper.md5 early-lower.md5 --wild 324 554
+python3 tests/field_frames.py pair-upper.md5 pair-lower.md5 --wild 334 636 --pair
+```
 
 At the optional 40 FPS cap Citro3D counts two out of every three VBlanks. The game samples that counter after input and audio. If it has not advanced, `PLAY_HOLD` keeps both front buffers visible and waits for the next VBlank without drawing or swapping. A late frame draws once with the latest state. The launcher still waits once per loop.
 

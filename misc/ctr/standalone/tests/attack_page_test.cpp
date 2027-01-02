@@ -877,7 +877,32 @@ static void test_particle_pages() {
 	assert(!fx.valid(size) && fx.valid(size - 2 * sizeof(ParticleBirth) - sizeof(ParticleRun)));
 }
 
+static void check_entry_roster() {
+	EntryRoster<8> predicted = {};
+	predicted.add(0, 301, false);
+	predicted.add(3, 302, false);
+	EntryRoster<8> actual = predicted;
+	assert(actual.common(predicted) == 8);
+	// An unpredicted guest preserves both completed mesh ranges.
+	actual.add(4, 303, false);
+	assert(actual.common(predicted) == 4);
+	actual.add(5, 302, true);
+	assert(actual.ids[5] == 0 && actual.variants[3] == 3);
+	assert(actual.common(predicted) == 3);
+	actual.add(6, 301, false);
+	assert(!actual.ids[6] && actual.variants[0] == 1);
+	actual.add(7, 301, true);
+	assert(!actual.ids[7] && actual.common(predicted) == 0);
+	EntryRoster<8> swapped = {};
+	swapped.add(0, 302, false);
+	swapped.add(3, 301, false);
+	assert(swapped.common(predicted) == 0);
+}
+
 static void check_entry_reads() {
+	check_entry_roster();
+	assert(EntryStream::window(EntryStream::LIMIT * 2) == EntryStream::LIMIT);
+	assert(EntryStream::window(7) == 7);
 	EntryStream stream{};
 	uint8_t value = 0;
 	const uint64_t start = (1ull << 33) - 4;
@@ -886,6 +911,9 @@ static void check_entry_reads() {
 	assert(!stream.allocate(start, EntryStream::LIMIT + 1));
 	assert(!stream.allocate(UINT64_MAX - 3, 8));
 	assert(stream.allocate(start, 8));
+	assert(stream.available(start - 1) == 0 && stream.available(start) == 8);
+	assert(stream.available(start + 7) == 1 && stream.available(start + 8) == 0);
+	assert(stream.available(UINT64_MAX) == 0);
 	assert(!stream.allocate(0, 8));
 	for (unsigned i = 0; i < 8; ++i) {
 		stream.data[i] = uint8_t(i + 1);

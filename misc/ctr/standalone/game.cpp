@@ -1417,7 +1417,8 @@ enum { TITLE,
 	USE_CONFIRM,
 	APPROACH,
 	CASCADE,
-	TREAT };
+	TREAT,
+	ENTER_BATTLE };
 static int strikeFrame = -100;
 static int mode = TITLE, follow = FIELD, choice, step, stepTicks = 7;
 static int trainer_id = -1, party_index, move_index;
@@ -3005,9 +3006,21 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	clock_ms = motion_clock / (30ull * SYSCLOCK_ARM11 / 1000);
 	rng += held;
 	int previous_mode = mode;
-	// Wait for the queued black frame before swapping maps. Likewise an
-	// attack can only advance once its previous pose has been displayed.
-	if (queued_scene && (door_busy() || (mode == BATTLE && playing_attack()))) {
+	if (mode == ENTER_BATTLE) {
+		// Consume held buttons here. Do not reroll encounters, run hooks again
+		// or skip a send-out before its first displayed frame.
+		prior = held;
+		for (auto &until : ability_until) {
+			if (until >= frame) {
+				++until;
+			}
+		}
+		// Bound the wait even if no swap-only refresh was available.
+		if (!queued_scene && (!needs_entry() || frame - entry_start >= 120)) {
+			mode = BATTLE;
+		}
+	} else if (queued_scene && (door_busy() || (mode == BATTLE && playing_attack()))) {
+		// Present the queued frame before swapping maps or advancing a move.
 		prior = held;
 	} else if (door_busy()) {
 		prior = held;
@@ -3024,6 +3037,11 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 	}
 	if (stream_error) {
 		return 0;
+	}
+	if (paired && mode == BATTLE && previous_mode != BATTLE && previous_mode != ENTER_BATTLE &&
+			phase == ARRIVE_FOE && needs_entry()) {
+		entry_start = frame;
+		mode = ENTER_BATTLE;
 	}
 	if (mode != BATTLE || phase != READY || menu != COMMAND || held) {
 		command_start = clock_ms;
@@ -3133,7 +3151,7 @@ int play(Pixel *upper, Pixel *lower, uint32_t held, int tx, int ty) {
 			}
 		} else if (mode == ATLAS) {
 			atlas();
-		} else if (mode != FIELD) {
+		} else if (mode != FIELD && mode != ENTER_BATTLE) {
 			inventory();
 		}
 	}

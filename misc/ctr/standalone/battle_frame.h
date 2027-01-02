@@ -35,6 +35,35 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Keep the battle's lane order. Repeated species share one mesh, but
+// a mixed group can need both texture banks and both portraits.
+template <int N>
+struct EntryRoster {
+	int ids[N];
+	uint8_t variants[N];
+
+	void add(int lane, int id, bool shiny) {
+		if (!id) {
+			return;
+		}
+		for (int i = 0; i < lane; ++i) {
+			if (ids[i] == id) {
+				lane = i;
+				break;
+			}
+		}
+		ids[lane] = id;
+		variants[lane] |= shiny ? 2 : 1;
+	}
+	int common(const EntryRoster &other) const {
+		int i = 0;
+		while (i < N && ids[i] == other.ids[i] && variants[i] == other.variants[i]) {
+			++i;
+		}
+		return i;
+	}
+};
+
 // A staged record is readable only after the worker has finished all
 // reads. Published data owns its memory until the last texture upload.
 struct EntryStream {
@@ -59,8 +88,14 @@ struct EntryStream {
 		length = size;
 		return true;
 	}
+	static unsigned window(unsigned remaining) {
+		return remaining < LIMIT ? remaining : LIMIT;
+	}
+	unsigned available(uint64_t at) const {
+		return data && at >= base && at - base < length ? length - unsigned(at - base) : 0;
+	}
 	bool read(uint64_t at, void *dst, unsigned bytes) const {
-		if (!data || bytes > length || at < base || at - base > length - bytes) {
+		if (!bytes || bytes > available(at)) {
 			return false;
 		}
 		memcpy(dst, data + unsigned(at - base), bytes);

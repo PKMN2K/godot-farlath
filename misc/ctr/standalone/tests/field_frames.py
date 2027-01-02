@@ -1,4 +1,4 @@
-"""Check uninterrupted D-pad walks and trainer entry on both screens of a lossless 60 Hz recording."""
+"""Check uninterrupted D-pad walks and battle entry on both screens of a lossless 60 Hz recording."""
 
 import argparse
 from pathlib import Path
@@ -55,20 +55,55 @@ def check_entry(upper, lower, start, end):
     return first, events[-1]
 
 
+def check_wild(upper, lower, start, end, pair=False):
+    """Check the last step, any camera push-in, both send-outs and arrival at Fight."""
+    if len(upper) != len(lower) or not 0 < start < end < len(upper):
+        raise ValueError("Supply matching LCD captures with a complete wild entry.")
+    changes = [i for i in range(start, end) if lower[i] != lower[i - 1]]
+    if len(changes) < 2 or end - changes[-1] < 10:
+        raise ValueError("Include both send-outs and the stable command menu.")
+    # The last map marker update can precede the first portrait. Work
+    # backwards from Fight, requiring a full uninterrupted progress run.
+    command = changes[-1]
+    first = command
+    for i in reversed(changes[:-1]):
+        if first - i != 2:
+            break
+        first = i
+    count = (command - first) // 2
+    # The arena lead has a 580 ms beat. The ordinary one has 670 ms.
+    expected = 46 if pair else 49
+    if abs(count - expected) > 1 or first - start < 10:
+        raise ValueError(f"Expected {expected} send-out frames and the last step, observed {count} frames.")
+    # Validate the whole upper window, including any cold loading period,
+    # not just the camera after the cut. Allow one partial image at each edge.
+    for i in range(start + (first - start) % 2, end - 1, 2):
+        if upper[i] == upper[i - 1] or upper[i] != upper[i + 1]:
+            raise ValueError(f"Expected a distinct upper image lasting two refreshes at {i}.")
+    return first, command
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("upper", type=Path)
     parser.add_argument("lower", type=Path)
     parser.add_argument("--walk", type=int, nargs=3, action="append", default=[], metavar=("START", "END", "TILES"))
     parser.add_argument("--entry", type=int, nargs=2, metavar=("START", "END"))
+    parser.add_argument("--wild", type=int, nargs=2, metavar=("START", "END"))
+    parser.add_argument("--pair", action="store_true", help="Expect the arena lead timing with --wild.")
     args = parser.parse_args()
-    if not args.walk and not args.entry:
-        parser.error("Supply --walk or --entry.")
+    if args.pair and not args.wild:
+        parser.error("--pair requires --wild.")
+    if not args.walk and not args.entry and not args.wild:
+        parser.error("Supply --walk, --entry or --wild.")
     try:
         top, bottom = read_hashes(args.upper), read_hashes(args.lower)
         for start, end, tiles in args.walk:
             first, stop = check_walk(top, bottom, start, end, tiles)
             print(f"{tiles} tiles, {7 * tiles} poses over {stop - first} refreshes, starting at {first}.")
+        if args.wild:
+            first, command = check_wild(top, bottom, *args.wild, args.pair)
+            print(f"Wild entry passed. First send-out at {first}, command at {command}.")
         if args.entry:
             first, command = check_entry(top, bottom, *args.entry)
             print(f"Both send-outs passed over {command - first} refreshes. Entry at {first}, command at {command}.")

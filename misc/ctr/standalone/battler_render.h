@@ -127,19 +127,32 @@ static bool prepare(int id) {
 	return true;
 }
 
-static C3D_Tex *texture_for(int id, const Unit &binding, bool shiny) {
-	if (!binding.image) {
-		return &paper;
+// A validated binding identifies the same storage for staged and
+// on-demand uploads. A shared normal/shiny image is allocated only once.
+struct TextureSource {
+	C3D_Tex &tex;
+	const Image &image;
+	uint64_t offset;
+	bool allocate() const {
+		return textureInit(&tex, image.w, image.h, 1, (GPU_TEXCOLOR)image.format) && tex.size == image.size();
 	}
+};
+static TextureSource texture_source(int id, const Unit &binding, bool shiny) {
 	Active &a = *active[id];
 	const unsigned key = binding.image - 1;
 	const Image *pair = a.view.images + key * 2;
 	unsigned bank = shiny && pair[0].start != pair[1].start;
 	const Image &im = pair[bank];
-	C3D_Tex &tex = a.palette[bank][key];
+	return { a.palette[bank][key], im, partner_data[id].material + a.view.h->pixels + im.start };
+}
+static C3D_Tex *texture_for(int id, const Unit &binding, bool shiny) {
+	if (!binding.image) {
+		return &paper;
+	}
+	const auto source = texture_source(id, binding, shiny);
+	C3D_Tex &tex = source.tex;
 	if (!tex.data) {
-		if (!textureInit(&tex, im.w, im.h, 1, (GPU_TEXCOLOR)im.format) ||
-				tex.size != im.size() || !stream_read(partner_data[id].material + a.view.h->pixels + im.start, tex.data, tex.size)) {
+		if (!source.allocate() || !stream_read(source.offset, tex.data, tex.size)) {
 			stream_error = true;
 			return nullptr;
 		}

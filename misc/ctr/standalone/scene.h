@@ -82,18 +82,21 @@ static bool partners_ready;
 static int partner_end;
 static void stage_entry();
 struct EntryPlan {
-	int ids[LANES];
+	EntryRoster<LANES> target;
 	enum Step { READ,
 		MESH,
-		INDEX,
-		TEXTURES,
+		MATERIAL,
 		PORTRAIT,
+		TEXTURES,
+		WEIGHTS,
+		INDEX,
 		BOUNDS } step;
-	int lane;
-	unsigned used;
+	int lane, face;
+	unsigned used, binding, copied;
 	bool active, failed;
 };
 static EntryPlan entry_plan;
+static int entry_start;
 typedef struct {
 	const TrainerClip *clip;
 	float sample;
@@ -353,7 +356,7 @@ static void render_summary();
 
 static bool can_stage_entry() {
 	return !stream_error && render_fps == 30 && paged_world && last_art > art_count && !door_busy() &&
-			(mode == FIELD || mode == FIELD_MENU || (mode == TITLE && !cover) || mode == APPROACH || (mode == MESSAGE && follow == BATTLE));
+			(mode == ENTER_BATTLE || mode == FIELD || mode == FIELD_MENU || (mode == TITLE && !cover) || mode == APPROACH || (mode == MESSAGE && follow == BATTLE));
 }
 static void begin_scene(void) {
 	C3D_FrameBegin(0);
@@ -470,7 +473,7 @@ static uint32_t ink_normal(const Vertex *v) {
 	float amount = unit * (.83f - .17f * y * unit);
 	return ink_vector(pt(x * amount, y * amount, z * amount));
 }
-static int prepare_mesh(int id, C3D_Tex *material) {
+static bool begin_mesh(int id, C3D_Tex *material) {
 	const Art *a = art + id;
 	Mesh *m = meshes + id;
 	m->tex = material ? material : sheet(id, a);
@@ -491,7 +494,12 @@ static int prepare_mesh(int id, C3D_Tex *material) {
 	m->idle_radius = -1.f;
 	m->radius = m->center_x = m->center_z = 0;
 	m->height = a->count ? 0.f : (float)a->h / max2(a->w, a->h);
-	for (int k = 0; k < a->count; k++) {
+	return true;
+}
+static void mesh_faces(int id, int first, int stop) {
+	const Art *a = art + id;
+	Mesh *m = meshes + id;
+	for (int k = first; k < stop; ++k) {
 		const Face *f = a->faces + k;
 		float bright = f->light / 256.f;
 		uint32_t color = light(0xffffff, bright);
@@ -513,6 +521,9 @@ static int prepare_mesh(int id, C3D_Tex *material) {
 			vertex(pt(v->x / 1024.f, v->y / 1024.f, v->z / 1024.f), ((v->u & TEXEL_MASK) + .5f) / a->w, ((v->v & TEXEL_MASK) + .5f) / a->h, rgba);
 		}
 	}
+	if (stop < a->count) {
+		return;
+	}
 	m->n = cursor3d - m->start;
 	if (m->n) {
 		// Average the rendered vertices so a long, narrow tail does
@@ -521,7 +532,13 @@ static int prepare_mesh(int id, C3D_Tex *material) {
 		m->center_x /= 1024.f * m->n;
 		m->center_z /= 1024.f * m->n;
 	}
-	return 1;
+}
+static bool prepare_mesh(int id, C3D_Tex *material) {
+	if (!begin_mesh(id, material)) {
+		return false;
+	}
+	mesh_faces(id, 0, art[id].count);
+	return true;
 }
 
 static void release_texture(int id) {
@@ -1853,8 +1870,12 @@ static void world_view(void) {
 		float offset = walk.view.shift / 18.f;
 		float back = offset * sinf(pitch);
 		float pan = mode == FISHING ? cast_fraction() * fishing.distance * .38f : 0;
+		// Only a cold entry needs a push-in. Continue rendering the live
+		// scene while the worker reads, without advancing the battle clock.
+		const float elapsed = mode == ENTER_BATTLE ? float(frame - entry_start + 1) : 0.f;
+		const float zoom = 1.f + .72f * elapsed / (elapsed + 22.f);
 		pose(walk.focus_x + pan * face_dx[face] - back * sinf(orbit), height + offset * cosf(pitch), walk.focus_z + pan * face_dz[face] - back * cosf(orbit),
-				orbit, pitch, walk.view.distance / 18.f, 3.73205081f);
+				orbit, pitch, walk.view.distance / 18.f, 3.73205081f * zoom);
 	}
 	// Reserve geometry for the lead and interface even on saturated maps.
 	int reserve = motions[player].bones ? max2(12500, meshes[player].n + 6) : 12500;
@@ -2097,12 +2118,8 @@ static void impact(float a, Point from, Point to, float height) {
 	}
 }
 #include "arena_scene.h"
-static void drop_partners(void) {
-	cancel_entry();
-	entry_plan = {};
-	battle_poses.clear();
-	release_move_texture();
-	for (int i = 0; i < LANES; i++) {
+static void release_partners_from(int lane) {
+	for (int i = lane; i < LANES; i++) {
 		int id = previous[i];
 		if (id) {
 			Battler::release(id);
@@ -2112,6 +2129,13 @@ static void drop_partners(void) {
 		}
 	}
 	partners_ready = false;
+}
+static void drop_partners(void) {
+	cancel_entry();
+	entry_plan = {};
+	battle_poses.clear();
+	release_move_texture();
+	release_partners_from(0);
 }
 static Influence *partner_weights;
 static bool reserve_partners(const int (&ids)[LANES]) {
@@ -2133,10 +2157,10 @@ static bool reserve_partners(const int (&ids)[LANES]) {
 
 	return true;
 }
-static bool load_partner(int id, unsigned used) {
-	if (!load_art(id) || !prepare_mesh(id, partner_data[id].material_bytes ? &paper : nullptr) || !Battler::prepare(id)) {
-		return false;
-	}
+static bool load_partner_mesh(int id) {
+	return load_art(id) && prepare_mesh(id, partner_data[id].material_bytes ? &paper : nullptr) && Battler::prepare(id);
+}
+static bool load_partner_weights(int id, unsigned used) {
 	TrainerMotion &rig = motions[id];
 	if (rig.bones) {
 		int n = 3 * art[id].count;
@@ -2172,40 +2196,102 @@ static void index_partner(int id) {
 		index_pose_corners(mesh.pose_source, stream + mesh.start, motions[id].weights, mesh.n, mesh.normals);
 	}
 }
-static void distinct_partners(int (&ids)[LANES]) {
-	for (int i = 0; i < LANES; i++) {
-		for (int j = 0; j < i; j++) {
-			if (ids[i] == ids[j]) {
-				ids[i] = 0;
+// The live roster is authoritative once battle logic has resolved the
+// encounter, including guest slots, fainted reserves and shiny variants.
+static EntryRoster<LANES> battle_roster(bool group, int near_id, int far_id) {
+	EntryRoster<LANES> target = {};
+	if (group) {
+		for (int i = 0; i < LANES; ++i) {
+			const Unit &u = *unit_at(i);
+			if (u.index >= 0) {
+				target.add(i, species[u.p.id].art, u.p.training.shiny);
+			}
+		}
+	} else {
+		target.add(0, species[near_id].art, lead.training.shiny);
+		if (far_id >= 0) {
+			target.add(1, species[far_id].art, enemy.training.shiny);
+		}
+	}
+	return target;
+}
+
+static bool needs_entry() {
+	if (!paged_world || last_art <= art_count || visible_map != game.map || door_busy()) {
+		return false;
+	}
+	const auto target = battle_roster(arena_active, lead.id, enemy.id);
+	if (!entry_plan.active || entry_plan.target.common(target) != LANES) {
+		return true;
+	}
+	// A failed speculative job must still use the checked demand loader.
+	return !partners_ready && !entry_plan.failed;
+}
+
+static void plan_entry(const EntryRoster<LANES> &target) {
+	EntryPlan &plan = entry_plan;
+	const int common = plan.active ? plan.target.common(target) : 0;
+	if (plan.active && common == LANES) {
+		return; // Keep the current worker and its partially assembled lane.
+	}
+	const int keep = plan.failed ? 0 : min2(common, plan.lane);
+	if (!keep) {
+		drop_partners();
+	} else {
+		// Mesh storage is contiguous. Retain the complete matching prefix,
+		// then rebuild the suffix where the first prediction diverged.
+		cancel_entry();
+		release_partners_from(keep);
+		plan = {};
+		plan.lane = keep;
+	}
+	plan.active = true;
+	plan.target = target;
+	partner_end = staticEnd;
+	int vertices = staticEnd;
+	for (int id : target.ids) {
+		if (!id) {
+			continue;
+		}
+		vertices += art[id].count * 3;
+		if (id <= art_count || vertices > 300000) {
+			plan.failed = true;
+			return;
+		}
+	}
+	if (!reserve_partners(target.ids)) {
+		plan.failed = true;
+		return;
+	}
+	// realloc can move the shared weights when an unexpected guest joins.
+	for (int i = 0; i < keep; ++i) {
+		const int id = previous[i];
+		if (id) {
+			partner_end += meshes[id].n;
+			if (motions[id].bones) {
+				motions[id].weights = partner_weights + plan.used;
+				plan.used += meshes[id].n;
 			}
 		}
 	}
 }
-// Stage the lead and the closest unbeaten trainer without advancing
-// the encounter, the idle clocks or the RNG. Use the existing battle
-// range after the fixed map vertices, ahead of dynamic field geometry.
-static void stage_entry() {
-	cursor3d = staticEnd;
-	vertexLimit = CAPACITY - 6;
+
+// Predict only during field play. Never roll a spawn or alter the RNG.
+static bool predict_entry(EntryRoster<LANES> &target) {
 	const Map &map = maps[game.map];
 	int trainer = -1, distance = INT_MAX;
-	if (mode == MESSAGE) {
-		trainer = trainer_id;
-	} else {
-		for (int i = 0; i < map.n; ++i) {
-			const Event &v = map.events[i];
-			if (v.kind != TRAINER || game.won[v.ref]) {
-				continue;
-			}
-			int d = abs(game.x - v.x) + abs(game.y - v.y);
-			if (d < distance) {
-				distance = d;
-				trainer = v.ref;
-			}
+	for (int i = 0; i < map.n; ++i) {
+		const Event &v = map.events[i];
+		if (v.kind != TRAINER || game.won[v.ref]) {
+			continue;
+		}
+		const int d = abs(game.x - v.x) + abs(game.y - v.y);
+		if (d < distance) {
+			distance = d;
+			trainer = v.ref;
 		}
 	}
-	int ids[LANES] = {};
-	ids[0] = species[lead.id].art;
+	target.add(0, species[lead.id].art, lead.training.shiny);
 	if (trainer >= 0) {
 		const Trainer &rival = trainers[trainer];
 		const int lanes = advanced ? (rival.triples ? 3 : rival.pairs ? 2
@@ -2213,11 +2299,11 @@ static void stage_entry() {
 								   : 1;
 		for (int i = 1, k = 1; i < team_size() && k < lanes; ++i) {
 			if (roster.team[i].hp) {
-				ids[k++] = species[roster.team[i].id].art;
+				target.add(k++, species[roster.team[i].id].art, roster.team[i].training.shiny);
 			}
 		}
 		for (int i = 0; i < lanes && i < rival.n; ++i) {
-			ids[(advanced ? FOES : 1) + i] = species[rival.party[i].id].art;
+			target.add((advanced ? FOES : 1) + i, species[rival.party[i].id].art, false);
 		}
 	} else if (map.ne) {
 		// Pick the most frequent local encounter without rolling a spawn.
@@ -2227,34 +2313,80 @@ static void stage_entry() {
 				best = i;
 			}
 		}
-		ids[advanced ? FOES : 1] = species[map.wild[best].id].art;
+		target.add(advanced ? FOES : 1, species[map.wild[best].id].art, false);
 	} else {
+		return false;
+	}
+	return true;
+}
+
+// Large material packets can span several windows. Never expose a partially
+// filled texture to the renderer. Only the main thread owns the GPU memory.
+static bool stage_textures(int id, unsigned variants, uint64_t end) {
+	EntryPlan &plan = entry_plan;
+	const auto &view = Battler::active[id]->view;
+	unsigned budget = 2u << 20;
+	while (plan.binding < view.h->surfaces * 6) {
+		const auto &u = view.surfaces[plan.binding / 6].unit[plan.binding / 2 % 3];
+		const unsigned bank = plan.binding % 2;
+		if (u.image && (variants & (1u << bank))) {
+			const auto source = Battler::texture_source(id, u, bank);
+			auto &tex = source.tex;
+			const bool fresh = !tex.data;
+			// A nonzero offset is owned by this binding until it is complete.
+			// Earlier bindings can reference the same image.
+			if (plan.copied || fresh) {
+				const uint64_t at = source.offset + plan.copied;
+				const unsigned available = entry_stream.available(at);
+				if (!available) {
+					entry_stream.clear();
+					return entry_read.start(at, EntryStream::window(end - at));
+				}
+				if (fresh && !source.allocate()) {
+					return false;
+				}
+				unsigned count = tex.size - plan.copied;
+				if (count > available) {
+					count = available;
+				}
+				if (count > budget) {
+					count = budget;
+				}
+				memcpy(static_cast<uint8_t *>(tex.data) + plan.copied, entry_stream.data + unsigned(at - entry_stream.base), count);
+				plan.copied += count;
+				budget -= count;
+				if (plan.copied != tex.size) {
+					return true;
+				}
+				C3D_TexFlush(&tex);
+				plan.copied = 0;
+			}
+		}
+		++plan.binding;
+		if (!budget) {
+			return true;
+		}
+	}
+	plan.binding = 0;
+	plan.step = EntryPlan::WEIGHTS;
+	return true;
+}
+
+static void stage_entry() {
+	cursor3d = staticEnd;
+	vertexLimit = CAPACITY - 6;
+	EntryRoster<LANES> target = {};
+	if (mode == ENTER_BATTLE || mode == MESSAGE) {
+		target = battle_roster(arena_active, lead.id, enemy.id);
+	} else if (!predict_entry(target)) {
 		if (entry_plan.active) {
 			drop_partners();
 		}
 		return;
 	}
-	distinct_partners(ids);
+	plan_entry(target);
 	EntryPlan &plan = entry_plan;
-	if (!plan.active || memcmp(plan.ids, ids, sizeof ids)) {
-		drop_partners();
-		plan.active = true;
-		memcpy(plan.ids, ids, sizeof ids);
-		int vertices = staticEnd;
-		for (int id : ids) {
-			if (!id) {
-				continue;
-			}
-			vertices += art[id].count * 3;
-			if (id <= art_count || !partner_data[id].material_bytes || vertices > 300000) {
-				plan.failed = true;
-			}
-		}
-		if (!plan.failed && !reserve_partners(ids)) {
-			plan.failed = true;
-		}
-		partner_end = staticEnd;
-	}
+	const auto &ids = target.ids;
 	if (plan.failed || entry_read.discard) {
 		return;
 	}
@@ -2271,71 +2403,84 @@ static void stage_entry() {
 	}
 	const int id = ids[plan.lane];
 	const PartnerData &d = partner_data[id];
-	const bool shiny = plan.lane == 0 && lead.training.shiny;
+	const unsigned variants = target.variants[plan.lane];
+	const unsigned mesh_bytes = pixel_bytes(art + id) * (1 + d.shiny_portrait) + art[id].count * sizeof(Face);
+	const unsigned weight_bytes = motions[id].bones ? 3 * art[id].count * sizeof(Influence) : 0;
+	const unsigned bytes = mesh_bytes + d.material_bytes + weight_bytes;
 	bool ok = true;
-	switch (plan.step) {
-		case EntryPlan::READ: {
-			const unsigned bytes = d.material + d.material_bytes - d.start + (motions[id].bones ? 3 * art[id].count * sizeof(Influence) : 0);
-			if (entry_read.thread) {
-				if (!entry_read.poll()) {
-					return;
-				}
-				ok = entry_stream.data && entry_stream.base == d.start && entry_stream.length == bytes;
-			} else {
-				if (entry_read.start(d.start, bytes)) {
-					return;
-				}
-				ok = false;
-			}
-			plan.step = EntryPlan::MESH;
-			break;
+	if (entry_read.thread) {
+		if (!entry_read.poll()) {
+			return;
 		}
-		case EntryPlan::MESH: {
-			previous[plan.lane] = id;
-			ok = load_partner(id, plan.used);
-			if (motions[id].bones) {
-				plan.used += 3 * art[id].count;
-			}
-			partner_end = cursor3d;
-			plan.step = EntryPlan::INDEX;
-			break;
-		}
-		case EntryPlan::INDEX:
-			if (motions[id].weights) {
-				index_partner(id);
-			}
-			plan.step = EntryPlan::TEXTURES;
-			break;
-		case EntryPlan::TEXTURES: {
-			const auto &view = Battler::active[id]->view;
-			for (unsigned i = 0; ok && i < view.h->surfaces; ++i) {
-				for (const auto &u : view.surfaces[i].unit) {
-					if (!Battler::texture_for(id, u, shiny)) {
-						ok = false;
-						break;
+		ok = entry_stream.data != nullptr;
+	}
+	if (ok) {
+		switch (plan.step) {
+			case EntryPlan::READ:
+				ok = entry_read.start(d.start, EntryStream::window(bytes));
+				plan.step = EntryPlan::MESH;
+				break;
+			case EntryPlan::MESH: {
+				// Keep the growing immutable range ahead of dynamic field draws.
+				// Refresh the single raw mesh view if another portrait used it.
+				previous[plan.lane] = id;
+				ok = load_art(id) && (plan.face || begin_mesh(id, d.material_bytes ? &paper : nullptr));
+				if (ok) {
+					int stop = min2(art[id].count, plan.face + 2400);
+					mesh_faces(id, plan.face, stop);
+					partner_end = cursor3d;
+					plan.face = stop;
+					if (stop == art[id].count) {
+						plan.face = 0;
+						plan.step = EntryPlan::MATERIAL;
 					}
 				}
+				break;
 			}
-			plan.step = EntryPlan::PORTRAIT;
-			break;
+			case EntryPlan::MATERIAL:
+				ok = Battler::prepare(id);
+				plan.step = EntryPlan::PORTRAIT;
+				break;
+			case EntryPlan::PORTRAIT:
+				ok = (!(variants & 1) || cached_portrait(id, 69, -1, false)) &&
+						(!(variants & 2) || cached_portrait(id, 69, -1, true));
+				plan.step = Battler::active[id] ? EntryPlan::TEXTURES : EntryPlan::WEIGHTS;
+				break;
+			case EntryPlan::TEXTURES:
+				ok = stage_textures(id, variants, d.start + bytes);
+				break;
+			case EntryPlan::WEIGHTS:
+				if (weight_bytes && entry_stream.available(d.weights) < weight_bytes) {
+					entry_stream.clear();
+					ok = entry_read.start(d.weights, weight_bytes);
+					break;
+				}
+				ok = load_partner_weights(id, plan.used);
+				if (weight_bytes) {
+					plan.used += 3 * art[id].count;
+				}
+				entry_stream.clear();
+				plan.step = EntryPlan::INDEX;
+				break;
+			case EntryPlan::INDEX:
+				if (motions[id].weights) {
+					index_partner(id);
+				}
+				plan.step = EntryPlan::BOUNDS;
+				break;
+			case EntryPlan::BOUNDS:
+				idle_bounds(id);
+				++plan.lane;
+				plan.step = EntryPlan::READ;
+				break;
 		}
-		case EntryPlan::PORTRAIT:
-			ok = cached_portrait(id, 69, -1, shiny);
-			entry_stream.clear();
-			plan.step = EntryPlan::BOUNDS;
-			break;
-		case EntryPlan::BOUNDS:
-			idle_bounds(id);
-			++plan.lane;
-			plan.step = EntryPlan::READ;
-			break;
 	}
 	if (!ok || stream_error) {
 		// A speculative failure is not a missing-content error. Retry on demand.
 		stream_error = false;
 		drop_partners();
 		plan.active = plan.failed = true;
-		memcpy(plan.ids, ids, sizeof ids);
+		plan.target = target;
 		cursor3d = staticEnd;
 		return;
 	}
@@ -2343,21 +2488,8 @@ static void stage_entry() {
 // Reserve the immutable field geometry. Reuse the next range until the
 // combatants change or a field frame uses that range for scenery.
 static bool prepare_partners(bool group, int near_id, int far_id) {
-	int ids[LANES] = { 0 };
-	if (group) {
-		for (int k = 0; k < LANES; k++) {
-			const Unit *u = unit_at(k);
-			if (u->index >= 0) {
-				ids[k] = species[u->p.id].art;
-			}
-		}
-	} else {
-		ids[0] = species[near_id].art;
-		if (far_id >= 0) {
-			ids[1] = species[far_id].art;
-		}
-	}
-	distinct_partners(ids);
+	const auto target = battle_roster(group, near_id, far_id);
+	const auto &ids = target.ids;
 	if (partners_ready && !memcmp(ids, previous, sizeof ids)) {
 		entry_plan = {};
 		cursor3d = partner_end;
@@ -2380,7 +2512,7 @@ static bool prepare_partners(bool group, int near_id, int far_id) {
 			return false;
 		}
 		previous[i] = id;
-		if (!load_partner(id, used)) {
+		if (!load_partner_mesh(id) || !load_partner_weights(id, used)) {
 			drop_partners();
 			return false;
 		}
