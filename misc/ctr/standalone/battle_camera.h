@@ -427,6 +427,7 @@ static void fit_attack(float u) {
 			float front = camSin * x + camRight * z;
 			float side = camRight * x - camSin * z;
 			float up = camCos * y - camElev * front;
+			// Keep the two maxima inline in the per-corner projection loop.
 			float horizontal = .6f * fabsf(side), vertical = fabsf(up);
 			float extent = cameraLens * (horizontal > vertical ? horizontal : vertical) / .93f;
 			float required = camCos * front + camElev * y + extent;

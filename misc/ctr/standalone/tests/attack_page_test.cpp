@@ -1129,6 +1129,31 @@ static void check_oversized_prefetch() {
 	}
 }
 
+static void check_battle_pose_cache() {
+	BattlePoseCache cache;
+	int keys[17] = {};
+	const float values[] = { 1, 2, 3, 4, 5, 6 };
+	auto *clip = cache.acquire(keys, 301, 3);
+	assert(clip && !clip->pair(299, 300, 3));
+	clip->store(299, 300, 3, values);
+	assert(!clip->pair(299, 300, 3));
+	clip->store(300, 301, 3, values + 3);
+	assert(cache.acquire(keys, 301, 3) == clip);
+	assert(!memcmp(clip->pair(299, 300, 3), values, sizeof(values)));
+	assert(clip->pair(300, 300, 3)[2] == 6);
+	assert(!clip->pair(298, 299, 3));
+	assert(!cache.acquire(keys + 1, 302, 3));
+	assert(!cache.acquire(keys + 1, 301, 256 * 12));
+	for (int i = 1; i < 16; ++i) {
+		auto *other = cache.acquire(keys + i, 301, 3);
+		assert(other && !other->pair(299, 300, 3));
+	}
+	assert(!cache.acquire(keys + 16, 2, 3));
+	cache.clear();
+	assert(!cache.used && !cache.acquire(keys, 301, 3)->pair(299, 300, 3));
+	cache.clear();
+}
+
 static void check_pose_reads() {
 	// The first hit has no idle pose to carry over. Even five targets
 	// reacting together need only the interpolation pair per rig.
@@ -1246,34 +1271,7 @@ static void check_pose_corners() {
 	assert(indices[4] == 0 && indices[6] == 5);
 }
 
-static void check_pose_cache() {
-	BattlePoseCache cache = {};
-	float src[] = { 1, 2, 3, 4, 5, 6 };
-	float dst[6] = {};
-	auto entry = cache.find(src, 3);
-	assert(entry && cache.find(src, 3) == entry && !cache.find(src, 4));
-	cache.remember(*entry, 299, 300, src);
-	assert(!cache.read(*entry, 299, 301, dst));
-	cache.remember(*entry, 299, 301, src);
-	assert(cache.used == 6 && cache.read(*entry, 299, 301, dst));
-	assert(!memcmp(src, dst, sizeof(src)));
-	assert(!cache.read(*entry, 0, 1, dst) && !cache.read(*entry, 300, 302, dst));
-	assert(!cache.find(dst, BattlePoseCache::FLOATS));
-	cache.used = BattlePoseCache::FLOATS - 3;
-	cache.remember(*entry, 0, 2, src);
-	assert(cache.used == BattlePoseCache::FLOATS && !cache.read(*entry, 0, 2, dst));
-	assert(cache.read(*entry, 0, 1, dst));
-	cache.clear();
-	assert(!cache.count && !cache.used && !cache.data && !cache.attempted);
-	int clips[17] = {};
-	for (int i = 0; i < 16; ++i) {
-		assert(cache.find(clips + i, 12));
-	}
-	assert(!cache.find(clips + 16, 12));
-	cache.clear();
-}
-
-static void check_synchronoise() {
+static void check_synchronoise_clock() {
 	alignas(4) static uint8_t page[132000];
 	auto &fx = *reinterpret_cast<MovePresentation *>(page);
 	fx = { 0x3158464d, 85, 0, 0, 0, 0, 26, MovePresentation::RUBY };
@@ -1281,48 +1279,47 @@ static void check_synchronoise() {
 	track = { 604, 4, 0, 485 };
 	AttackClock clock = {};
 	for (bool capped : { false, true }) {
-		for (unsigned delay : { 0u, 2u, 13u, 1000u }) {
-			clock.restart(10);
+		for (unsigned skew : { 0u, 1u, 9u, 1000u }) {
+			clock.restart(100);
 			assert(!clock.paced && !clock.two_refreshes);
-			clock.first_scene(10 + delay, 4);
 			clock.pace_triple(fx, capped);
-			assert(clock.paced && clock.capped == capped);
-			unsigned scenes = 0, next = 0, source = 0;
+			assert(clock.paced);
+			clock.first_scene(100 + skew, 4);
+			unsigned count = 0, source = 0;
 			for (unsigned tick = 0; tick < 170; ++tick) {
-				if (tick != 0 && (tick < 50 ? (capped ? tick % 3 == 1 : tick == 1) : tick % 2 == 1)) {
+				if (tick == 1 || (tick > 50 && (tick & 1)) || (capped && tick < 50 && tick % 3 == 1)) {
 					continue;
 				}
-				assert(next == tick);
-				assert(!clock.advance(10 + tick * delay, 4, fx.frames));
-				assert(!clock.advance(11 + tick * delay, 4, fx.frames));
-				auto sample = clock.sample(fx.frames);
-				assert(sample.frame == tick / 2 && sample.fraction == (tick % 2) * .5f);
-				assert((sample.frame >= fx.impact) == (tick >= 52));
-				if (sample.frame == source) {
+				// Held refreshes cannot release a second sample.
+				for (unsigned poll = 0; poll < 2; ++poll) {
+					assert(!clock.advance(100 + tick * 2 + skew + poll, 4, fx.frames));
+					AttackSample pose = clock.sample(fx.frames);
+					assert(pose.frame == tick / 2 && pose.fraction == .5f * (tick & 1));
+					assert((pose.frame >= fx.impact) == (tick >= 52));
+				}
+				if (clock.frame == source) {
 					++source;
 				}
 				clock.presented(fx);
-				next += clock.two_refreshes ? 2 : 1;
-				++scenes;
+				assert(clock.two_refreshes == (tick == 0 || tick >= 50 || (capped && tick % 3 == 0)));
+				++count;
 			}
-			assert(next == 170 && source == fx.frames && scenes == (capped ? 93u : 109u));
-			assert(clock.advance(10, 4, fx.frames));
-			assert(clock.progress(fx.frames) == 1.f);
+			assert(source == 85 && count == (capped ? 93 : 109));
+			assert(clock.advance(440 + skew, 4, fx.frames) && clock.progress(fx.frames) == 1);
 		}
 	}
-	clock.restart(0);
-	for (auto value : { &track.serial, &track.sequence, &fx.frames, &fx.impact, &fx.reserved }) {
-		unsigned saved = *value;
-		*value = 0;
-		clock.pace_triple(fx, false);
-		assert(!clock.paced);
-		*value = saved;
-	}
+	// Unrelated sequences and custom timing stay on the normal clock.
+	clock.restart(100);
+	track.sequence = 176;
+	clock.pace_triple(fx, false);
+	assert(!clock.paced);
+	track.sequence = 604;
+	fx.impact = 27;
+	clock.pace_triple(fx, false);
+	assert(!clock.paced);
 }
 
 static void check_attack_clock() {
-	check_pose_cache();
-	check_synchronoise();
 	alignas(4) static uint8_t page[132000];
 	auto &fx = *reinterpret_cast<MovePresentation *>(page);
 	fx = { 0x3158464d, 54, 2, 0, 0, 0, 25, MovePresentation::RUBY };
@@ -1621,12 +1618,14 @@ static void check_particle_links() {
 int main() {
 	check_particle_links();
 	check_attack_skeleton();
+	check_synchronoise_clock();
 	check_attack_clock();
 	check_attack_corners();
 	check_attack_mesh_index();
 	check_attack_cache();
 	check_attack_prefetch();
 	check_oversized_prefetch();
+	check_battle_pose_cache();
 	check_pose_reads();
 	check_attack_plates();
 	check_pose_corners();

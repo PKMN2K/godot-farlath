@@ -53,71 +53,58 @@ struct PoseRead {
 	}
 };
 
-// Retain only validated samples that a triple battle actually read.
-// Each nonzero entry is a one-based float offset into the shared pool.
+// A triple can revisit an idle clip at several offsets as HP changes,
+// or use the same attack on consecutive lanes. Keep only samples already
+// fetched and validated by the normal streaming path. No eager ROM reads.
 struct BattlePoseCache {
-	static constexpr int FLOATS = 2 * 1024 * 1024 / sizeof(float);
-	struct Entry {
-		const void *clip;
-		int stride;
-		int offsets[301];
+	static constexpr unsigned CAPACITY = 2 * 1024 * 1024;
+	struct Clip {
+		const void *key;
+		float *data;
+		bool ready[301];
+
+		const float *pair(int first, int second, int stride) const {
+			return ready[first] && ready[second] ? data + first * stride : nullptr;
+		}
+		void store(int first, int end, int stride, const float *src) {
+			memcpy(data + first * stride, src, (end - first) * stride * sizeof(float));
+			for (int i = first; i < end; ++i) {
+				ready[i] = true;
+			}
+		}
 	};
-	Entry entries[16];
-	float *data;
-	int count, used;
-	bool attempted;
+	Clip clips[16] = {};
+	unsigned used = 0;
 
+	Clip *acquire(const void *key, unsigned samples, unsigned stride) {
+		for (Clip &clip : clips) {
+			if (clip.key == key) {
+				return clip.data ? &clip : nullptr;
+			}
+			if (!clip.key) {
+				if (!samples || samples > sizeof(clip.ready) / sizeof(bool) || !stride || stride > (CAPACITY - used) / sizeof(float) / samples) {
+					return nullptr;
+				}
+				unsigned bytes = samples * stride * sizeof(float);
+				clip.key = key;
+				clip.data = static_cast<float *>(malloc(bytes));
+				if (!clip.data) {
+					return nullptr;
+				}
+				used += bytes;
+				return &clip;
+			}
+		}
+		return nullptr;
+	}
 	void clear() {
-		free(data);
-		data = nullptr;
-		count = used = 0;
-		attempted = false;
-	}
-
-	Entry *find(const void *clip, int stride) {
-		for (int i = 0; i < count; ++i) {
-			if (entries[i].clip == clip) {
-				return entries[i].stride == stride ? entries + i : nullptr;
+		for (Clip &clip : clips) {
+			if (clip.key) {
+				free(clip.data);
+				clip = {};
 			}
 		}
-		if (!attempted) {
-			attempted = true;
-			data = static_cast<float *>(malloc(FLOATS * sizeof(float)));
-		}
-		if (!data || count == 16 || !clip || stride < 1 || stride > FLOATS - used) {
-			return nullptr;
-		}
-		entries[count] = { clip, stride, {} };
-		return entries + count++;
-	}
-
-	bool read(const Entry &entry, int from, int end, float *dst) const {
-		if (from < 0 || end > 301 || from >= end) {
-			return false;
-		}
-		for (int i = from; i < end; ++i) {
-			int offset = entry.offsets[i];
-			if (!offset) {
-				return false;
-			}
-			memcpy(dst, data + (offset - 1), entry.stride * sizeof(float));
-			dst += entry.stride;
-		}
-		return true;
-	}
-
-	void remember(Entry &entry, int from, int end, const float *src) {
-		if (from < 0 || end > 301 || from >= end) {
-			return;
-		}
-		for (int i = from; i < end; ++i) {
-			if (!entry.offsets[i] && entry.stride <= FLOATS - used) {
-				memcpy(data + used, src, entry.stride * sizeof(float));
-				entry.offsets[i] = used + 1;
-				used += entry.stride;
-			}
-			src += entry.stride;
-		}
+		used = 0;
 	}
 };
 
