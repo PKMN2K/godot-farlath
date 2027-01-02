@@ -205,7 +205,7 @@ static void arena_scene(int start, float t, bool field, uint32_t ground) {
 	draw_impacts();
 	if (phase == AFTER_MOVE && active_presentation && fight.actor >= 0 && fight.actor < LANES && (fight.hit || active_presentation->ruby())) {
 		int i = fight.actor;
-		const auto need = active_presentation->ruby() ? active_presentation->contacts(attack_clock.frame) : MovePresentation::Contacts{ true, false, false };
+		const auto need = active_presentation->ruby() ? attack_cues.prepare(*active_presentation, attack_clock.sample(active_presentation->frames), attack_generation) : AttackCueList::Contacts{ true, false, false };
 		AttackAnchor source = attack_contact(unit_at(i)->p.id, poses[i], scale[i], x[i], y[i], z[i], angle[i], need.surface, need.muzzle);
 		// Field effects may succeed without hitting a particular lane.
 		unsigned recipients = fight.hit ? fight.hit : 1u << i;

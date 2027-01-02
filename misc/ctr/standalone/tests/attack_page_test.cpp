@@ -310,11 +310,15 @@ static void test_particle_motion() {
 	assert(!fx.valid(bytes)); // ORF4 cannot reinterpret the old key pairs.
 	fx.reserved = MovePresentation::DIMENSIONS;
 	assert(fx.moving() && fx.dimensions() && fx.valid(bytes) && run.sized() && !run.field());
-	assert(!fx.contacts(1).repeat && fx.contacts(2).repeat && !fx.contacts(24).repeat);
-	assert(fx.contacts(2).surface && !fx.contacts(2).muzzle);
+	AttackCueList list;
+	auto contacts = [&](unsigned frame) { return list.prepare(fx, { frame, .5f }, 1); };
+	assert(!contacts(1).repeat && contacts(2).repeat && !contacts(24).repeat);
+	assert(!contacts(15).repeat && !list.count); // Expired before the cue ends.
+	assert(contacts(14).repeat && list.count == 1);
+	assert(contacts(2).surface && !contacts(2).muzzle);
 	run.enabled = ParticleRun::FIELD | ParticleRun::DIMENSIONS;
 	assert(fx.valid(bytes) && run.field());
-	assert(!fx.contacts(2).repeat && !fx.contacts(2).surface && !fx.contacts(2).muzzle);
+	assert(!contacts(2).repeat && !contacts(2).surface && !contacts(2).muzzle);
 	for (unsigned flag : { 4u, 7u, 8u, 9u, 0xffffu }) {
 		run.enabled = flag;
 		assert(!fx.valid(bytes));
@@ -775,6 +779,45 @@ static void test_native_curves() {
 	assert(!fx.valid(bytes - sizeof(*b)));
 	tracks = {};
 	assert(fx.valid(bytes - sizeof(*b)));
+}
+
+static void test_active_cues() {
+	alignas(4) static uint8_t page[134000];
+	auto &fx = *reinterpret_cast<MovePresentation *>(page);
+	fx = { 0x3158464d, 8, 4, 0, 0, 0, 1, MovePresentation::PARTICLES };
+	auto *cue = const_cast<MoveCue *>(fx.cues());
+	*const_cast<AttackTrack *>(fx.track()) = { 152, 4, 26, 33 };
+	auto *run = const_cast<ParticleRun *>(fx.runs());
+	auto *birth = const_cast<ParticleBirth *>(fx.births());
+	for (unsigned i = 0; i < 4; ++i) {
+		cue[i] = { 0, 8, 0, 1, 0, 0, 1, 0, 0x4d010012 };
+		run[i].first = i;
+		run[i].count = 1;
+		run[i].enabled = ParticleRun::ATTACHED;
+		birth[i] = { 0, 8, 128, {}, 0 };
+	}
+	cue[0].start = 6;
+	run[2].enabled = ParticleRun::FIELD;
+	birth[1].born = 2;
+	birth[1].life = 1;
+	assert(fx.valid(reinterpret_cast<const uint8_t *>(birth + 4) - page));
+
+	AttackCueList list;
+	assert(list.prepare(fx, { 1, .99f }, 1).repeat);
+	assert(list.size(true) == 2 && list.size(false) == 1);
+	assert(list.entry(true, 0).index == 2 && list.entry(true, 0).key == 10);
+	assert(list.entry(false, 0).index == 3 && list.entry(false, 0).key == 18);
+	list.prepare(fx, { 2, 0 }, 1);
+	assert(list.count == 3 && list.repeated == 2);
+	assert(list.entry(false, 0).key == 2 && list.entry(false, 1).key == 18);
+	list.prepare(fx, { 3, 0 }, 1);
+	assert(list.count == 2 && list.repeated == 1);
+	list.prepare(fx, { 2, .5f }, 1);
+	assert(list.repeated == 2);
+	// A new page decoded at the same address must reset the live range.
+	birth[1].born = 4;
+	list.prepare(fx, { 2, .5f }, 2);
+	assert(list.repeated == 1 && list.entry(false, 0).index == 3);
 }
 
 static void test_particle_pages() {
@@ -1444,13 +1487,24 @@ static void check_particle_links() {
 	run[1].enabled = run[2].enabled = ParticleRun::ATTACHED;
 	unsigned size = reinterpret_cast<const uint8_t *>(run + 3) - page;
 	assert(fx.valid(size) && !fx.link(0) && fx.link(2) == &r);
-	assert(fx.contacts(1).repeat && !fx.contacts(1).muzzle);
-	// An emitter on a shared model becomes target-specific on release.
+	AttackCueList list;
+	auto contacts = [&](unsigned frame) { return list.prepare(fx, { frame, 0 }, 1); };
+	assert(contacts(1).repeat && !contacts(1).muzzle);
+	// Empty emitters do not request a second draw or a muzzle projection.
 	c[0].role = 0;
-	assert(!fx.contacts(2).repeat && fx.contacts(3).repeat);
 	c[1].role = 2;
 	c[1].scale = 2;
-	assert(fx.contacts(3).muzzle && !fx.contacts(3).surface);
+	auto empty = contacts(3);
+	assert(!empty.repeat && !empty.muzzle && list.count == 1);
+	// An emitter on a shared model becomes target-specific on release.
+	run[1].count = run[2].first = 1;
+	*const_cast<ParticleBirth *>(fx.births()) = { 0, 4, 128, {}, 0 };
+	assert(fx.valid(size + sizeof(ParticleBirth)));
+	assert(!list.prepare(fx, { 2, .5f }, 2).repeat);
+	auto released = list.prepare(fx, { 3, 0 }, 2);
+	assert(released.repeat && released.muzzle && !released.surface);
+	assert(list.count == 2 && list.repeated == 1 && list.entry(false, 0).index == 1);
+	run[1].count = run[2].first = 0;
 	c[0].role = 2;
 	c[1] = c[2];
 	assert(!fx.valid(size - 1) && !fx.valid(size + 1));
@@ -1505,6 +1559,7 @@ int main() {
 	test_particle_rolls();
 	test_particle_motion();
 	test_native_curves();
+	test_active_cues();
 	test_particle_pages();
 	test_attack_sockets();
 	test_particle_diagonals();

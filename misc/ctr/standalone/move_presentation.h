@@ -1587,22 +1587,6 @@ struct MovePresentation {
 		unsigned role = cues()[attachment && frame < attachment->end ? attachment->model : i].role;
 		return role && !(particles() && runs()[i].field());
 	}
-	struct Contacts {
-		bool repeat, surface, muzzle;
-	};
-	Contacts contacts(unsigned frame) const {
-		Contacts need = {};
-		for (unsigned i = 0; i < count; ++i) {
-			const MoveCue &cue = cues()[i];
-			if (frame < cue.start || frame >= cue.end || (particles() && runs()[i].field())) {
-				continue;
-			}
-			need.repeat |= per_target(i, frame);
-			need.surface |= (cue.material() & 8) != 0;
-			need.muzzle |= !cue.count && cue.material() && (cue.scale == 2 || cue.scale == 256) && cue.role != 1;
-		}
-		return need;
-	}
 	bool valid_links(unsigned available) const {
 		unsigned pos = (2 * (count + 1) + 3) & ~3u;
 		if (!particles() || available < pos) {
@@ -2037,6 +2021,76 @@ struct MovePresentation {
 	}
 };
 static_assert(sizeof(MovePresentation) == 32 && sizeof(MoveCue) == 20 && sizeof(MoveVertex) == 8, "MFX1 layout");
+
+// Build both passes in authored order while finding the required sockets.
+// Only the first recipient draws shared cues. Positions are still sampled
+// separately for each target, including after a linked emitter releases.
+struct AttackCueList {
+	struct Entry {
+		uint16_t index, key;
+	};
+	static_assert(MovePresentation::LINKED_LIMIT / sizeof(AttackKey) <= 65535, "Attack cue key offset");
+	struct Contacts {
+		bool repeat, surface, muzzle;
+	};
+	Entry entries[MovePresentation::MAX_CUES];
+	uint16_t repeats[MovePresentation::MAX_CUES];
+	ParticleWindow windows[MovePresentation::MAX_CUES];
+	unsigned count = 0, repeated = 0;
+	const MovePresentation *page = nullptr;
+	unsigned generation = 0;
+
+	unsigned size(bool first) const { return first ? count : repeated; }
+	Entry entry(bool first, unsigned n) const { return entries[first ? n : repeats[n]]; }
+
+	Contacts prepare(const MovePresentation &fx, AttackSample now, unsigned serial) {
+		// Decoding another page can reuse the same address and frame.
+		if (page != &fx || generation != serial) {
+			page = &fx;
+			generation = serial;
+			for (unsigned i = 0; i < fx.count; ++i) {
+				windows[i] = {};
+			}
+		}
+		count = repeated = 0;
+		Contacts need = {};
+		const ParticleRun *runs = fx.particles() ? fx.runs() : nullptr;
+		unsigned offset = 0;
+		for (unsigned i = 0; i < fx.count; ++i) {
+			const MoveCue &cue = fx.cues()[i];
+			const unsigned key = offset;
+			offset += cue.end - cue.start;
+			if (now.frame < cue.start || now.frame >= cue.end) {
+				continue;
+			}
+			if (runs && runs[i].enabled) {
+				const ParticleRun &run = runs[i];
+				ParticleWindow &window = windows[i];
+				int tick = int(now.frame - cue.start + now.fraction);
+				if (fx.moving()) {
+					window.seek(fx.launches() + run.first, run.count, tick);
+				} else {
+					window.seek(fx.births() + run.first, run.count, tick);
+				}
+				// An empty emitter must not split adjacent material batches.
+				if (window.first == window.end) {
+					continue;
+				}
+			}
+			entries[count++] = { uint16_t(i), uint16_t(key) };
+			if (runs && runs[i].field()) {
+				continue;
+			}
+			if (fx.per_target(i, now.frame)) {
+				repeats[repeated++] = count - 1;
+			}
+			need.surface |= (cue.material() & 8) != 0;
+			need.muzzle |= !cue.count && cue.material() && (cue.scale == 2 || cue.scale == 256) && cue.role != 1;
+		}
+		need.repeat = repeated != 0;
+		return need;
+	}
+};
 
 // Reuse only topology across frames. A source corner identifies both a
 // point (including UVs) and its joint or blend. Each instance still computes

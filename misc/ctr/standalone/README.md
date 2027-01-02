@@ -161,6 +161,12 @@ bytes for its timing, scale, rotation and three positions. The largest
 page in the private pack uses 361,352 bytes of the 393,216-byte buffer.
 The added data takes 4,577,856 bytes in the stream.
 
+Both standalone builds scan the attack cues once per scene. The first
+recipient draws the full active list. Later recipients draw only the
+target-specific entries, in the same order. A linked emitter follows
+the model until release. Empty emitters request no sockets and leave
+adjacent draws with matching materials in the same batch.
+
 Both standalone builds track the first surviving particle and the next
 unborn particle for each cue. All targets share those bounds, including
 at fractional frames. If lifetimes put expiry times out of order, the

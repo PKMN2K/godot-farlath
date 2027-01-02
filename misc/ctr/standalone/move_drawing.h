@@ -279,7 +279,7 @@ static Point emitter_pivot(const MovePresentation &fx, const ParticleLink &link,
 
 // One 24 KiB table for both particle formats. Drawing is serial.
 static ParticleRollCache particle_rolls;
-static ParticleWindow particle_windows[MovePresentation::MAX_CUES];
+static AttackCueList attack_cues;
 
 // The stream is sorted by birth within a cue. The trajectory and the
 // sprite's envelope have separate clocks from the move camera and audio.
@@ -290,13 +290,7 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 	const ParticleRun &run = fx.runs()[i];
 	particles += run.first;
 	const float time = now.frame - cue.start + now.fraction;
-	// Birth and expiry are integral, even when rendering a fractional
-	// sample. Every recipient of this cue shares the same live range.
-	ParticleWindow &window = particle_windows[i];
-	window.seek(particles, run.count, int(time));
-	if (window.first == window.end) {
-		return;
-	}
+	const ParticleWindow &window = attack_cues.windows[i];
 	const ParticleCurves *curves = fx.curved() ? fx.curves() + i : nullptr;
 	const ParticleLaunch *launches = fx.moving() ? fx.launches() : nullptr;
 	const ParticleRotation *turn = run.rotating() ? run.turn(launches) : nullptr;
@@ -604,7 +598,6 @@ static void draw_emitter(const Particle *particles, const MovePresentation &fx, 
 // Positions are relative to the two active attachment points, so the same
 // page can play on either side and on any number of affected lanes.
 static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnchor source, AttackAnchor target, bool first) {
-	unsigned frame = now.frame;
 	int begin = cursor3d;
 	unsigned mode = 0;
 	bool indexed = false;
@@ -620,17 +613,12 @@ static void draw_attack(const MovePresentation &fx, AttackSample now, AttackAnch
 	float sn = sinf(heading), cs = cosf(heading);
 	unsigned grid = fx.track()->grid;
 	float side = 1.f / grid;
-	const AttackKey *run = fx.keys();
-	for (unsigned i = 0; i < fx.count; ++i) {
+	const AttackKey *keys = fx.keys();
+	for (unsigned n = 0; n < attack_cues.size(first); ++n) {
+		const auto entry = attack_cues.entry(first, n);
+		unsigned i = entry.index;
 		const MoveCue &cue = fx.cues()[i];
-		const AttackKey *base = run;
-		run += cue.end - cue.start;
-		if (frame < cue.start || frame >= cue.end) {
-			continue;
-		}
-		if (!first && !fx.per_target(i, frame)) {
-			continue;
-		}
+		const AttackKey *base = keys + entry.key;
 		if (fx.particles() && fx.runs()[i].enabled) {
 			// A UV transform may split a sprite into clipped polygons.
 			select_batch(cue.material(), particle_quads && !fx.uv(i));
@@ -833,12 +821,6 @@ static void draw_move(const MovePresentation *fx, float u, AttackAnchor source, 
 				if (attack_meshes->used) {
 					GSPGPU_FlushDataCache(attack_meshes->elements, attack_meshes->used * sizeof(uint16_t));
 				}
-			}
-		}
-		if (fx->particles()) {
-			// The page decoder can replace data at the same address.
-			for (unsigned i = 0; i < fx->count; ++i) {
-				particle_windows[i] = {};
 			}
 		}
 		uploaded_move = fx;
