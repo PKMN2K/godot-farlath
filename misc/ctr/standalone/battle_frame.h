@@ -35,6 +35,50 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Only the top few distinct formations can fit beside the trainer.
+// Keep map order on ties and do not let duplicate level rows evict a guest.
+template <int N>
+struct EntryChoices {
+	struct Choice {
+		int first, guest, count, weight;
+		bool local;
+
+		bool precedes(const Choice &other) const {
+			return local != other.local ? local : weight > other.weight;
+		}
+	};
+	Choice rows[N];
+	int size;
+
+	void offer(Choice row) {
+		for (int i = 0; i < size; ++i) {
+			if (rows[i].first == row.first && rows[i].guest == row.guest && rows[i].count == row.count) {
+				if (!row.precedes(rows[i])) {
+					return;
+				}
+				for (int j = i + 1; j < size; ++j) {
+					rows[j - 1] = rows[j];
+				}
+				--size;
+				break;
+			}
+		}
+		int at = size;
+		while (at && row.precedes(rows[at - 1])) {
+			if (at < N) {
+				rows[at] = rows[at - 1];
+			}
+			--at;
+		}
+		if (at < N) {
+			rows[at] = row;
+			if (size < N) {
+				++size;
+			}
+		}
+	}
+};
+
 // Keep the battle's lane order. Repeated species share one mesh, but
 // a mixed group can need both texture banks and both portraits.
 template <int N>

@@ -877,6 +877,34 @@ static void test_particle_pages() {
 	assert(!fx.valid(size) && fx.valid(size - 2 * sizeof(ParticleBirth) - sizeof(ParticleRun)));
 }
 
+static void check_entry_choices() {
+	EntryChoices<3> choices = {};
+	// Cross-method weights are not comparable. A high-weight surf row
+	// stays behind the two grass formations while walking.
+	choices.offer({ 303, 0, 1, 100, false });
+	choices.offer({ 302, 0, 1, 51, true });
+	choices.offer({ 302, 303, 2, 49, true });
+	assert(choices.size == 3 && choices.rows[0].first == 302);
+	assert(choices.rows[1].guest == 303 && !choices.rows[2].local);
+	// A repeated level row must not crowd out the rare guest. A horde
+	// is distinct from a double even when both reference the same art.
+	choices.offer({ 302, 0, 1, 40, true });
+	choices.offer({ 302, 303, 5, 49, true });
+	assert(choices.rows[1].count == 2 && choices.rows[2].count == 5);
+	choices.offer({ 304, 0, 1, 49, true });
+	assert(choices.rows[2].count == 5);
+	choices.offer({ 302, 303, 5, 60, true });
+	assert(choices.rows[0].count == 5 && choices.rows[1].count == 1 && choices.rows[2].count == 2);
+	choices.offer({ 305, 0, 1, 90, true });
+	assert(choices.rows[0].first == 305 && choices.rows[2].first == 302 && choices.rows[2].count == 1);
+	// A local copy may outrank a larger weight from another method.
+	EntryChoices<1> single = {};
+	single.offer({ 307, 0, 1, 100, false });
+	single.offer({ 307, 0, 1, 1, true });
+	single.offer({ 308, 0, 1, 200, false });
+	assert(single.size == 1 && single.rows[0].first == 307 && single.rows[0].local);
+}
+
 static void check_entry_roster() {
 	EntryRoster<8> predicted = {};
 	predicted.add(0, 301, false);
@@ -923,6 +951,7 @@ static void check_entry_roster() {
 }
 
 static void check_entry_reads() {
+	check_entry_choices();
 	check_entry_roster();
 	assert(EntryStream::window(EntryStream::LIMIT * 2) == EntryStream::LIMIT);
 	assert(EntryStream::window(7) == 7);

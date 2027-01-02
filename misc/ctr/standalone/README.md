@@ -37,7 +37,9 @@ ffmpeg -i capture.mkv -vf crop=320:240:40:240 -fps_mode passthrough -f framemd5 
 python3 tests/field_frames.py upper.md5 lower.md5 --walk 270 390 6 --walk 406 559 8
 ```
 
-At 30 FPS the runtime uses the refresh between paired draws to prepare the lead, the nearest unbeaten trainer and the most heavily weighted local wild formation. Extra candidates include a guest and the first available second ally for a double encounter, subject to lane and mesh limits. Preparation continues through DexNav, rod selection and fishing. It never rolls a spawn. The first field tick after closing DexNav counts the stationary closing image toward an immediate D-pad turn. A neutral tick consumes this allowance. Tile travel still takes seven walking poses.
+At 30 FPS the runtime uses the refresh between paired draws to prepare the lead, the nearest unbeaten trainer and a bounded set of wild formations. Rank up to eight distinct combinations of primary art, guest art and formation size. Give priority to land encounters on foot, surf or seaweed on the water, and the selected rod during fishing. Within each priority class, higher individual row weights come first and ties keep table order. Duplicate levels for one combination consume a single candidate. This is a loading heuristic. The encounter generator still applies its own habitat, ability and weight rules and consumes the same random rolls.
+
+Preparation continues through DexNav, rod selection and fishing. An active DexNav search can supply the pending member and its regular or shiny bank. Keep shared meshes, include the first available ally for a double, and skip a formation if adding it would exceed the available lanes or 300,000 static vertices. After the primary wild formation, the remaining candidates share an 8 MiB allowance for additional material packets. A failed read discards the unfinished member while leaving the completed prefix available. The first field tick after closing DexNav counts the stationary closing image toward an immediate D-pad turn. A neutral tick consumes this allowance. Tile travel still takes seven walking poses.
 
 Once the encounter is known, match completed meshes by art ID and required regular or shiny texture banks, independently of lane order. A battle with all required models ready starts immediately, even during an unrelated speculative read. Retire unused meshes after the field draw completes. Keep a required in-flight read when the predicted set covers the actual roster. Other changes reuse the fully prepared matching prefix.
 
@@ -64,6 +66,17 @@ python3 tests/field_frames.py pair-upper.md5 pair-lower.md5 --wild 334 615 --pai
 ```
 
 The optional `--fight-by` argument checks the first stable command panel against a zero-based 60 Hz refresh deadline. Use identical launch and input timings. The Azahar 2127.1.1 checks used libretro joypad inputs A [140,147), X [174,180), B [228,234). For the early case use Select [270,277), B [312,315), Left [314,351). For the pair use Left [320,409). In the final captures both early games reached Fight at 431, compared with 481 and 480 previously. The pair reached Fight at 489 and 490, compared with 580 and 576. Both displays kept the full progress sequence of 49 single or 46 double battle frames. The upper display changed every two refreshes throughout the checked entry windows. Media speed and other lineups can still affect the fallback path.
+
+#### Alternate wild formations
+
+Use the same private copy and matched launch inputs. Keep Kotora in front and Blue with Skimper near the grass. Use a fixed grass rate of 100% for these tests only. Put a weight-100 surfing Skimper row before a weight-25 grass row. Try a single Gorochu on the first step after DexNav and then a Skimper double or horde with Gorochu as the guest after five steps. In a separate run use two grass rows with weights 51 for a single Skimper and 49 for the guest pair. Check the chosen formation in both recordings before comparing timings. Keep the original single, guest pair and trainer cases as controls.
+
+For a multi-step walk, `--ready-cut` checks that the first send-out replaces the next expected map update exactly 14 refreshes after the previous marker. A smooth loading camera still fails this check. For first-step singles, measure the interval from DexNav closing and use the absolute deadline. The expected intervals are 18 refreshes from closing to the first send-out and 98 from the first send-out to Fight. Doubles and hordes use 92 refreshes for the two send-outs.
+
+```sh
+python3 tests/field_frames.py upper.md5 lower.md5 --wild 334 635 --pair --ready-cut --fight-by 490
+python3 tests/field_frames.py upper.md5 lower.md5 --wild 322 600 --fight-by 432
+```
 
 At the optional 40 FPS cap Citro3D counts two out of every three VBlanks. The game samples that counter after input and audio. If it has not advanced, `PLAY_HOLD` keeps both front buffers visible and waits for the next VBlank without drawing or swapping. A late frame draws once with the latest state. The launcher still waits once per loop.
 

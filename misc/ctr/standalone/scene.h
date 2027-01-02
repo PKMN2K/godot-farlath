@@ -407,7 +407,7 @@ static void begin_scene(void) {
 	skin_count = 0;
 	cursor3d = staticEnd;
 	vertexLimit = CAPACITY - 6;
-	if (warm && entry_plan.active && !entry_plan.failed) {
+	if (warm && entry_plan.active) {
 		cursor3d = partner_end;
 	}
 	showHud = true;
@@ -2246,7 +2246,7 @@ static EntryRoster<LANES> battle_roster(bool group, int near_id, int far_id) {
 }
 
 static bool staged_for(const EntryRoster<LANES> &target) {
-	return entry_plan.active && !entry_plan.failed && entry_plan.target.covers(target, entry_plan.lane);
+	return entry_plan.active && entry_plan.target.covers(target, entry_plan.lane);
 }
 
 static bool needs_entry() {
@@ -2270,7 +2270,7 @@ static void plan_entry(const EntryRoster<LANES> &target) {
 	if (plan.active && common == LANES) {
 		return; // Keep the current worker and its partially assembled lane.
 	}
-	const int keep = plan.failed ? 0 : min2(common, plan.lane);
+	const int keep = min2(common, plan.lane);
 	if (!keep) {
 		drop_partners();
 	} else {
@@ -2279,7 +2279,6 @@ static void plan_entry(const EntryRoster<LANES> &target) {
 		cancel_entry();
 		release_partners_from(keep);
 		plan = {};
-		plan.lane = keep;
 	}
 	plan.active = true;
 	plan.target = target;
@@ -2299,6 +2298,8 @@ static void plan_entry(const EntryRoster<LANES> &target) {
 		plan.failed = true;
 		return;
 	}
+	// Publish the preserved prefix only after the new capacity is valid.
+	plan.lane = keep;
 	// realloc can move the shared weights when an unexpected guest joins.
 	for (int i = 0; i < keep; ++i) {
 		const int id = previous[i];
@@ -2310,6 +2311,56 @@ static void plan_entry(const EntryRoster<LANES> &target) {
 			}
 		}
 	}
+}
+
+// Encounter weights are relative to their own method. A surf or rod
+// table cannot outrank grass on foot just because it uses larger numbers.
+static bool local_entry_method(int method) {
+	if (mode == RODS || mode == FISHING) {
+		return method == fishing.rod;
+	}
+	if (travel == 4) {
+		return method == (areas[game.map].underwater ? SEAWEED : SURF);
+	}
+	return method == GRASS || method == CAVE || method == DEEP_SAND || method == SMASH_ROCK;
+}
+
+// Reserve at most one additional maximum material packet across the
+// alternative rows. Shared meshes cost nothing twice. Never admit a
+// partial lineup if a required ally, guest or texture bank cannot fit.
+static bool add_wild_choice(EntryRoster<LANES> &target, const EntryChoices<LANES>::Choice &row, int ally, bool shiny, unsigned &budget) {
+	auto next = target;
+	next.append(row.first, false);
+	next.append(row.guest, false);
+	if (row.count == 2) {
+		next.append(ally, shiny);
+	}
+	if ((row.first && !next.contains(row.first, 1)) || (row.guest && !next.contains(row.guest, 1)) ||
+			(row.count == 2 && ally && !next.contains(ally, shiny ? 2 : 1))) {
+		return false;
+	}
+	int vertices = staticEnd;
+	unsigned available = budget;
+	for (int i = 0; i < LANES; ++i) {
+		int id = next.ids[i];
+		if (!id) {
+			continue;
+		}
+		vertices += art[id].count * 3;
+		if (id <= art_count || vertices > 300000) {
+			return false;
+		}
+		if (next.variants[i] != target.variants[i]) {
+			const unsigned bytes = partner_data[id].material_bytes;
+			if (bytes > available) {
+				return false;
+			}
+			available -= bytes;
+		}
+	}
+	target = next;
+	budget = available;
+	return true;
 }
 
 // Predict only during field play. Never roll a spawn or alter the RNG.
@@ -2342,47 +2393,33 @@ static bool predict_entry(EntryRoster<LANES> &target) {
 			target.add((advanced ? FOES : 1) + i, species[rival.party[i].id].art, false);
 		}
 	}
-	if (map.ne) {
-		// A trainer can stand beside grass. Also stage the most likely
-		// wild formation, including its last guest and any second ally.
-		int best = 0;
-		for (int i = 1; i < map.ne; ++i) {
-			if (map.wild[i].weight > map.wild[best].weight) {
-				best = i;
-			}
-		}
-		const auto primary = target;
-		const int code = advanced && map.methods ? map.methods[best] : 0;
+	if (!map.ne) {
+		return trainer >= 0;
+	}
+	EntryChoices<LANES> choices = {};
+	for (int i = 0; i < map.ne; ++i) {
+		const int code = advanced && map.methods ? map.methods[i] : 0;
 		const int guest = encounter_guest(code);
-		const int first = species[map.wild[best].id].art;
-		if (trainer < 0) {
-			target.add(advanced ? FOES : 1, first, false);
-		} else {
-			target.append(first, false);
+		choices.offer({ species[map.wild[i].id].art, guest >= 0 ? species[guest].art : 0,
+				group_size(code), map.wild[i].weight, local_entry_method(habitat(&map, i)) });
+	}
+	int ally = 0;
+	bool shiny = false;
+	for (int i = 1; advanced && i < team_size(); ++i) {
+		if (roster.team[i].hp) {
+			ally = species[roster.team[i].id].art;
+			shiny = roster.team[i].training.shiny;
+			break;
 		}
-		if (guest >= 0) {
-			target.append(species[guest].art, false);
-		}
-		if (group_size(code) == 2) {
-			for (int i = 1; i < team_size(); ++i) {
-				if (roster.team[i].hp) {
-					target.append(species[roster.team[i].id].art, roster.team[i].training.shiny);
-					break;
-				}
-			}
-		}
-		// Optional meshes must not push a valid trainer plan over its limit.
-		int vertices = staticEnd;
-		for (int id : target.ids) {
-			if (id) {
-				vertices += 3 * art[id].count;
-			}
-		}
-		if (trainer >= 0 && vertices > 300000) {
-			target = primary;
-		}
-	} else if (trainer < 0) {
-		return false;
+	}
+	// DexNav has already generated this exact member, including its bank.
+	if (search.active) {
+		target.append(species[search.pending.id].art, search.pending.training.shiny);
+	}
+	unsigned primary = UINT32_MAX;
+	unsigned spare = 8u << 20;
+	for (int i = 0; i < choices.size; ++i) {
+		add_wild_choice(target, choices.rows[i], ally, shiny, i ? spare : primary);
 	}
 	return true;
 }
@@ -2553,12 +2590,19 @@ static void stage_entry() {
 		}
 	}
 	if (!ok || stream_error) {
-		// A speculative failure is not a missing-content error. Retry on demand.
+		// A spare read must not evict already usable trainer or wild meshes.
+		// Retire the partial lane and keep only fully uploaded members.
 		stream_error = false;
-		drop_partners();
-		plan.active = plan.failed = true;
-		plan.target = target;
-		cursor3d = staticEnd;
+		cancel_entry();
+		release_partners_from(plan.lane);
+		partner_end = staticEnd;
+		for (int i = 0; i < plan.lane; ++i) {
+			if (previous[i]) {
+				partner_end += meshes[previous[i]].n;
+			}
+		}
+		plan.failed = true;
+		cursor3d = partner_end;
 		return;
 	}
 }

@@ -55,7 +55,7 @@ def check_entry(upper, lower, start, end):
     return first, events[-1]
 
 
-def check_wild(upper, lower, start, end, pair=False, fight_by=None):
+def check_wild(upper, lower, start, end, pair=False, fight_by=None, ready_cut=False):
     """Check the last step, any camera push-in, both send-outs and arrival at Fight."""
     if len(upper) != len(lower) or not 0 < start < end < len(upper):
         raise ValueError("Supply matching LCD captures with a complete wild entry.")
@@ -72,6 +72,14 @@ def check_wild(upper, lower, start, end, pair=False, fight_by=None):
         if first - i != 2:
             break
         first = i
+    # In a multi-step approach the last marker must be followed by
+    # the first send-out on the next tile, with no hold for a cold read.
+    if ready_cut:
+        markers = [i for i in changes if i < first]
+        if len(markers) < 2 or markers[-1] - markers[-2] != 14:
+            raise ValueError("Include two completed walking steps before the encounter.")
+        if first - markers[-1] != 14:
+            raise ValueError(f"Expected an immediate battle cut. Last step took {first - markers[-1]} refreshes.")
     count = (command - first) // 2
     # The arena lead has a 580 ms beat. The ordinary one has 670 ms.
     expected = 46 if pair else 49
@@ -94,7 +102,10 @@ if __name__ == "__main__":
     parser.add_argument("--wild", type=int, nargs=2, metavar=("START", "END"))
     parser.add_argument("--pair", action="store_true", help="Expect the arena lead timing with --wild.")
     parser.add_argument("--fight-by", type=int, help="Last allowed zero-based Fight refresh for a matched wild replay.")
+    parser.add_argument("--ready-cut", action="store_true", help="Require an immediate cut after a multi-step walk.")
     args = parser.parse_args()
+    if args.ready_cut and not args.wild:
+        parser.error("--ready-cut requires --wild.")
     if args.fight_by is not None and not args.wild:
         parser.error("--fight-by requires --wild.")
     if args.pair and not args.wild:
@@ -107,7 +118,7 @@ if __name__ == "__main__":
             first, stop = check_walk(top, bottom, start, end, tiles)
             print(f"{tiles} tiles, {7 * tiles} poses over {stop - first} refreshes, starting at {first}.")
         if args.wild:
-            first, command = check_wild(top, bottom, *args.wild, args.pair, args.fight_by)
+            first, command = check_wild(top, bottom, *args.wild, args.pair, args.fight_by, args.ready_cut)
             print(f"Wild entry passed. First send-out at {first}, command at {command}.")
         if args.entry:
             first, command = check_entry(top, bottom, *args.entry)
